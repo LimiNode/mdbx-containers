@@ -33,6 +33,29 @@ namespace mdbxc {
     class TableSequence;
     class VectorStore;
 
+    /// Effective physical properties at inspection time, not the requested Config.
+    struct EnvironmentInfo {
+        std::uint64_t lower, current, upper, growth, shrink;
+        std::uint32_t page_size;
+        unsigned flags;
+        bool read_only, write_map, relaxed_sync, transaction_relaxed_sync;
+        std::uint32_t max_dbs;
+        std::uint64_t catalog_entries; ///< Conservative: includes unnamed-table application rows.
+        std::size_t max_key_bytes, max_value_bytes, max_dupsort_value_bytes;
+    };
+
+    enum class TableStatus { Missing, Incompatible, Compatible };
+
+    /// Physical statistics; comparator compatibility is checked, never inferred from samples.
+    struct TableInfo {
+        TableStatus status = TableStatus::Missing;
+        std::uint32_t flags = 0;
+        std::uint64_t entries = 0;
+        std::uint64_t branch_pages = 0;
+        std::uint64_t leaf_pages = 0;
+        std::uint64_t overflow_pages = 0;
+        std::uint32_t depth = 0;
+    };
     namespace sync {
         class ISyncCaptureSink;
         class ILogicalDbiCapture;
@@ -195,6 +218,19 @@ namespace mdbxc {
         /// \brief Returns the configured proactive DUPSORT duplicate value limit.
         /// \return Maximum duplicate value size, or a non-positive value when disabled.
         int64_t max_dupsort_value_size() const;
+
+        /// \brief Physical limits, geometry, effective flags and catalog size.
+        /// Uses the supplied active guard only. No table enumeration.
+        EnvironmentInfo inspect_environment(const Transaction& txn) const;
+
+        /// \brief Count persisted named tables, not client rows or open handle slots.
+        /// Explicitly scans the catalog. For a conservative O(1) bound use catalog_entries.
+        std::uint64_t named_table_count(const Transaction& txn) const;
+
+        /// \brief Non-creating open with exact persistent flags and built-in comparators.
+        /// No automatic transaction. Missing and incompatible are distinct from I/O errors.
+        TableInfo inspect_table(const std::string& name, const Transaction& txn,
+                                MDBX_db_flags_t expected = MDBX_DB_DEFAULTS) const;
 
 #       if MDBXC_SYNC_ENABLED
         /// \brief Attaches a non-owning \c ISyncCaptureSink.

@@ -465,6 +465,7 @@ if(MDBXC_BUILD_TESTS)
         header_sync_disabled_test
         transaction_no_sync_test
         diagnostic_allocation_no_sync_test
+        inspection_no_sync_test
     )
     set(MDBXC_STANDALONE_PUBLIC_HEADERS
         mdbx_containers/common.hpp
@@ -541,6 +542,7 @@ if(MDBXC_BUILD_TESTS)
     endforeach()
 
     mdbxc_add_test_target(transaction_no_sync_test tests/transaction_test.cpp)
+    mdbxc_add_test_target(inspection_no_sync_test tests/inspection_test.cpp)
     mdbxc_add_test_target(diagnostic_allocation_no_sync_test tests/diagnostic_allocation_test.cpp)
     target_compile_definitions(diagnostic_allocation_test PRIVATE
         MDBXC_TEST_INJECT_TRANSACTION_COMMIT_FAILURE=1)
