@@ -91,6 +91,18 @@ namespace mdbxc {
         bool is_active(TransactionActivationId expected) const noexcept {
             return expected != TransactionActivationId::Inactive && expected == m_activation;
         }
+
+        /// \brief Configured access mode, also retained across reset. Not proof of activity.
+        TransactionMode mode() const noexcept { return m_mode; }
+
+        /// \brief True for an active, usable guard registered on the calling thread.
+        /// No native access on a different thread. Requires a stable guard and tracker;
+        /// does not synchronize concurrent use or permit cross-thread transfer.
+        bool is_active_on_this_thread() const;
+
+        /// \brief Native snapshot (or write transaction) number, zero if unusable here.
+        /// Different activations can observe the same snapshot.
+        std::uint64_t snapshot_id() const;
         
         /// \brief Constructs a new transaction object.
         /// \param registry Transaction tracker used to associate the

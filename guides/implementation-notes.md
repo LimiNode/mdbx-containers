@@ -18,7 +18,12 @@ is header-only and template-heavy.
 - `Transaction` is an RAII guard around `MDBX_txn`.
 - A borrowed reader can retain `auto id = txn.activation_id();` and check
   `txn.is_active(id)` **before** using state cached for that activation.
-  Also check environment, read/write mode and thread ownership. A non-null
+  Pair it with `connection.owns_active_transaction(txn)` and the required
+  `txn.mode()`. The former checks this connection's tracker, calling thread
+  and usable native state. `txn.is_active_on_this_thread()` alone does not
+  check the expected connection. Neither probe extends lifetime or allows
+  concurrent use. `txn.snapshot_id()` returns the native transaction number
+  (zero if unusable here), not a guard or environment identity. A non-null
   handle is not proof: read reset retains the handle and renew can even
   return the same snapshot number. Closing a guard does not extend the
   lifetime of anything borrowed from it.

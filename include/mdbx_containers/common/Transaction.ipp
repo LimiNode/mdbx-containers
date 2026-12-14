@@ -300,4 +300,18 @@ namespace mdbxc {
         return m_txn;
     }
 
+    inline bool Transaction::is_active_on_this_thread() const {
+        if (m_activation == TransactionActivationId::Inactive || !m_txn ||
+            !m_registry || m_registry->thread_txn() != m_txn) {
+            return false;
+        }
+        const auto flags = mdbx_txn_flags(m_txn);
+        return flags != MDBX_TXN_INVALID && !(flags & MDBX_TXN_BLOCKED) &&
+               ((flags & MDBX_TXN_RDONLY) != 0) == (m_mode == TransactionMode::READ_ONLY);
+    }
+
+    inline std::uint64_t Transaction::snapshot_id() const {
+        return is_active_on_this_thread() ? mdbx_txn_id(m_txn) : 0;
+    }
+
 } // namespace mdbxc

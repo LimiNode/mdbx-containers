@@ -125,7 +125,8 @@ public:
     void on_discard(MDBX_txn*) noexcept override {
         ++discard_calls;
         if (watch_terminal) {
-            inactive_at_discard = watch_terminal->activation_id() == mdbxc::TransactionActivationId{};
+            inactive_at_discard = watch_terminal->activation_id() == mdbxc::TransactionActivationId{} &&
+                                  watch_terminal->snapshot_id() == 0;
         }
     }
 #endif
@@ -265,6 +266,7 @@ void check_begin_and_renew_failures(MDBX_env* environment) {
                 "failed renew lost its handle or retained active binding");
         require(transaction.activation_id() == mdbxc::TransactionActivationId{},
                 "failed renew published an activation");
+        require(transaction.snapshot_id() == 0, "failed renew exposed a snapshot");
         transaction.begin();
         transaction.rollback();
     }
@@ -290,6 +292,7 @@ void check_commit_error_and_thread_mismatch(MDBX_env* environment) {
         }
         require(caught && transaction.handle() == nullptr, "terminal commit error retained its handle");
         require(!transaction.is_active(id), "terminal commit error retained its activation");
+        require(transaction.snapshot_id() == 0, "terminal commit error retained its snapshot");
 #if MDBXC_SYNC_ENABLED
         tracker.watch_terminal = nullptr;
         require(tracker.inactive_at_discard, "discard observed a consumed transaction as active");
@@ -334,6 +337,7 @@ void check_commit_error_and_thread_mismatch(MDBX_env* environment) {
         require(rejected && transaction.handle() == handle && tracker.active() == handle,
                 "precommit failure changed native transaction ownership");
         require(transaction.is_active(id), "precommit rejection invalidated the activation");
+        require(transaction.is_active_on_this_thread(), "precommit rejection lost thread binding");
         transaction.rollback();
     }
     require_closed(tracker);

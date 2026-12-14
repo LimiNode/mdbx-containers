@@ -164,6 +164,10 @@ namespace mdbxc {
         /// \warning The returned transaction belongs to the calling thread.
         /// Do not use or destroy it from another thread.
         Transaction transaction(TransactionMode mode = TransactionMode::WRITABLE);
+
+        /// \brief Check guard ownership, active state and calling thread without opening a transaction.
+        /// \details Does not pin a guard. For a cached binding also compare its activation ID.
+        bool owns_active_transaction(const Transaction& txn) const;
         
         /// \brief Begins a manual transaction (must be committed or rolled back later).
         /// \param mode The transaction mode (default: WRITABLE).
