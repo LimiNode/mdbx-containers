@@ -222,16 +222,21 @@ read.commit();
 
 - `find_bounded(key, out, budget, read)` decodes only after admission.
   `with_value_view` calls once on a hit. Misses return `NotFound`.
-- `for_each_range_view(from, to, ...)` is inclusive in table order.
-  `for_each_prefix_view` uses the serialized prefix in ordinary bytewise
-  order only; an empty prefix starts at the first key. No custom comparators
-  or duplicate DBIs. A range may complete empty. Return false for `Stopped`.
+- `for_each_range_view(from, to, ...)` is inclusive in table comparator
+  order. `for_each_prefix_view` is a physical byte-prefix filter on a full,
+  budgeted scan, charging nonmatches too. Flags cannot prove comparator
+  identity, and a custom comparator can interleave prefix matches. This
+  overload makes no fast-seek promise. An empty prefix accepts every row.
+  Prefix rejects INTEGERKEY; both reject duplicate DBIs. A scan may
+  complete empty. Return false for `Stopped`.
 - Views expire at callback return. No retention, reentry, transaction
   movement/reset/renew/end, mutation of the inputs or budget, or concurrent
   use. A changed activation stops traversal. Throwing unwinds the cursor.
   No visitor side effects are rolled back; stage partial results locally.
 - Each probe includes hits, misses or boundary lookahead. Every in-range
-  row consumes key + value bytes and one record before filtering. The first
+  row consumes physical key + value bytes and one record before filtering.
+  Point reads also charge the stored key, even if a comparator equates it
+  to a shorter query. Prefix scans charge every visited row. The first
   over-limit row consumes a probe but is neither delivered nor decoded;
   `LimitExceeded` is sticky. All limits default to unlimited, zero is literal.
   Decoder counters cover owning decode attempts, not user callback work.

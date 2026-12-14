@@ -24,6 +24,75 @@ struct DecodeProbe {
 };
 int DecodeProbe::calls = 0;
 
+int reverse_bytes(const MDBX_val* left, const MDBX_val* right) noexcept {
+    return mdbx_get_keycmp(MDBX_DB_DEFAULTS)(right, left);
+}
+
+int one_byte(const MDBX_val* left, const MDBX_val* right) noexcept {
+    if (!left->iov_len || !right->iov_len) {
+        return static_cast<int>(left->iov_len != 0) - static_cast<int>(right->iov_len != 0);
+    }
+    return *static_cast<const unsigned char*>(left->iov_base) -
+           *static_cast<const unsigned char*>(right->iov_base);
+}
+
+void custom_comparators(const std::shared_ptr<mdbxc::Connection>& conn) {
+    {
+        auto write = conn->transaction();
+        MDBX_dbi dbi;
+#       ifdef _MSC_VER
+#           pragma warning(push)
+#           pragma warning(disable: 4996)
+#       elif defined(__GNUC__)
+#           pragma GCC diagnostic push
+#           pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#       endif
+        mdbxc::check_mdbx(mdbx_dbi_open_ex(write.handle(), "descending", MDBX_CREATE, &dbi,
+                                         reverse_bytes, nullptr), "Test custom comparator");
+        mdbxc::check_mdbx(mdbx_dbi_open_ex(write.handle(), "equivalence", MDBX_CREATE, &dbi,
+                                         one_byte, nullptr), "Test equal physical keys");
+#       ifdef _MSC_VER
+#           pragma warning(pop)
+#       elif defined(__GNUC__)
+#           pragma GCC diagnostic pop
+#       endif
+        write.commit();
+    }
+    Table descending(conn, "descending", MDBX_DB_DEFAULTS);
+    descending.insert("part:a", "a");
+    descending.insert("part:b", "b");
+    descending.insert("z", "z");
+    std::string seen;
+    const auto visit = [&seen](MappedBytes, MappedBytes value) {
+        seen.append(reinterpret_cast<const char*>(value.data), value.size);
+        return true;
+    };
+    ReadLimits caps;
+    caps.max_bytes = 16;
+    ReadBudget scan(caps);
+    MDBXC_TEST_ASSERT(descending.for_each_prefix_view("part:", scan, visit) == ReadStatus::Complete);
+    MDBXC_TEST_ASSERT(seen == "ba" && scan.usage().records == 3 && scan.usage().bytes == 16);
+    caps.max_bytes = 15;
+    ReadBudget short_by_one(caps);
+    seen.clear();
+    MDBXC_TEST_ASSERT(descending.for_each_prefix_view("part:", short_by_one, visit)
+                      == ReadStatus::LimitExceeded);
+    MDBXC_TEST_ASSERT(seen == "b");
+
+    Table equivalent(conn, "equivalence", MDBX_DB_DEFAULTS);
+    equivalent.insert("long-key", "v");
+    caps.max_key_bytes = 1;
+    ReadBudget short_key(caps);
+    std::string out;
+    MDBXC_TEST_ASSERT(equivalent.find_bounded("l", out, short_key) == ReadStatus::LimitExceeded);
+    MDBXC_TEST_ASSERT(out.empty() && short_key.usage().decoded_records == 0);
+    caps.max_key_bytes = 8;
+    caps.max_bytes = 9;
+    ReadBudget stored_key(caps);
+    MDBXC_TEST_ASSERT(equivalent.find_bounded("l", out, stored_key) == ReadStatus::Complete);
+    MDBXC_TEST_ASSERT(stored_key.usage().bytes == 9 && out == "v");
+}
+
 void point(Table& table) {
     ReadLimits limits;
     limits.max_key_bytes = 3;
@@ -84,7 +153,7 @@ void ranges(Table& table) {
         return true;
     };
     ReadBudget exact(limits);
-    MDBXC_TEST_ASSERT(table.for_each_prefix_view("p:", exact, visit) == ReadStatus::Complete);
+    MDBXC_TEST_ASSERT(table.for_each_range_view("p:1", "p:2", exact, visit) == ReadStatus::Complete);
     MDBXC_TEST_ASSERT(seen.size() == 2 && seen.front() == "p:1" && seen.back() == "p:2");
     MDBXC_TEST_ASSERT(exact.usage().records == 2 && exact.usage().probes == 3);
     MDBXC_TEST_ASSERT(exact.usage().bytes == 8 && exact.usage().decoded_records == 0);
@@ -103,7 +172,7 @@ void ranges(Table& table) {
     limits.max_bytes = SIZE_MAX;
     ReadBudget large(limits);
     seen.clear();
-    MDBXC_TEST_ASSERT(table.for_each_prefix_view("", large, visit) == ReadStatus::LimitExceeded);
+    MDBXC_TEST_ASSERT(table.for_each_prefix_view("p:", large, visit) == ReadStatus::LimitExceeded);
     MDBXC_TEST_ASSERT(seen.size() == 2 && large.usage().records == 2);
     limits.max_records = 1;
     ReadBudget mixed(limits);
@@ -176,6 +245,7 @@ int main() {
         point(table);
         ranges(table);
         ownership(table, config);
+        custom_comparators(table.connection());
         ReadBudget budget(ReadLimits{});
         Table duplicates(table.connection(), "duplicates", MDBX_CREATE | MDBX_DUPSORT);
         std::string out;

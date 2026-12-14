@@ -133,8 +133,10 @@ namespace mdbxc {
             });
         }
 
-        /// \brief Visit a physical serialized prefix in ordinary bytewise key order.
-        /// \details An empty prefix scans from the first key. Same lifetime as with_value_view.
+        /// \brief Visit a physical serialized prefix in the table's iteration order.
+        /// \details Scans from the first key and charges nonmatches as well. A
+        /// custom comparator need not place matching prefixes next to each other.
+        /// Same lifetime as with_value_view.
         template<class Visitor>
         ReadStatus for_each_prefix_view(const KeyT& prefix, ReadBudget& budget,
                                         Visitor&& visitor, const Transaction& txn) const {
@@ -1472,7 +1474,7 @@ namespace mdbxc {
             return result;
         }
 
-        ReadStatus admit_bounded_read(const Transaction& txn, bool prefix) const {
+        ReadStatus admit_bounded_read(const Transaction& txn) const {
             if (detail::bounded_read_in_progress() ||
                 txn.mode() != TransactionMode::READ_ONLY ||
                 !m_connection->owns_active_transaction(txn)) {
@@ -1481,8 +1483,7 @@ namespace mdbxc {
             checked_external_txn(txn.handle());
             const auto flags = dbi_flags();
             if ((flags & MDBX_DUPSORT) ||
-                (flags & MDBX_INTEGERKEY) != get_mdbx_flags<KeyT>() ||
-                (prefix && flags != MDBX_DB_DEFAULTS)) {
+                (flags & MDBX_INTEGERKEY) != get_mdbx_flags<KeyT>()) {
                 return ReadStatus::IncompatibleTable;
             }
             return ReadStatus::Complete;
@@ -1491,7 +1492,7 @@ namespace mdbxc {
         template<class Action>
         ReadStatus db_bounded_point(const KeyT& key, ReadBudget& budget,
                                     const Transaction& txn, Action&& action) const {
-            const auto status = admit_bounded_read(txn, false);
+            const auto status = admit_bounded_read(txn);
             if (status != ReadStatus::Complete) return status;
             detail::BoundedReadScope scope;
             const auto activation = txn.activation_id();
@@ -1505,7 +1506,8 @@ namespace mdbxc {
             }
             if (!budget.probe()) return ReadStatus::LimitExceeded;
             MDBX_val value;
-            const int rc = mdbx_get(txn.handle(), m_dbi, &k, &value);
+            // A comparator can match a differently encoded stored key.
+            const int rc = mdbx_get_ex(txn.handle(), m_dbi, &k, &value, nullptr);
             if (rc == MDBX_NOTFOUND) return ReadStatus::NotFound;
             check_mdbx(rc, "Failed bounded point read");
             if (!budget.admit(k.iov_len, value.iov_len)) return ReadStatus::LimitExceeded;
@@ -1516,8 +1518,9 @@ namespace mdbxc {
         template<class Visitor>
         ReadStatus db_bounded_range(const KeyT& from, const KeyT* to, ReadBudget& budget,
                                     Visitor& visitor, const Transaction& txn) const {
-            const auto status = admit_bounded_read(txn, !to);
+            const auto status = admit_bounded_read(txn);
             if (status != ReadStatus::Complete) return status;
+            if (!to && (dbi_flags() & MDBX_INTEGERKEY)) return ReadStatus::IncompatibleTable;
             detail::BoundedReadScope scope;
             const auto activation = txn.activation_id();
             if (budget.exhausted()) return ReadStatus::LimitExceeded;
@@ -1535,7 +1538,7 @@ namespace mdbxc {
             CursorGuard cursor;
             check_mdbx(mdbx_cursor_open(txn.handle(), m_dbi, cursor.out()), "Failed bounded cursor open");
             MDBX_val k = first, v;
-            auto op = (!to && first.iov_len == 0) ? MDBX_FIRST : MDBX_SET_RANGE;
+            auto op = to ? MDBX_SET_RANGE : MDBX_FIRST;
             for (;;) {
                 if (!budget.probe()) return ReadStatus::LimitExceeded;
                 const int rc = mdbx_cursor_get(cursor.get(), &k, &v, op);
@@ -1543,16 +1546,14 @@ namespace mdbxc {
                 check_mdbx(rc, "Failed bounded cursor read");
                 if (to) {
                     if (mdbx_cmp(txn.handle(), m_dbi, &k, &last) > 0) return ReadStatus::Complete;
-                } else if (first.iov_len &&
-                           (k.iov_len < first.iov_len ||
-                            std::memcmp(k.iov_base, first.iov_base, first.iov_len) != 0)) {
-                    return ReadStatus::Complete;
                 }
                 if (!budget.admit(k.iov_len, v.iov_len)) return ReadStatus::LimitExceeded;
+                op = MDBX_NEXT;
+                if (!to && first.iov_len && (k.iov_len < first.iov_len ||
+                    std::memcmp(k.iov_base, first.iov_base, first.iov_len) != 0)) continue;
                 const bool more = visitor(mapped_bytes(k), mapped_bytes(v));
                 if (!txn.is_active(activation)) return ReadStatus::InvalidTransaction;
                 if (!more) return ReadStatus::Stopped;
-                op = MDBX_NEXT;
             }
         }
 

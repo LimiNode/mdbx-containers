@@ -6,7 +6,7 @@ directory**. It creates two local MDBX files and emits CSV to stdout.
 The sync-enabled build attaches a rejecting capture sink after seeding:
 reads must not publish changes. This is not a replication throughput test.
 
-[Local sample](bounded-read-mingw-2026-12-14.csv): Windows x64, Xeon E5-2696
+[Local sample](bounded-read-physical-key-mingw-2026-12-14.csv): Windows x64, Xeon E5-2696
 v3, MinGW GCC 15.2, Release `-O3 -DNDEBUG`, libmdbx 0.13.12, C++11/17,
 sync OFF/ON. Single process at a time; ordinary shared host, no CPU isolation.
 One warm read-only snapshot per payload size, 1,024 uint32 keys, binary
@@ -28,9 +28,16 @@ decode or allocate a payload. An earlier string-based probe failed to
 observe owning allocations and was discarded, not reported as zero.
 
 For example, C++17 sync OFF, 1,024 shuffled 32-byte values: median ns/row
-173 native, 255 find, 329 bounded owning, 238 bounded view. For 32 KiB:
-206, 4,187, 4,351, 265 respectively; 32 MiB of owning value copies per
+173 native, 266 find, 327 bounded owning, 241 bounded view. For 32 KiB:
+233, 4,908, 4,420, 266 respectively; 32 MiB of owning value copies per
 batch versus none for views. At 32 KiB, sequential ns/row were 55 native,
-3,970 typed, 64 bounded view. With sync ON the corresponding scan numbers
-were 54, 3,653, 65. Small owning reads pay measurable overhead. Keep the
+3,977 typed, 63 bounded view. With sync ON the corresponding scan numbers
+were 55, 3,876, 65. Small owning reads pay measurable overhead. Keep the
 original default; these numbers are evidence for explicit bounded reads.
+
+The [historical run](bounded-read-mingw-2026-12-14.csv) used `mdbx_get`
+without accounting for a comparator-equivalent physical key (HEAD
+`b90f1fbb`); current measurements include `mdbx_get_ex`. The native
+control is unchanged. The bounded prefix filter intentionally visits
+nonmatching rows and has no comparator-specific seek acceleration; the
+range benchmark is not a measurement of that prefix filter.
