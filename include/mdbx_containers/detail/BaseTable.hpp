@@ -229,31 +229,29 @@ namespace mdbxc {
             return std::vector<std::uint8_t>(begin, begin + val.iov_len);
         }
 
-        /// \brief Forwards a successful write to the attached sync capture sink.
-        /// \details Called from derived table \c db_* helpers right after a
-        /// successful \c mdbx_put / \c mdbx_del. No-op when no sink is attached
-        /// or when the connection is read-only.
+        /// \brief Records a successful write from already-stable owned bytes.
+        /// \param txn Active transaction containing the write.
+        /// \param op_type Captured operation type.
+        /// \param storage_key Encoded key. Stage mapped cursor keys before deletion.
+        /// \param value Encoded value.
         void record_op(MDBX_txn* txn,
                        sync::ChangeOpType op_type,
                        const std::vector<std::uint8_t>& storage_key,
                        const std::vector<std::uint8_t>& value) const {
-            if (m_connection->is_read_only()) return;
-            m_connection->validate_sync_dbi_write(txn, m_name, op_type);
-            if (m_connection->sync_capture_suppressed(txn)) return;
-            sync::ISyncCaptureSink* sink = m_connection->sync_capture();
-            if (sink == nullptr) return;
-            sync::ChangeOp op;
-            op.op_type = op_type;
-            op.dbi_flags = m_dbi_flags;
-            op.dbi_name = m_name;
-            op.storage_key = storage_key;
-            op.value = value;
-            try {
-                sink->record_change_op(txn, op);
-            } catch (...) {
-                m_connection->mark_sync_capture_failed(txn);
-                throw;
-            }
+            record_op_impl(txn, op_type, storage_key, value);
+        }
+
+        /// \brief Records from buffers still valid after the successful write.
+        /// \param txn Active transaction containing the write.
+        /// \param op_type Captured operation type.
+        /// \param storage_key Encoded key view.
+        /// \param value Encoded value view, or empty for deletion.
+        /// \warning Do not pass an invalidated cursor buffer.
+        void record_op_from_views(MDBX_txn* txn,
+                                  sync::ChangeOpType op_type,
+                                  const MDBX_val& storage_key,
+                                  const MDBX_val& value) const {
+            record_op_impl(txn, op_type, storage_key, value);
         }
 
         void record_logical_insert(MDBX_txn* txn,
@@ -298,6 +296,39 @@ namespace mdbxc {
                                                 const char* operation) const {
             m_connection->ensure_logical_dbi_operation_supported(
                 txn, m_name, operation);
+        }
+
+    private:
+        static const std::vector<std::uint8_t>& capture_field(
+                const std::vector<std::uint8_t>& bytes) noexcept {
+            return bytes;
+        }
+
+        static std::vector<std::uint8_t> capture_field(const MDBX_val& view) {
+            return capture_bytes(view);
+        }
+
+        template<class Bytes>
+        void record_op_impl(MDBX_txn* txn, sync::ChangeOpType op_type,
+                            const Bytes& storage_key, const Bytes& value) const {
+            try {
+                if (m_connection->is_read_only()) return;
+                m_connection->validate_sync_dbi_write(txn, m_name, op_type);
+                if (m_connection->sync_capture_suppressed(txn)) return;
+                sync::ISyncCaptureSink* sink = m_connection->sync_capture();
+                if (sink == nullptr) return;
+                sync::ChangeOp op;
+                op.op_type = op_type;
+                op.dbi_flags = m_dbi_flags;
+                op.dbi_name = m_name;
+                op.storage_key = capture_field(storage_key);
+                op.value = capture_field(value);
+                sink->record_change_op(txn, op);
+            } catch (...) {
+                // A failed copy can leave the mutation present but unrecorded.
+                m_connection->mark_sync_capture_failed(txn);
+                throw;
+            }
         }
 #       endif
     };

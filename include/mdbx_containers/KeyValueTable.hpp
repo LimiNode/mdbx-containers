@@ -1927,8 +1927,7 @@ namespace mdbxc {
                     "Failed to write record"
                 );
 #               if MDBXC_SYNC_ENABLED
-                record_op(txn_handle, sync::ChangeOpType::Put,
-                          capture_bytes(db_key), capture_bytes(db_val));
+                record_op_from_views(txn_handle, sync::ChangeOpType::Put, db_key, db_val);
 #               endif
             }
         }
@@ -1950,8 +1949,7 @@ namespace mdbxc {
                     "Failed to write record"
                 );
 #               if MDBXC_SYNC_ENABLED
-                record_op(txn_handle, sync::ChangeOpType::Put,
-                          capture_bytes(db_key), capture_bytes(db_val));
+                record_op_from_views(txn_handle, sync::ChangeOpType::Put, db_key, db_val);
 #               endif
             }
 #           else
@@ -1966,8 +1964,7 @@ namespace mdbxc {
                     "Failed to write record"
                 );
 #               if MDBXC_SYNC_ENABLED
-                record_op(txn_handle, sync::ChangeOpType::Put,
-                          capture_bytes(db_key), capture_bytes(db_val));
+                record_op_from_views(txn_handle, sync::ChangeOpType::Put, db_key, db_val);
 #               endif
             }
 #           endif
@@ -1996,8 +1993,7 @@ namespace mdbxc {
                     "Failed to write record"
                 );
 #               if MDBXC_SYNC_ENABLED
-                record_op(txn_handle, sync::ChangeOpType::Put,
-                          capture_bytes(db_key), capture_bytes(db_val));
+                record_op_from_views(txn_handle, sync::ChangeOpType::Put, db_key, db_val);
 #               endif
             }
 
@@ -2048,8 +2044,7 @@ namespace mdbxc {
                     "Failed to write record"
                 );
 #               if MDBXC_SYNC_ENABLED
-                record_op(txn_handle, sync::ChangeOpType::Put,
-                          capture_bytes(db_key), capture_bytes(db_val));
+                record_op_from_views(txn_handle, sync::ChangeOpType::Put, db_key, db_val);
 #               endif
             }
 
@@ -2091,8 +2086,7 @@ namespace mdbxc {
 
             if (rc == MDBX_SUCCESS) {
 #               if MDBXC_SYNC_ENABLED
-                record_op(txn_handle, sync::ChangeOpType::Put,
-                          capture_bytes(db_key), capture_bytes(db_val));
+                record_op_from_views(txn_handle, sync::ChangeOpType::Put, db_key, db_val);
 #               endif
                 return true;
             }
@@ -2118,8 +2112,7 @@ namespace mdbxc {
                 "Failed to insert or assign key-value pair"
             );
 #           if MDBXC_SYNC_ENABLED
-            record_op(txn_handle, sync::ChangeOpType::Put,
-                      capture_bytes(db_key), capture_bytes(db_val));
+            record_op_from_views(txn_handle, sync::ChangeOpType::Put, db_key, db_val);
 #           endif
         }
 
@@ -2168,8 +2161,7 @@ namespace mdbxc {
             const int rc = mdbx_del(txn_handle, m_dbi, &db_key, nullptr);
             if (rc == MDBX_SUCCESS) {
 #               if MDBXC_SYNC_ENABLED
-                record_op(txn_handle, sync::ChangeOpType::Delete,
-                          capture_bytes(db_key), {});
+                record_op_from_views(txn_handle, sync::ChangeOpType::Delete, db_key, {});
 #               endif
                 return true;
             }

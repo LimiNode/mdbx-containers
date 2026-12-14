@@ -45,6 +45,16 @@ The captured DBI name, DBI flags, physical key bytes, and value bytes must
 remain sufficient to open or validate the destination DBI and replay the
 operation without table-specific decoding.
 
+For `KeyValueTable`, a failure preparing or forwarding a raw change after
+the native mutation prevents a managed transaction from committing. This
+includes allocation failure while copying encoded bytes into `ChangeOp`,
+not only exceptions from the sink. For cursor deletes, the mapped key is
+copied before deletion, then capture of the successful deletion is guarded.
+A failure staging the key before that deletion does not itself poison the
+transaction. This qualification covers `KeyValueTable` and the shared
+`BaseTable::record_op()` body, not argument preparation in `KeyTable`,
+`ValueTable`, `SequenceTable`, `MetadataTable` or other adapters.
+
 `VersionedKeyValueTable` is deliberately outside that general raw contract. It
 owns one automatic write transaction per point operation, suppresses ordinary
 capture for the table mutation, and emits one revisioned raw `ChangeOp`. It
@@ -184,6 +194,7 @@ When changing sync-facing table capture, run focused C++11 and C++17 tests:
 
 ```text
 test_sync_capture
+test_key_value_capture_preparation
 test_sync_replication
 test_sync_engine
 test_sync_randomized

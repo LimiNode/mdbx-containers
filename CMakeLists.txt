@@ -464,6 +464,7 @@ if(MDBXC_BUILD_TESTS)
     set(MDBXC_SYNC_DISABLED_TESTS
         header_sync_disabled_test
         diagnostic_allocation_no_sync_test
+        key_value_bulk_retrieval_no_sync_test
     )
     set(MDBXC_STANDALONE_PUBLIC_HEADERS
         mdbx_containers/common.hpp
@@ -540,6 +541,7 @@ if(MDBXC_BUILD_TESTS)
     endforeach()
 
     mdbxc_add_test_target(diagnostic_allocation_no_sync_test tests/diagnostic_allocation_test.cpp)
+    mdbxc_add_test_target(key_value_bulk_retrieval_no_sync_test tests/key_value_bulk_retrieval_test.cpp)
     target_compile_definitions(diagnostic_allocation_test PRIVATE
         MDBXC_TEST_INJECT_TRANSACTION_COMMIT_FAILURE=1)
     target_compile_definitions(diagnostic_allocation_no_sync_test PRIVATE

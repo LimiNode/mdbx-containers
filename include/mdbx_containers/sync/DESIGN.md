@@ -1681,11 +1681,16 @@ Application integration contract:
   `ISyncCaptureSink::record_change_op(txn, change)`. The older raw-field callback
   remains the source-compatible abstract sink contract for existing custom
   sinks; new full-`ChangeOp` sinks may derive from `FullChangeSyncCaptureSink`;
-- if `record_change_op()` throws after the user-table MDBX write succeeded
-  including from legacy `record_change()` forwarding, or `flush_in_txn()`
-  throws during pre-commit capture flush, the transaction is marked as failed
-  for sync capture. A later commit is rejected before another flush attempt, so
-  the caller must roll back or let the transaction guard abort it;
+- if a `BaseTable` capture call throws after the user-table MDBX write
+  succeeded, including during `ChangeOp` preparation or legacy
+  `record_change()` forwarding, the transaction is marked as failed for sync
+  capture. `KeyValueTable` passes stable serialized views for point keys and
+  values so their copies are inside this boundary. Cursor delete keys are
+  staged before invalidation. The same failure marker is used when
+  `flush_in_txn()` throws. A later commit is rejected before another flush
+  attempt, so the caller must roll back or let the transaction guard abort it.
+  Exceptions during argument preparation in other wrappers are outside the
+  shared `record_op()` body; see [table-specific coverage](../../../guides/sync-table-coverage.md);
 - mutating supported table calls must use connection-managed transactions while
   capture is attached. Caller-created raw writable `MDBX_txn*` handles are
   rejected before mutation because native `mdbx_txn_commit()` cannot invoke the

@@ -32,6 +32,16 @@ Read/scan/search не захватываются; remote apply фиксируе�
 transaction. Captured DBI name/flags и physical key/value bytes должны быть
 достаточны для открытия или проверки destination DBI без table-specific decode.
 
+Для `KeyValueTable` ошибка при подготовке или передаче raw change после
+нативной мутации блокирует commit управляемой транзакции. Это относится
+и к сбою выделения памяти при копировании байтов в `ChangeOp`, а не только
+к исключениям из sink. При удалении через курсор ключ копируется до
+удаления, а capture успешного удаления защищён. Сбой при подготовке ключа
+до этого удаления сам по себе не блокирует commit. Проверки охватывают
+`KeyValueTable` и общую реализацию `BaseTable::record_op()`, но не подготовку
+аргументов в `KeyTable`, `ValueTable`, `SequenceTable`, `MetadataTable` или
+других адаптерах.
+
 `VersionedKeyValueTable` вне общего raw contract: каждая point operation владеет
 automatic write transaction, подавляет ordinary capture и создаёт один
 versioned raw `ChangeOp`. DBI постоянно зарегистрирован в
@@ -114,7 +124,8 @@ coverage; это не заявление о real storage-I/O fault injection.
 ## Проверка
 
 При table capture запускайте в C++11/C++17 `test_sync_capture`,
-`test_sync_replication`, `test_sync_engine`, `test_sync_randomized`; для
+`test_key_value_capture_preparation`, `test_sync_replication`, `test_sync_engine`,
+`test_sync_randomized`; для
 transport/worker изменений добавляйте `test_http_transport`,
 `test_websocket_transport`, `test_sync_worker` и wrapper tests затронутых
 типов.
