@@ -16,6 +16,24 @@ is header-only and template-heavy.
 - `Connection` owns the MDBX environment and privately inherits
   `TransactionTracker`.
 - `Transaction` is an RAII guard around `MDBX_txn`.
+- A borrowed reader can retain `auto id = txn.activation_id();` and check
+  `txn.is_active(id)` **before** using state cached for that activation.
+  Also check environment, read/write mode and thread ownership. A non-null
+  handle is not proof: read reset retains the handle and renew can even
+  return the same snapshot number. Closing a guard does not extend the
+  lifetime of anything borrowed from it.
+- Successful begin (including renew) publishes a fresh nonzero ID. Repeated
+  begin on an active guard does nothing. Failed registration/renew publishes
+  none. Move transfers the ID and leaves the source inactive. Reset, abort,
+  commit and terminal native commit errors invalidate it. A non-consuming
+  failure (e.g. precommit rejection or thread mismatch) preserves it.
+  The inactive/default ID never passes `is_active`.
+- IDs are local to one linked copy of this header-only implementation;
+  neither compare across dynamic modules/processes nor persist them. They
+  are not synchronization identities, authorization tokens, snapshot versions
+  or writer fences. Never drive the transaction lifecycle through the raw
+  handle: native reset/renew/termination bypasses wrapper tracking. Recompile
+  consumers together when changing the guard layout.
 - Automatic table operations create transactions internally.
 - Manual transactions are available through `Connection::begin()`,
   `Connection::commit()`, and `Connection::rollback()`.

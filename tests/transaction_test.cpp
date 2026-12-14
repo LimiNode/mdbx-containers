@@ -33,6 +33,47 @@ int main() {
     mdbxc::ValueTable<int> version(conn, "txn_version");
 
     {
+        const mdbxc::TransactionActivationId inactive{};
+        auto read = conn->transaction(mdbxc::TransactionMode::READ_ONLY);
+        const auto first = read.activation_id();
+        const auto snapshot = mdbx_txn_id(read.handle());
+        auto* const handle = read.handle();
+        read.begin();
+        MDBXC_TEST_ASSERT(read.is_active(first) && !read.is_active(inactive));
+        read.commit();
+        MDBXC_TEST_ASSERT(read.handle() == handle && !read.is_active(first));
+        MDBXC_TEST_ASSERT(read.activation_id() == inactive && !read.is_active(inactive));
+        read.begin();
+        MDBXC_TEST_ASSERT(read.handle() == handle && mdbx_txn_id(handle) == snapshot);
+        const auto second = read.activation_id();
+        MDBXC_TEST_ASSERT(!read.is_active(first) && read.is_active(second));
+        read.rollback();
+        MDBXC_TEST_ASSERT(!read.is_active(second));
+        version.set(7);
+        read.begin();
+        MDBXC_TEST_ASSERT(mdbx_txn_id(read.handle()) != snapshot && version.get(read) == 7);
+        const auto third = read.activation_id();
+        MDBXC_TEST_ASSERT(!read.is_active(first) && !read.is_active(second));
+        auto moved = std::move(read);
+        MDBXC_TEST_ASSERT(moved.is_active(third) && read.activation_id() == inactive);
+        read = std::move(moved);
+        MDBXC_TEST_ASSERT(read.is_active(third) && moved.activation_id() == inactive);
+        read.rollback();
+        auto write = conn->transaction(mdbxc::TransactionMode::WRITABLE);
+        const auto writer = write.activation_id();
+        MDBXC_TEST_ASSERT(write.is_active(writer) && !write.is_active(third));
+        write.commit();
+        MDBXC_TEST_ASSERT(!write.is_active(writer));
+        write.begin();
+        const auto next = write.activation_id();
+        MDBXC_TEST_ASSERT(!write.is_active(writer) && write.is_active(next));
+        write.rollback();
+        MDBXC_TEST_ASSERT(!write.is_active(next));
+        auto fresh = conn->transaction(mdbxc::TransactionMode::READ_ONLY);
+        MDBXC_TEST_ASSERT(!fresh.is_active(first) && !fresh.is_active(writer));
+    }
+
+    {
         auto txn = conn->transaction(mdbxc::TransactionMode::WRITABLE);
 
         bool nested_raii_blocked = false;
