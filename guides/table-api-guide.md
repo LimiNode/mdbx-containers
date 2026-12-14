@@ -158,6 +158,7 @@ Read/meta methods:
 - `find(key)` returns `std::optional<ValueT>` in C++17.
 - `find(key)` in C++11 returns `std::pair<bool, ValueT>`.
 - `find_compat(key)` is the pair-based compatibility form.
+- For explicit physical admission see [bounded reads](#bounded-reads).
 - `range(from_key, to_key)` returns key-value pairs inside an inclusive key
   range using a cursor scan. It defaults to `std::map`; use
   `range<std::vector>()` for MDBX iteration-order pairs.
@@ -191,6 +192,53 @@ Avoid it when:
 - Repeated values for a key are meaningful. Use `KeyMultiValueTable`, or
   `KeyOrderedMultiValueTable` when their order is meaningful too.
 - Only membership matters. Use `KeyTable`.
+
+### Bounded reads
+
+The additive methods on `KeyValueTable` use the same serializers and DBI.
+They do not change `find`. Supply a live read-only guard for a shared
+snapshot; omit it only on an idle connection thread. These methods do
+not accept raw pointers or fall back from an invalid guard.
+
+```cpp
+mdbxc::ReadLimits limits;
+limits.max_probes = 65;
+limits.max_records = 64;
+limits.max_key_bytes = 128;
+limits.max_value_bytes = 4096;
+limits.max_bytes = 16384;
+mdbxc::ReadBudget budget(limits);
+auto read = table.connection()->transaction(mdbxc::TransactionMode::READ_ONLY);
+auto status = table.with_value_view("doc:1", budget, [](mdbxc::MappedBytes value) {
+    // Inspect value.data[0..value.size) synchronously. An empty value is valid.
+    (void)value;
+}, read);
+if (status == mdbxc::ReadStatus::Complete) {
+    status = table.for_each_prefix_view("part:", budget,
+        [](mdbxc::MappedBytes, mdbxc::MappedBytes) { return true; }, read);
+}
+read.commit();
+```
+
+- `find_bounded(key, out, budget, read)` decodes only after admission.
+  `with_value_view` calls once on a hit. Misses return `NotFound`.
+- `for_each_range_view(from, to, ...)` is inclusive in table order.
+  `for_each_prefix_view` uses the serialized prefix in ordinary bytewise
+  order only; an empty prefix starts at the first key. No custom comparators
+  or duplicate DBIs. A range may complete empty. Return false for `Stopped`.
+- Views expire at callback return. No retention, reentry, transaction
+  movement/reset/renew/end, mutation of the inputs or budget, or concurrent
+  use. A changed activation stops traversal. Throwing unwinds the cursor.
+  No visitor side effects are rolled back; stage partial results locally.
+- Each probe includes hits, misses or boundary lookahead. Every in-range
+  row consumes key + value bytes and one record before filtering. The first
+  over-limit row consumes a probe but is neither delivered nor decoded;
+  `LimitExceeded` is sticky. All limits default to unlimited, zero is literal.
+  Decoder counters cover owning decode attempts, not user callback work.
+  Physical limits do not bound custom key encoding or decoded graphs.
+- Invalid guards and incompatible layouts have explicit statuses. Built-in
+  decoder runtime errors are `MalformedValue`. Storage failures remain
+  `MdbxException`; allocation and visitor failures propagate.
 
 ## HashedKeyValueStore
 

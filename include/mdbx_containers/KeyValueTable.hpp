@@ -9,6 +9,7 @@
 /// overloads and bulk synchronization helpers.
 
 #include "common.hpp"
+#include "detail/bounded_read.hpp"
 #include "detail/result_containers.hpp"
 #include <map>
 #include <unordered_set>
@@ -66,6 +67,87 @@ namespace mdbxc {
 
         /// \brief Destructor.
         ~KeyValueTable() override final = default;
+
+        /// \brief Decode a single admitted mapped value. Missing/refused values leave out unchanged.
+        /// \details Pass the same budget to subsequent calls for cumulative accounting.
+        /// Automatic reads require an idle thread on this connection; otherwise pass
+        /// its active read-only guard. No fallback from an invalid supplied guard.
+        ReadStatus find_bounded(const KeyT& key, ValueT& out, ReadBudget& budget,
+                                const Transaction& txn) const {
+            return db_bounded_point(key, budget, txn, [&out, &budget](const MDBX_val& value) {
+                ++budget.m_usage.decoded_records;
+                budget.m_usage.decoded_bytes += value.iov_len;
+                bool decoded = false;
+                try {
+                    ValueT temporary = deserialize_value<ValueT>(value);
+                    decoded = true;
+                    out = std::move(temporary);
+                } catch (const MdbxException&) {
+                    throw;
+                } catch (const std::runtime_error&) {
+                    if (decoded) throw; // Assignment failures are not malformed input.
+                    return ReadStatus::MalformedValue;
+                }
+                return ReadStatus::Complete;
+            });
+        }
+
+        ReadStatus find_bounded(const KeyT& key, ValueT& out, ReadBudget& budget) const {
+            return automatic_read([this, &key, &out, &budget](const Transaction& txn) {
+                return find_bounded(key, out, budget, txn);
+            });
+        }
+
+        /// \brief Inspect an admitted value synchronously, with no owning copy or decode.
+        /// \warning Do not retain views, reenter the library, move or end the transaction
+        /// or mutate the budget/table during the callback. Callback exceptions propagate.
+        template<class Visitor>
+        ReadStatus with_value_view(const KeyT& key, ReadBudget& budget, Visitor&& visitor,
+                                   const Transaction& txn) const {
+            return db_bounded_point(key, budget, txn, [&visitor](const MDBX_val& value) {
+                visitor(mapped_bytes(value));
+                return ReadStatus::Complete;
+            });
+        }
+
+        template<class Visitor>
+        ReadStatus with_value_view(const KeyT& key, ReadBudget& budget, Visitor&& visitor) const {
+            return automatic_read([this, &key, &budget, &visitor](const Transaction& txn) {
+                return with_value_view(key, budget, visitor, txn);
+            });
+        }
+
+        /// \brief Inclusive range in table order. Return false to stop successfully.
+        /// \details As for with_value_view, both mapped views expire on callback return.
+        template<class Visitor>
+        ReadStatus for_each_range_view(const KeyT& from, const KeyT& to, ReadBudget& budget,
+                                       Visitor&& visitor, const Transaction& txn) const {
+            return db_bounded_range(from, &to, budget, visitor, txn);
+        }
+
+        template<class Visitor>
+        ReadStatus for_each_range_view(const KeyT& from, const KeyT& to, ReadBudget& budget,
+                                       Visitor&& visitor) const {
+            return automatic_read([this, &from, &to, &budget, &visitor](const Transaction& txn) {
+                return for_each_range_view(from, to, budget, visitor, txn);
+            });
+        }
+
+        /// \brief Visit a physical serialized prefix in ordinary bytewise key order.
+        /// \details An empty prefix scans from the first key. Same lifetime as with_value_view.
+        template<class Visitor>
+        ReadStatus for_each_prefix_view(const KeyT& prefix, ReadBudget& budget,
+                                        Visitor&& visitor, const Transaction& txn) const {
+            return db_bounded_range(prefix, nullptr, budget, visitor, txn);
+        }
+
+        template<class Visitor>
+        ReadStatus for_each_prefix_view(const KeyT& prefix, ReadBudget& budget,
+                                        Visitor&& visitor) const {
+            return automatic_read([this, &prefix, &budget, &visitor](const Transaction& txn) {
+                return for_each_prefix_view(prefix, budget, visitor, txn);
+            });
+        }
 
         // --- Operators ---
 
@@ -1375,6 +1457,105 @@ namespace mdbxc {
         }
 
     private:
+        static MappedBytes mapped_bytes(const MDBX_val& value) noexcept {
+            return MappedBytes{static_cast<const unsigned char*>(value.iov_base), value.iov_len};
+        }
+
+        template<class Action>
+        ReadStatus automatic_read(Action&& action) const {
+            if (detail::bounded_read_in_progress() || thread_txn()) {
+                return ReadStatus::InvalidTransaction;
+            }
+            auto txn = m_connection->transaction(TransactionMode::READ_ONLY);
+            const auto result = action(txn);
+            txn.commit();
+            return result;
+        }
+
+        ReadStatus admit_bounded_read(const Transaction& txn, bool prefix) const {
+            if (detail::bounded_read_in_progress() ||
+                txn.mode() != TransactionMode::READ_ONLY ||
+                !m_connection->owns_active_transaction(txn)) {
+                return ReadStatus::InvalidTransaction;
+            }
+            checked_external_txn(txn.handle());
+            const auto flags = dbi_flags();
+            if ((flags & MDBX_DUPSORT) ||
+                (flags & MDBX_INTEGERKEY) != get_mdbx_flags<KeyT>() ||
+                (prefix && flags != MDBX_DB_DEFAULTS)) {
+                return ReadStatus::IncompatibleTable;
+            }
+            return ReadStatus::Complete;
+        }
+
+        template<class Action>
+        ReadStatus db_bounded_point(const KeyT& key, ReadBudget& budget,
+                                    const Transaction& txn, Action&& action) const {
+            const auto status = admit_bounded_read(txn, false);
+            if (status != ReadStatus::Complete) return status;
+            detail::BoundedReadScope scope;
+            const auto activation = txn.activation_id();
+            if (budget.exhausted()) return ReadStatus::LimitExceeded;
+            SerializeScratch scratch;
+            MDBX_val k = serialize_key<Options::safe_integer_key>(key, scratch);
+            if (!txn.is_active(activation)) return ReadStatus::InvalidTransaction;
+            if (k.iov_len > budget.m_limits.max_key_bytes) {
+                budget.refuse();
+                return ReadStatus::LimitExceeded;
+            }
+            if (!budget.probe()) return ReadStatus::LimitExceeded;
+            MDBX_val value;
+            const int rc = mdbx_get(txn.handle(), m_dbi, &k, &value);
+            if (rc == MDBX_NOTFOUND) return ReadStatus::NotFound;
+            check_mdbx(rc, "Failed bounded point read");
+            if (!budget.admit(k.iov_len, value.iov_len)) return ReadStatus::LimitExceeded;
+            const auto result = action(value);
+            return txn.is_active(activation) ? result : ReadStatus::InvalidTransaction;
+        }
+
+        template<class Visitor>
+        ReadStatus db_bounded_range(const KeyT& from, const KeyT* to, ReadBudget& budget,
+                                    Visitor& visitor, const Transaction& txn) const {
+            const auto status = admit_bounded_read(txn, !to);
+            if (status != ReadStatus::Complete) return status;
+            detail::BoundedReadScope scope;
+            const auto activation = txn.activation_id();
+            if (budget.exhausted()) return ReadStatus::LimitExceeded;
+            SerializeScratch first_scratch, last_scratch;
+            MDBX_val first = serialize_key<Options::safe_integer_key>(from, first_scratch);
+            MDBX_val last{};
+            if (to) last = serialize_key<Options::safe_integer_key>(*to, last_scratch);
+            if (!txn.is_active(activation)) return ReadStatus::InvalidTransaction;
+            if (first.iov_len > budget.m_limits.max_key_bytes ||
+                last.iov_len > budget.m_limits.max_key_bytes) {
+                budget.refuse();
+                return ReadStatus::LimitExceeded;
+            }
+            if (to && mdbx_cmp(txn.handle(), m_dbi, &first, &last) > 0) return ReadStatus::Complete;
+            CursorGuard cursor;
+            check_mdbx(mdbx_cursor_open(txn.handle(), m_dbi, cursor.out()), "Failed bounded cursor open");
+            MDBX_val k = first, v;
+            auto op = (!to && first.iov_len == 0) ? MDBX_FIRST : MDBX_SET_RANGE;
+            for (;;) {
+                if (!budget.probe()) return ReadStatus::LimitExceeded;
+                const int rc = mdbx_cursor_get(cursor.get(), &k, &v, op);
+                if (rc == MDBX_NOTFOUND) return ReadStatus::Complete;
+                check_mdbx(rc, "Failed bounded cursor read");
+                if (to) {
+                    if (mdbx_cmp(txn.handle(), m_dbi, &k, &last) > 0) return ReadStatus::Complete;
+                } else if (first.iov_len &&
+                           (k.iov_len < first.iov_len ||
+                            std::memcmp(k.iov_base, first.iov_base, first.iov_len) != 0)) {
+                    return ReadStatus::Complete;
+                }
+                if (!budget.admit(k.iov_len, v.iov_len)) return ReadStatus::LimitExceeded;
+                const bool more = visitor(mapped_bytes(k), mapped_bytes(v));
+                if (!txn.is_active(activation)) return ReadStatus::InvalidTransaction;
+                if (!more) return ReadStatus::Stopped;
+                op = MDBX_NEXT;
+            }
+        }
+
     
         /// \brief Loads data from the database into the container.
         /// \tparam ContainerT Associative output container type.
