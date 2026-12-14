@@ -135,16 +135,22 @@ associated scratch storage remains unchanged.
 ## Named Tables
 
 Use `Connection::inspect_table(name, txn, expected_flags)` to check an
-application DBI *without* creating it. Pass an active guard on the owning
-thread. There is no implicit transaction, including on writable connections.
-The default expects ordinary byte ordering. Persistent flags must match
-exactly, including for empty tables. The strict check requests the built-in
-key and data comparators explicitly; it can reject an already-bound custom
-comparator even if sample comparisons agree. This checks the current
-environment binding, not a durable identity for arbitrary custom code.
-Statistics apply only to `TableStatus::Compatible`. Missing, incompatible,
-invalid request and storage error are distinct outcomes. `MDBX_CREATE`,
-`MDBX_DB_ACCEDE`, embedded NULs, empty and reserved names are not inputs.
+application DBI *without* opening, rebinding, creating or closing a named
+handle. Pass an active guard on the owning thread. There is no implicit
+transaction, including on writable connections. The catalog scan stops at
+the exact table name; it can traverse the whole catalog for a missing name.
+This is a setup/diagnostic operation, not a hot-path lookup. Unnamed
+application rows do not count as named tables.
+
+Persistent flags must match exactly, including for empty tables. Statistics
+apply only to `TableStatus::FlagsMatch`. This status does **not** prove
+key or data comparator identity: an already-bound table can have a custom
+comparator and still use default flags. Do not treat flag equality or sample
+comparisons as proof of bytewise ordering. A failed explicit comparator
+open can invalidate an existing environment-level handle on libmdbx 0.14,
+so inspection does not attempt one. Missing, flags mismatch, invalid request
+and storage error are distinct outcomes. `MDBX_CREATE`, `MDBX_DB_ACCEDE`,
+embedded NULs, empty and reserved names are not inputs.
 
 `inspect_environment(txn)` reports effective geometry, current environment
 and transaction sync modes, physical limits for ordinary tables and the
@@ -159,7 +165,7 @@ free process-local DBI handles.
 auto guard = conn->transaction(mdbxc::TransactionMode::READ_ONLY);
 const auto env = conn->inspect_environment(guard);
 const auto orders = conn->inspect_table("orders", guard, MDBX_INTEGERKEY);
-if (orders.status == mdbxc::TableStatus::Compatible && !env.write_map) {
+if (orders.status == mdbxc::TableStatus::FlagsMatch && !env.write_map) {
     // Apply the application's own policy to orders.entries, env.upper, etc.
 }
 guard.commit();

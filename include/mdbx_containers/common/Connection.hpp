@@ -44,12 +44,16 @@ namespace mdbxc {
         std::size_t max_key_bytes, max_value_bytes, max_dupsort_value_bytes;
     };
 
-    enum class TableStatus { Missing, Incompatible, Compatible };
+    enum class TableStatus {
+        Missing,       ///< No named table with these exact name bytes in the snapshot.
+        Incompatible,  ///< The persistent flags do not match.
+        FlagsMatch     ///< Flags match; key and data comparator identities are unverified.
+    };
 
-    /// Physical statistics; comparator compatibility is checked, never inferred from samples.
+    /// Physical statistics for a named table whose persistent flags match.
     struct TableInfo {
         TableStatus status = TableStatus::Missing;
-        std::uint32_t flags = 0;
+        std::uint32_t flags = 0; ///< Actual persistent flags if the table exists.
         std::uint64_t entries = 0;
         std::uint64_t branch_pages = 0;
         std::uint64_t leaf_pages = 0;
@@ -227,8 +231,15 @@ namespace mdbxc {
         /// Explicitly scans the catalog. For a conservative O(1) bound use catalog_entries.
         std::uint64_t named_table_count(const Transaction& txn) const;
 
-        /// \brief Non-creating open with exact persistent flags and built-in comparators.
-        /// No automatic transaction. Missing and incompatible are distinct from I/O errors.
+        /// \brief Inspect the caller's catalog without opening a named DBI.
+        /// \param name Exact application DBI name, not a path or a key alias.
+        /// \param txn Active local guard on the calling thread.
+        /// \param expected Exact persistent flags, not open or create flags.
+        /// \return Table status and flags; statistics are valid only on FlagsMatch.
+        /// \throws std::invalid_argument for an invalid guard, name, or flag mask.
+        /// \throws MdbxException on storage failure.
+        /// \note Scans the catalog and stops at the matching name. Comparator identity
+        /// is not inspected. This is a setup/diagnostic operation, not a hot-path lookup.
         TableInfo inspect_table(const std::string& name, const Transaction& txn,
                                 MDBX_db_flags_t expected = MDBX_DB_DEFAULTS) const;
 

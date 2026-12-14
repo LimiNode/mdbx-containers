@@ -4,6 +4,7 @@
 #include <thread>
 #include <unordered_map>
 #include <cassert>
+#include <cstring>
 
 #if __cplusplus >= 201703L
 # include <filesystem>
@@ -302,49 +303,37 @@ namespace mdbxc {
             is_reserved_dbi_name(name) || (static_cast<unsigned>(expected) & ~allowed) != 0) {
             throw std::invalid_argument("Invalid transaction, name or flags for table inspection");
         }
-        TableInfo result;
-        MDBX_dbi dbi = 0;
-        // Discover the actual layout first. A CREATE probe can change an empty table.
-        const int opened = mdbx_dbi_open(txn.handle(), name.c_str(), MDBX_DB_ACCEDE, &dbi);
-        if (opened == MDBX_NOTFOUND) return result;
-        if (opened == MDBX_INCOMPATIBLE) {
-            result.status = TableStatus::Incompatible;
-            return result;
-        }
-        check_mdbx(opened, "Inspect existing table");
-        unsigned flags = 0;
-        check_mdbx(mdbx_dbi_flags(txn.handle(), dbi, &flags), "Inspect table flags");
-        result.flags = flags;
-        result.status = TableStatus::Incompatible;
-        if (flags != static_cast<unsigned>(expected)) return result;
-
-        // The supported native versions expose comparator identity only through
-        // explicit open. A sample comparison cannot distinguish custom functions.
-#       ifdef _MSC_VER
-#           pragma warning(push)
-#           pragma warning(disable: 4996)
-#       elif defined(__GNUC__)
-#           pragma GCC diagnostic push
-#           pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-#       endif
-        const int strict = mdbx_dbi_open_ex(txn.handle(), name.c_str(), expected, &dbi,
-                                            mdbx_get_keycmp(expected), mdbx_get_datacmp(expected));
-#       ifdef _MSC_VER
-#           pragma warning(pop)
-#       elif defined(__GNUC__)
-#           pragma GCC diagnostic pop
-#       endif
-        if (strict == MDBX_INCOMPATIBLE || strict == MDBX_EINVAL) return result;
-        check_mdbx(strict, "Inspect table comparators");
-        MDBX_stat stat{};
-        check_mdbx(mdbx_dbi_stat(txn.handle(), dbi, &stat, sizeof(stat)), "Inspect table statistics");
-        result.status = TableStatus::Compatible;
-        result.entries = stat.ms_entries;
-        result.branch_pages = stat.ms_branch_pages;
-        result.leaf_pages = stat.ms_leaf_pages;
-        result.overflow_pages = stat.ms_overflow_pages;
-        result.depth = stat.ms_depth;
-        return result;
+        struct Inspection {
+            const std::string& name;
+            MDBX_db_flags_t expected;
+            TableInfo result;
+        } inspection{name, expected, TableInfo{}};
+        const auto inspect = [](void* context, const MDBX_txn*, const MDBX_val* entry,
+                                MDBX_db_flags_t flags, const MDBX_stat* stat, MDBX_dbi) noexcept -> int {
+            auto& match = *static_cast<Inspection*>(context);
+            if (entry->iov_len != match.name.size() ||
+                std::memcmp(entry->iov_base, match.name.data(), entry->iov_len) != 0) {
+                return MDBX_SUCCESS;
+            }
+            auto& result = match.result;
+            result.flags = static_cast<std::uint32_t>(flags);
+            if (flags != match.expected) {
+                result.status = TableStatus::Incompatible;
+                return MDBX_RESULT_TRUE;
+            }
+            result.status = TableStatus::FlagsMatch;
+            result.entries = stat->ms_entries;
+            result.branch_pages = stat->ms_branch_pages;
+            result.leaf_pages = stat->ms_leaf_pages;
+            result.overflow_pages = stat->ms_overflow_pages;
+            result.depth = stat->ms_depth;
+            return MDBX_RESULT_TRUE;
+        };
+        // A failed native open with an explicit comparator can close an existing
+        // environment-level slot. The catalog scan neither binds nor closes it.
+        const int rc = mdbx_enumerate_tables(txn.handle(), inspect, &inspection);
+        if (rc != MDBX_RESULT_TRUE) check_mdbx(rc, "Inspect existing table");
+        return inspection.result;
     }
 
 #   if MDBXC_SYNC_ENABLED
