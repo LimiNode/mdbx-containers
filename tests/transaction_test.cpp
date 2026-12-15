@@ -4,12 +4,17 @@
 #include <iostream>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
 
 #include <mdbx_containers/KeyValueTable.hpp>
 #include <mdbx_containers/ValueTable.hpp>
+
+mdbxc::Transaction activate_from_consumer(const std::shared_ptr<mdbxc::Connection>&);
+bool check_from_consumer(const mdbxc::Connection&, const mdbxc::Transaction&,
+                         mdbxc::TransactionActivationId);
 
 namespace {
 
@@ -31,6 +36,19 @@ int main() {
     auto conn = mdbxc::Connection::create(cfg);
     mdbxc::KeyValueTable<int, std::string> names(conn, "txn_names");
     mdbxc::ValueTable<int> version(conn, "txn_version");
+
+    {
+        // Alternating activations cannot alias even when minted in distinct TUs.
+        std::set<mdbxc::TransactionActivationId> seen;
+        for (unsigned i = 0; i != 32; ++i) {
+            auto txn = (i % 2) ? activate_from_consumer(conn) :
+                conn->transaction(mdbxc::TransactionMode::READ_ONLY);
+            const auto id = txn.activation_id();
+            MDBXC_TEST_ASSERT(seen.insert(id).second && check_from_consumer(*conn, txn, id));
+            txn.rollback();
+            MDBXC_TEST_ASSERT(!check_from_consumer(*conn, txn, id));
+        }
+    }
 
     {
         const mdbxc::TransactionActivationId inactive{};
