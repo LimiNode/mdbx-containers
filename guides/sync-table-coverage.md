@@ -32,6 +32,14 @@ can dispatch that outbox through a logical-capable peer after a raw round drains
 
 ## Supported Capture Contract
 
+Within a raw batch, deleting the last key or clearing a DBI does not drop
+it. Keep the preflighted handle for the following operations. Reopening the
+empty table with creation flags can silently change the key order for a
+legacy sender that omitted `MDBX_INTEGERKEY`. The `test_sync_engine` cases
+`test_engine_legacy_delete_put` and `test_engine_legacy_clear_put` check
+the stored flags, data, cursor and replay after reopening the environment.
+This rule preserves an existing order; it cannot infer a missing schema.
+
 For supported wrappers, application CRUD code does not need per-method sync
 calls. Attach capture to the writing connection, preferably through
 `SyncCaptureScope`, then use the normal table API:
