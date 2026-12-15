@@ -1748,6 +1748,67 @@ void test_engine_applies_legacy_zero_flags_to_integer_dbi() {
     cleanup(p);
 }
 
+void check_legacy_replay_order(bool clear) {
+    using namespace mdbxc;
+    const std::string path = clear ? "legacy_clear.mdbx" : "legacy_delete.mdbx";
+    cleanup(path);
+    const auto origin = make_node(0x20);
+    const std::uint64_t before = 7, after = 256;
+    sync::ChangeBatch batch;
+    batch.origin_node_id = origin;
+    batch.seq = 1;
+    sync::ChangeOp op;
+    op.dbi_flags = 0; // Older senders did not emit MDBX_INTEGERKEY.
+    op.dbi_name = "kv";
+    op.op_type = clear ? sync::ChangeOpType::ClearTable : sync::ChangeOpType::Delete;
+    SerializeScratch scratch;
+    if (!clear) assign_bytes(op.storage_key, serialize_key<true>(before, scratch));
+    batch.ops.push_back(op);
+    op.op_type = sync::ChangeOpType::Put;
+    assign_bytes(op.storage_key, serialize_key<true>(after, scratch));
+    op.value.push_back('v');
+    batch.ops.push_back(op);
+
+    {
+        const auto conn = open_env(path);
+        sync::SyncEngine engine(conn);
+        engine.initialize_local_identity(make_node(0x10), make_node(0xD0));
+        KeyValueTable<std::uint64_t, std::string> rows(conn, "kv");
+        if (!rows.insert(before, "x")) throw std::runtime_error("legacy setup");
+        auto txn = conn->transaction();
+        if (engine.apply_batch(txn.handle(), batch) != sync::ApplyResult::Applied) {
+            throw std::runtime_error("legacy replay rejected");
+        }
+        txn.commit();
+    }
+    {
+        const auto conn = open_env(path);
+        sync::SyncEngine engine(conn);
+        {
+            // Inspect the persisted flags before any typed wrapper can request them.
+            auto read = conn->transaction(TransactionMode::READ_ONLY);
+            MDBX_dbi dbi = 0;
+            check_mdbx(mdbx_dbi_open(read.handle(), "kv", MDBX_DB_ACCEDE, &dbi), "legacy reopen");
+            unsigned flags = 0;
+            check_mdbx(mdbx_dbi_flags(read.handle(), dbi, &flags), "legacy flags");
+            if (flags != MDBX_INTEGERKEY) throw std::runtime_error("legacy replay changed key order");
+            if (engine.applied_cursor(read.handle()).last_seq_for(origin) != 1) {
+                throw std::runtime_error("legacy replay lost progress");
+            }
+        }
+        KeyValueTable<std::uint64_t, std::string> rows(conn, "kv", MDBX_DB_DEFAULTS);
+        if (rows.count() != 1 || rows.at(after) != "v" || rows.contains(before)) {
+            throw std::runtime_error("legacy replay lost data");
+        }
+        auto txn = conn->transaction();
+        if (engine.apply_batch(txn.handle(), batch) != sync::ApplyResult::Skipped) {
+            throw std::runtime_error("legacy replay applied twice");
+        }
+        txn.commit();
+    }
+    cleanup(path);
+}
+
 void test_engine_conflicting_dbi_flags_returns_conflict() {
     using namespace mdbxc;
     const std::string p = "test_engine_conflicting_dbi_flags.mdbx";
@@ -5747,6 +5808,8 @@ int main() {
         { "test_engine_skips_self_origin",      &test_engine_skips_self_origin },
         { "test_engine_idempotent_replay",      &test_engine_idempotent_replay },
         { "test_engine_legacy_zero_flags",      &test_engine_applies_legacy_zero_flags_to_integer_dbi },
+        { "test_engine_legacy_delete_put", [] { check_legacy_replay_order(false); } },
+        { "test_engine_legacy_clear_put",  [] { check_legacy_replay_order(true); } },
         { "test_engine_conflicting_dbi_flags",  &test_engine_conflicting_dbi_flags_returns_conflict },
         { "test_engine_existing_dbi_flag_mismatch",&test_engine_existing_dbi_flag_mismatch_returns_conflict },
         { "test_engine_existing_dbi_flag_mismatch_first",&test_engine_existing_dbi_flag_mismatch_reports_first_batch_dbi },
