@@ -161,6 +161,7 @@ Read/meta methods:
 - `find(key)` returns `std::optional<ValueT>` in C++17.
 - `find(key)` in C++11 returns `std::pair<bool, ValueT>`.
 - `find_compat(key)` is the pair-based compatibility form.
+- For explicit physical admission see [bounded reads](#bounded-reads).
 - `range(from_key, to_key)` returns key-value pairs inside an inclusive key
   range using a cursor scan. It defaults to `std::map`; use
   `range<std::vector>()` for MDBX iteration-order pairs.
@@ -194,6 +195,136 @@ Avoid it when:
 - Repeated values for a key are meaningful. Use `KeyMultiValueTable`, or
   `KeyOrderedMultiValueTable` when their order is meaningful too.
 - Only membership matters. Use `KeyTable`.
+
+### Bounded reads
+
+The additive methods on `KeyValueTable` use the same serializers and DBI.
+They do not change `find`. Supply a live read or write guard for a shared
+snapshot (including own writes); omit it only on an idle connection thread. These methods do
+not accept raw pointers or fall back from an invalid guard.
+
+```cpp
+mdbxc::ReadLimits limits;
+limits.max_probes = 65;
+limits.max_records = 64;
+limits.max_key_bytes = 128;
+limits.max_value_bytes = 4096;
+limits.max_bytes = 16384;
+mdbxc::ReadBudget budget(limits);
+auto read = table.connection()->transaction(mdbxc::TransactionMode::READ_ONLY);
+auto status = table.with_value_view("doc:1", budget, [](mdbxc::MappedBytes value) {
+    // Inspect value.data[0..value.size) synchronously. An empty value is valid.
+    (void)value;
+}, read);
+if (status == mdbxc::ReadStatus::Complete) {
+    status = table.for_each_prefix_view("part:", budget,
+        [](mdbxc::MappedBytes, mdbxc::MappedBytes) { return true; }, read);
+}
+read.commit();
+```
+
+- `find_bounded(key, out, budget, read)` decodes only after admission.
+  `with_value_view` calls once on a hit. Misses return `NotFound`.
+- `for_each_range_view(from, to, ...)` is inclusive in table comparator
+  order. `for_each_prefix_view` is a physical byte-prefix filter on a full,
+  budgeted scan, charging nonmatches too. Flags cannot prove comparator
+  identity, and a custom comparator can interleave prefix matches. This
+  overload makes no fast-seek promise. An empty prefix accepts every row.
+  Prefix rejects INTEGERKEY; both reject duplicate DBIs. A scan may
+  complete empty. Return false for `Stopped`.
+- Views expire at callback return. No retention, reentry, transaction
+  movement/reset/renew/end, mutation of the inputs or budget, or concurrent
+  use. While a visitor runs, managed commit/rollback and mutations through
+  BaseTable's transaction dispatcher on that thread throw std::logic_error
+  before invalidating mapped bytes. The caller must not move or destroy the
+  guard or use native handles or other invalidating operations. A changed
+  activation stops traversal. Throwing unwinds the cursor.
+  No visitor side effects are rolled back; stage partial results locally.
+- Each probe includes hits, misses or boundary lookahead. Every in-range
+  row consumes physical key + value bytes and one record before filtering.
+  Point reads also charge the stored key, even if a comparator equates it
+  to a shorter query. Prefix scans charge every visited row. The first
+  over-limit row consumes a probe but is neither delivered nor decoded;
+  `LimitExceeded` is sticky. All limits default to unlimited, zero is literal.
+  Decoder counters cover owning decode attempts, not user callback work.
+  Physical limits do not bound custom key encoding or decoded graphs.
+- Invalid guards and incompatible layouts have explicit statuses. Built-in
+  decoder runtime errors are `MalformedValue`. Storage failures remain
+  `MdbxException`; allocation and visitor failures propagate.
+
+### Transaction-bound physical tables
+
+Use `#include <mdbx_containers/TransactionTable.hpp>` for atomic publication
+across named, single-value DBIs. No method owns a transaction or falls
+back to a thread-local or automatic guard.
+
+```cpp
+auto write = connection->transaction();
+mdbxc::TransactionTable rows, index;
+const auto create = mdbxc::TableOpenMode::CreateOnly;
+if (rows.open(connection, "rows", create, write) != mdbxc::TableOpenStatus::Opened ||
+    index.open(connection, "index", create, write) != mdbxc::TableOpenStatus::Opened ||
+    !rows.insert(key, value, write) || !index.insert(index_key, key, write)) {
+    write.rollback();
+} else {
+    write.commit();
+}
+```
+
+- Inputs are `MappedBytes{data, size}` pointing at caller-owned bytes, not
+  mappings invalidated by the next write. A null pointer requires size zero.
+  `insert` never replaces; `update` never creates; `upsert` does either.
+  A duplicate insert, missing update or missing erase returns false.
+  `count(txn)` observes uncommitted changes. A failed operation does not
+  roll back a multi-table publication: abort the whole guard. The owner
+  can call `write.mark_uncommittable()` on application failure. It breaks
+  the native writer without releasing locks; explicitly roll back afterwards.
+  `MdbxException::failure()` groups capacity, corrupt and incompatible storage
+  failures; `error_code()` retains the specific cause.
+- `Existing` never creates. `CreateOnly` requires a writer and rejects
+  any occupied catalog name, including an ordinary application row.
+  `NotFound`, `AlreadyExists`, `InvalidName`, `InvalidTransaction`,
+  `FlagsMismatch` and `UnverifiedComparator` are distinct. A new open
+  invalidates the wrapper's previous binding. Every operation requires the
+  same active transaction ID, connection and thread; move transfers the ID,
+  reset, rollback and commit invalidate it. Callback reentry is rejected
+  without rebinding. One wrapper is not a concurrent cursor.
+- The default `TableKeyOrder::Bytewise` requires zero persistent flags;
+  `UInt64` requires INTEGERKEY and, when non-empty, an eight-byte first key.
+  `connection->inspect_table(name, txn, order)` only checks the matching
+  flags without opening the DBI. A 32-bit integer table also matches the
+  integer flags; use strict `open` to validate the stored width.
+  A native uint64_t point key is accepted for the latter. Never mix key
+  widths; existing data must already use the declared physical order.
+  The library does not reconstruct historical comparator identity from
+  bytes or flags. It establishes built-in binding provenance on managed
+  creation or a confirmed fresh standard bind; an unknown live handle is
+  refused, including one hidden by lazy catalog slot import. No failed
+  custom-comparator probe and no handle close is used. Repeated binding
+  uses a catalog point probe; active reads never enumerate tables.
+- Set `Config::track_table_bindings = true` **before** opening ordinary
+  wrappers that share these tables. This is off by default. Strict wrappers
+  always track their own binds. A managed creation is provisional until
+  commit; abort, failed commit and disconnect do not publish reusable proof.
+  Do not bind, close, rename, drop or change comparators via the native API
+  behind a managed wrapper. This contract does not fence another native
+  writer or verify a database prepared with an unknown comparator.
+- `with_value_view(key, budget, visitor, txn)` and
+  `for_each_prefix_view(prefix, budget, visitor, txn, reverse)` use the
+  same physical budget and lifetime rules as above. Point visitors receive
+  the value, scan visitors receive key and value; return false for
+  `Stopped`. Prefix seeks use the proven bytewise order and stop on the
+  first nonmatch. An empty prefix covers the whole DBI. Reverse uses the
+  exclusive byte-prefix successor or the final row for an all-FF prefix.
+  `for_each_from_view(from, budget, visitor, txn, reverse, exclusive)` seeks
+  >= or <= the bound, or strictly > or < with `exclusive`. Both booleans
+  default to false. Empty scans are `Complete`, missing points `NotFound`.
+  Boundary probes count, but an out-of-range key is not a delivered row.
+- Sync-enabled byte mutations use the same managed raw admission and
+  capture path as typed writes. No unconditional raw access to logical or
+  versioned DBIs is granted. Schema provisioning (including an empty DBI)
+  is not replicated DDL. Capture failure prevents commit. This does not
+  authorize downstream consumers to activate a sync profile.
 
 ## HashedKeyValueStore
 

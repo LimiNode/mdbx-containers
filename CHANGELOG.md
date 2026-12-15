@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+- Infrastructure candidate (not released): tighten optional DBI probes,
+  selective descriptor preflight, serialization lifetimes and byte decoding.
+  Reconcile keys according to the actual DBI comparator without requiring
+  `std::hash<KeyT>`. Harden manual transaction cleanup and connection guards.
+- Reject managed commit after required raw or logical capture fails, including
+  allocation, grouped deletion and pre-commit failures. Retire suppressions
+  before a native writer handle can be reused.
+- Add activation identity, snapshot-local inspection, cumulative bounded
+  reads, strict transaction-bound byte access and seek visitors. Ordinary
+  wrapper binding tracking is opt-in. No new persistent or wire versions
+  relative to the infrastructure baseline at `10597271`.
+- Allow read-only `VectorCollection` reopen while still rejecting an absent
+  descriptor or incompatible collection.
 - Sync: add a raw-only `FullSnapshotCodec` export/import boundary with immutable
   source-tail, replacement-scope, manifest-version, and continuation fields.
   `PullRequest`/`PullResponse` now carry explicit snapshot session state and

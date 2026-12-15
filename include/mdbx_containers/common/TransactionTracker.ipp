@@ -1,8 +1,37 @@
 namespace mdbxc {
 
-    inline void TransactionTracker::bind_txn(MDBX_txn* txn) {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        m_thread_txns[std::this_thread::get_id()] = txn;
+#if MDBXC_SYNC_ENABLED && defined(MDBXC_TEST_INJECT_TRANSACTION_COMMIT_FAILURE)
+    namespace detail {
+        using WriterWaitHook = void (*)();
+        inline WriterWaitHook& writer_wait_hook_for_test() {
+            static WriterWaitHook notify = nullptr;
+            return notify;
+        }
+    } // namespace detail
+#endif
+
+    inline void TransactionTracker::bind_txn(MDBX_txn* txn, bool writable) {
+        std::unique_lock<std::mutex> lock(m_mutex);
+        const auto tid = std::this_thread::get_id();
+#       if MDBXC_SYNC_ENABLED
+        if (writable && m_bound_writer) {
+            if (m_thread_txns.find(tid) != m_thread_txns.end()) {
+                throw std::logic_error("Cannot wait for this thread's own writer");
+            }
+#           if defined(MDBXC_TEST_INJECT_TRANSACTION_COMMIT_FAILURE)
+            if (detail::writer_wait_hook_for_test()) detail::writer_wait_hook_for_test()();
+#           endif
+            // MDBX has admitted the next writer, but on_discard() on the
+            // previous thread may still clear pending events by native address.
+            m_txn_cv.wait(lock, [this]() { return !m_bound_writer; });
+        }
+#       else
+        (void)writable;
+#       endif
+        m_thread_txns[tid] = txn;
+#       if MDBXC_SYNC_ENABLED
+        if (writable) m_bound_writer = txn;
+#       endif
     }
 
     inline void TransactionTracker::register_txn_handle() {
@@ -41,12 +70,29 @@ namespace mdbxc {
         }
     }
 
+#if MDBXC_SYNC_ENABLED
+    inline void TransactionTracker::retire_writer(MDBX_txn* txn) noexcept {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        auto it = m_thread_txns.find(std::this_thread::get_id());
+        if (it != m_thread_txns.end() && it->second == txn && m_bound_writer == txn) {
+            // Keep the thread reservation so re-entry fails before native begin.
+            it->second = nullptr;
+        }
+    }
+#endif
+
     inline void TransactionTracker::unbind_txn(MDBX_txn* expected_txn) {
         bool erased = false;
         {
             std::lock_guard<std::mutex> lock(m_mutex);
             auto it = m_thread_txns.find(std::this_thread::get_id());
-            if (it != m_thread_txns.end() && it->second == expected_txn) {
+            if (it != m_thread_txns.end()) {
+                bool matches = it->second == expected_txn;
+#               if MDBXC_SYNC_ENABLED
+                if (!it->second) matches = m_bound_writer == expected_txn;
+                if (matches && m_bound_writer == expected_txn) m_bound_writer = nullptr;
+#               endif
+                if (!matches) return;
                 m_thread_txns.erase(it);
                 erased = true;
             }

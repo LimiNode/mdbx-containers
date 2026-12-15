@@ -1,0 +1,23 @@
+include("${CMAKE_CURRENT_LIST_DIR}/scratch.cmake")
+
+function(step program operation expected)
+    execute_process(COMMAND "${program}" "${operation}"
+        WORKING_DIRECTORY "${dir}" RESULT_VARIABLE status TIMEOUT 30)
+    if(NOT status STREQUAL "${expected}")
+        message(FATAL_ERROR "${program} ${operation} in ${dir}: expected ${expected}, got ${status}")
+    endif()
+endfunction()
+
+step("${WRITER}" initialize 0)
+step("${WRITER}" publish-pre 81)
+step("${READER}" source-empty 0)
+step("${WRITER}" publish-post 82)
+step("${READER}" source-full 0)
+step("${READER}" apply-pre 83)
+step("${WRITER}" replica-empty 0)
+step("${READER}" apply-post 84)
+step("${WRITER}" replica-full 0)
+step("${WRITER}" replay 0)
+step("${READER}" replica-full 0)
+step("${WRITER}" families-write 0)
+step("${READER}" families-read 0)

@@ -246,14 +246,14 @@ namespace sync {
                 validate_blob_size(metadata_json.size(), "metadata payload");
 
                 try {
+                    Connection::SyncCaptureSuppressionScope suppress_capture(
+                        *m_adapter.m_store.m_connection, m_txn.handle());
                     const std::uint64_t id = m_adapter.m_store.m_ids.append(
                         std::uint64_t(0), m_txn.handle());
                     const LogicalChange change =
                         m_adapter.make_add_from_bytes(
                             id, embedding_bytes, text, metadata_json);
                     m_pending.push_back(change);
-                    Connection::SyncCaptureSuppressionScope suppress_capture(
-                        *m_adapter.m_store.m_connection, m_txn.handle());
                     m_adapter.m_store.m_embeddings.insert_or_assign(
                         id, embedding, m_txn.handle());
                     m_adapter.m_store.m_texts.insert_or_assign(
@@ -344,10 +344,10 @@ namespace sync {
                     const NodeId& receiver,
                     const CodecBounds* bounds = nullptr) {
                 ensure_active();
-                LogicalChangeFrame frame;
-                frame.changes = m_pending;
                 try {
-                    const LogicalDeliveryEnvelope envelope =
+                    LogicalChangeFrame frame;
+                    frame.changes = m_pending;
+                    LogicalDeliveryEnvelope envelope =
                         outbox.enqueue_logical_delivery(
                             m_txn.handle(), destination, receiver, frame, bounds);
                     m_txn.commit();
@@ -377,6 +377,9 @@ namespace sync {
             }
 
             void rollback_and_deactivate() noexcept {
+                // Rollback can itself run under allocation pressure. A failed
+                // rebuild must leave no rolled-back ids visible to search.
+                m_adapter.m_store.m_index_needs_rebuild = true;
                 try {
                     m_pending.clear();
                     m_txn.rollback();

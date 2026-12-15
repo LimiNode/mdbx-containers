@@ -1,5 +1,181 @@
 # Release readiness
 
+## Infrastructure beta candidate — 2026-12-15
+
+**HOLD for owner review.** This is a prospective composition, not a released
+library, a merge request for the entire stack, or a request to change a pin.
+CMake still reports `1.0.2`. Observed tags: `v1.0.0`, `v1.0.1`; the GitHub
+Releases API returned no releases. The exact-name vcpkg port and Conan Center
+recipe paths were absent; private or differently named packages were not
+inventoried. Proposed **1.1.0-beta.1**, not activated: these are additive
+interfaces and bug fixes relative to the present infrastructure baseline.
+Before accepting that version, review compatibility from the last tag, not
+just from this baseline. In particular older unreleased sync changes in the
+[changelog](CHANGELOG.md) include protocol changes. Do not mix wire versions.
+
+### Exact inputs and disposition
+
+Main `1059727170e586a7c6bbf8d40368632302024613`. Review the narrow deltas
+in this order. Each integration needs owner approval, normal branch protection,
+actual main/tree verification, and requalification of changed successors.
+
+| PR | Reviewed head | Disposition |
+| --- | --- | --- |
+| #334 | `2c066f88baaf172fbb0a35366958454909ed75ae` | First corrective candidate; preserve #335/#336. Comparator-aware reconciliation, mixed catalog, preflight, lifetime and transaction fixes. |
+| #341 | `244e93b469bef74498629d005bbbec1fd5ccd1fc` | Capture, terminal writer handoff and suppression retirement. Preserve these hooks when layering activation. |
+| #338 | `ea838ee0d8ad7d66e8d9db9ee83ff0e7477bf196` | Activation identity. Resolve transaction lifecycle against the previous two. |
+| #339 | `a8f9c555e2b3a78606b9c5dd697d63ccd244723c` | Stacked on #338; shares named lookup with #334. |
+| #340 | `3747e9b25aab7d160ce82da4d74602506b0a5787` | Sibling on #338. Bounded owning and borrowed raw reads. |
+| #342 | `19050b973ad40ae48a9e0248d1c199ff7d41ff81` | **Evidence only**, not a merge unit. Combines the first five; tree `bd0e9a4386dbf7f9a42c59344528cf708c7b8a33`. |
+| #343 | `c8efe9100d38be9711312f6a3b4b761de9829a8d` | Strict transaction tables and typed inspection. Restack just the delta over #342 after the underlying queue. |
+| #344 | `2b02e9075d4a62390a8d30768be506e9698cac27` | Independent read-only vector fix; can proceed separately. |
+| #332 | `dd19f36c1ed4735cf5add795b6bb44a5bdf9991d` | Separate design, not implementation or a dependency. |
+
+Runtime candidate `39658ac039087fc81d1fea78658cf7bd9da61d04`,
+tree `cea7cb615baab5ebf7ac8cbc69d27835aa6678d7`, combines #343 and #344.
+The standalone test commit `77ac55f1be91b9592acc549eebe4e10f09d04019`
+adds no library source. Its tree is `f8364cd7021aab93c2c2a12d18df24ed2fa8e168`.
+The final qualification commit adds documentation only. Keep its exact
+hosted check URLs, head and tree in the Draft receipt, not a self-referencing
+commit. Its consumer tests and documentation are separately reviewable;
+do not merge the qualification branch as a substitute for the narrow queue.
+
+### Capability and compatibility boundaries
+
+| Area | Candidate | Limits |
+| --- | --- | --- |
+| Header-only C++11/17 | Existing owning APIs, generic keys, strict byte operations and mapped views. | Recompile every translation unit together with one macro/profile selection. No binary ABI or cross-module activation guarantee. |
+| Transaction identity | Local activation, native snapshot and owning connection are distinct. | No persisted token, replication identity, lease or distributed fencing. |
+| Inspection | Effective limits, actual catalog entries, named table count and exact flags. | Not handle occupancy. Flags do not identify comparator or integer width. Inspection is not a point lookup. |
+| Transaction-bound access | Caller writer or reader; existing/create-only; bytewise prefix and bidirectional seek, native uint64 keys. | Known data order required. Do not externally close, rebind or change comparators. Tracking ordinary wrappers is opt-in. The general comparator-neutral prefix traversal is a scan. |
+| Mapped reads | Shared cumulative budgets before delivery. | Views expire on return. No retention, reentry, invalidating mutations or ending/moving the transaction while borrowed. |
+| Sync | Optional. Managed capture or flush failure after mutation prevents commit. | No automatic schema replication on empty create. Raw support is per family; automatic logical adapters have separate journals and constraints. Use one authoritative or externally serialized writer. |
+| Persistence | No new storage or wire versions versus `10597271`. | Native integer order, compiler-dependent type tags and host ABI remain constraints. Not proof against arbitrary corruption or across all historical/library versions. |
+
+See the [table API](guides/table-api-guide.md) and
+[sync coverage matrix](guides/sync-table-coverage.md). No claim of
+multi-writer convergence, distributed leases, logical persisted resume,
+or general selective transport recovery. The existing HTTP master/replica
+and mesh checks are specific process scenarios, not a conflict protocol.
+Downstream sync opt-in remains a separate decision.
+
+### Local checks on the combined candidate
+
+Counts include CTest setup and cleanup fixtures where present, not that
+many independent scenarios. The real SYSTEM provider was built from
+`fc8b8e4697e0ef8b2cd5aee1f2d9fb0974fc665f` (amalgamation header
+`v0.14.2-239-gf02137ac`, **not** the unmodified 0.14.2 tag). BUNDLED
+is the unchanged `v0.13.12` submodule `5315e9905b525a0a183b76fc787317c51076f944`.
+Documentation CSS is pinned to `568f56cde6ac78b6dfcc14acd380b2e745c301ea`.
+
+| Lane | Result | Scope |
+| --- | --- | --- |
+| Windows MinGW-w64 GCC 15.2 C++17 Release SYSTEM | 34/34 plus stress 3/3 | Transaction ON/OFF, strict tables ON/OFF, inspection, bounded access, capture preparation, family faults, writer handoff, vectors and policy. Stress: three seeds, 20,000 operations each, restart and paginated multi-origin replay; 64.46 s for the body, standard timeout. |
+| Linux GCC 15.2 C++20 Debug SYSTEM | 24/24 | ASan+UBSan, no sanitizer recovery. Strict ON/OFF and capture, writer handoff, vector collection, inspection, bounded access and transactions. |
+| Linux Clang 21 C++17 Release SYSTEM | 24/24 | Same focused set. An earlier separate stress run on #343 at `ce777c42` timed out at 300 s on a Windows-mounted WSL volume. No timeout change. This lane does not prove a Clang stress pass. |
+| Windows MSVC 19.44 C++17 Release SYSTEM | 21/21 | Same focused set except the generic transaction suite; `/Zc:__cplusplus /EHsc /utf-8 /DNOMINMAX`. Exploratory only. Bundled provider compilation failed at `mdbx.c:31103`; MSVC is **not** promoted to supported. |
+| Relocated MinGW SYSTEM install | 4/4 plus optional cost check for each candidate standard | C++11 previous vs C++17 candidate, then vice versa, both writer directions. Separate executables; package found via imported target, not a mock. |
+| Local Doxygen 1.11 | Generated, not warning-free | 88 warnings on both base and candidate; normalized messages matched after the candidate coverage reference was rendered as a path. Existing unresolved references and vendored xxHash duplicate main page remain. No site publish. |
+
+Earlier independent MinGW C++11 BUNDLED / C++17 SYSTEM runs: #334 49/49,
+#338 16/16, #339 and #340 13/13 each, #343 22/22 per profile. #344 also
+passed 10/10 per standard using SYSTEM. These focused results are not
+substitutes for the combined branch's hosted Linux, MinGW and macOS matrix.
+Stacked PRs can run only advisory Archcheck due to workflow base filters.
+
+**External consumers.** Isolated MinGW C++17 adapter probes against the
+relocated install passed for a processed-key store, a CLI-provided storage
+path (the consumer itself only links the target), a synthetic key-ring
+smoke, a service-session suite (3 GoogleTests) and a logger clear and subsequent
+payload control. These are not whole application builds. The original
+logger assertion expecting the full text in a three-character preview after
+clear also failed on its own dependency pin and on upstream main. The probe
+saw the correct preview and full payload separately. Keep the original suite
+red pending a consumer-side disposition. The main storage consumer requires
+its own exact-pin, migration and performance receipt before promotion.
+
+### Reproduce the external checks
+
+Use a real installed `MDBX` package and an independent checkout of the
+baseline public headers. Use new scratch names. Run from this candidate in
+a POSIX-style shell; supply absolute paths for `provider` and `old_include`.
+
+```sh
+cmake -S . -B tmp/provider-client -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_CXX_STANDARD=17 -DMDBXC_DEPS_MODE=SYSTEM \
+  -DCMAKE_PREFIX_PATH="$provider" -DMDBXC_BUILD_TESTS=ON \
+  -DMDBXC_BUILD_EXAMPLES=OFF -DMDBXC_USE_ASAN=OFF -DMDBXC_ENABLE_STRESS_TESTS=ON
+cmake --install tmp/provider-client --prefix "$PWD/tmp/stage"
+mv tmp/stage tmp/relocated
+cmake -S tests/cmake/installed_compatibility -B tmp/consumer-17 -G Ninja \
+  -DCMAKE_PREFIX_PATH="$PWD/tmp/relocated;$provider" \
+  -DMDBXC_PREVIOUS_INCLUDE="$old_include" -DMDBXC_PREVIOUS_STANDARD=11 \
+  -DCMAKE_CXX_STANDARD=17 -DCMAKE_BUILD_TYPE=Release -DMDBXC_MEASURE_INSPECTION=ON
+cmake --build tmp/consumer-17
+ctest --test-dir tmp/consumer-17 --output-on-failure -V
+```
+
+Repeat in a new build with the standards swapped. For normal use, call
+`find_package(mdbx_containers CONFIG REQUIRED)` and link
+`mdbx_containers::mdbx_containers`. Do not put either source checkout on the
+candidate include path. Each test uses fresh directories under the consumer
+build. The scripts intentionally use abrupt process exits for the sync
+fixtures; never point them at production data.
+
+Cross-open cases cover byte, integer and composite keys, key sets, singleton,
+sequence rows and allocator, tagged metadata, duplicate multiplicity, ordered
+appends, type-tagged heterogeneous values, both hashed layouts, vectors and
+their descriptors. Ordinary read-only frontiers stay unchanged. On the old
+side `VectorCollection` attempts a writer even for an existing collection:
+verify physical tables read-only, then separately use its original read/write
+constructor. The new side opens the wrapper read-only. This exposed #344.
+
+The sync process pair checks two user DBIs, local sequence, changelog bytes,
+origin index and replica cursor with `std::_Exit` immediately before/after
+source commit and replica apply commit. Replay after restart must be skipped.
+Additional cross-reads cover versioned put/delete revision bytes and automatic
+duplicate-journal progress. These tests are neither a power-cut simulation
+nor general wire interoperability or logical recovery certification.
+
+### Warm inspection diagnostic
+
+MinGW C++17 Release, SYSTEM, sync off, one read transaction, one-byte key
+and value. Median ns/op from nine batches after warm-up (32 inspections,
+2,048 absent checks or tracked opens, 8,192 bound lookups per batch).
+The hit is last in byte order. Diagnostics only; not a latency threshold.
+
+| Named DBIs | Ordinary MainDB rows | Inspect hit | Missing | Tracked open | Bound point |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 0 | 446 | 148 | 265 | 96 |
+| 1 | 1,024 | 13,018 | 282 | 406 | 94 |
+| 1 | 8,192 | 110,271 | 343 | 478 | 87 |
+| 128 | 0 | 15,918 | 246 | 1,901 | 95 |
+| 128 | 1,024 | 31,234 | 293 | 1,877 | 95 |
+| 128 | 8,192 | 128,743 | 350 | 1,958 | 98 |
+
+Keep enumeration in diagnosis/setup. Use the same verified binding for
+repeated point reads within its activation. This measures neither cold I/O
+nor end-to-end application performance.
+
+### Remaining gates
+
+1. Confirm the full hosted matrix, installed providers, HTTP master/replica
+   and mesh, and stress on the exact final qualification head. Report missing
+   runner work as unexecuted, not a local pass.
+2. Review the consumer test discrepancy, dependent application receipts,
+   output from the actual integration tree, and version scope since the last
+   tag. Do not silently extend the supported compiler or sync matrix.
+3. Secure owner approval for each pending integration, then separately for
+   version activation, tagging and release. No changes to branch protection.
+
+---
+
+<details>
+<summary>Historical independent audit receipt (not the current decision)</summary>
+
+The sections below describe the earlier audit branch and its own historical
+gates. Its mock-package test and older hosted runs do not qualify this cut.
+
 ## Decision
 
 `BLOCKED_PENDING_CORRECTIVE_MERGE`
@@ -49,3 +225,5 @@ The corrective branch does not alter persisted records, key encoding, DBI names,
 ## Release acceptance criteria
 
 A release can proceed after the P1 branch is merged, exact-head CI is green on the supported platform matrix, and the documentation-only stale-link PR is either merged or explicitly tracked. The branch must remain free of unreviewed wire-format changes and release metadata changes.
+
+</details>
