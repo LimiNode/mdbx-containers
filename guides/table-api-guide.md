@@ -196,8 +196,8 @@ Avoid it when:
 ### Bounded reads
 
 The additive methods on `KeyValueTable` use the same serializers and DBI.
-They do not change `find`. Supply a live read-only guard for a shared
-snapshot; omit it only on an idle connection thread. These methods do
+They do not change `find`. Supply a live read or write guard for a shared
+snapshot (including own writes); omit it only on an idle connection thread. These methods do
 not accept raw pointers or fall back from an invalid guard.
 
 ```cpp
@@ -231,7 +231,11 @@ read.commit();
   complete empty. Return false for `Stopped`.
 - Views expire at callback return. No retention, reentry, transaction
   movement/reset/renew/end, mutation of the inputs or budget, or concurrent
-  use. A changed activation stops traversal. Throwing unwinds the cursor.
+  use. While a visitor runs, managed commit/rollback and mutations through
+  BaseTable's transaction dispatcher on that thread throw std::logic_error
+  before invalidating mapped bytes. The caller must not move or destroy the
+  guard or use native handles or other invalidating operations. A changed
+  activation stops traversal. Throwing unwinds the cursor.
   No visitor side effects are rolled back; stage partial results locally.
 - Each probe includes hits, misses or boundary lookahead. Every in-range
   row consumes physical key + value bytes and one record before filtering.

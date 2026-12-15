@@ -174,6 +174,7 @@ namespace mdbxc {
     }
 
     inline void Connection::commit() {
+        detail::reject_mapped_read_reentry();
         const std::thread::id tid = std::this_thread::get_id();
         std::shared_ptr<Transaction> txn;
         {
@@ -196,6 +197,7 @@ namespace mdbxc {
     }
 
     inline void Connection::rollback() {
+        detail::reject_mapped_read_reentry();
         const std::thread::id tid = std::this_thread::get_id();
         std::shared_ptr<Transaction> txn;
         {

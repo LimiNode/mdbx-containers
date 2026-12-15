@@ -183,6 +183,7 @@ namespace mdbxc {
         void with_transaction(F&& action,
                               TransactionMode mode = TransactionMode::WRITABLE,
                               MDBX_txn* txn = nullptr) const {
+            if (mode == TransactionMode::WRITABLE) detail::reject_mapped_read_reentry();
             if (txn) {
                 action(checked_external_txn(txn));
                 return;

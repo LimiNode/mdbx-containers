@@ -192,9 +192,42 @@ void ownership(Table& table, mdbxc::Config config) {
     auto foreign = other->transaction(TransactionMode::READ_ONLY);
     MDBXC_TEST_ASSERT(table.with_value_view("z", budget, visit, foreign) == ReadStatus::InvalidTransaction);
     auto writer = conn->transaction();
-    MDBXC_TEST_ASSERT(table.with_value_view("z", budget, visit, writer) == ReadStatus::InvalidTransaction);
+    {
+        ReadBudget write_budget(ReadLimits{});
+        table.insert("own", "value", writer);
+        std::string owned;
+        MDBXC_TEST_ASSERT(table.find_bounded("own", owned, write_budget, writer) == ReadStatus::Complete);
+        MDBXC_TEST_ASSERT(owned == "value");
+        const auto inspect = [&writer, &table](MappedBytes value) {
+            int refused = 0;
+            try { writer.commit(); } catch (const std::logic_error&) { ++refused; }
+            try { writer.rollback(); } catch (const std::logic_error&) { ++refused; }
+            try { table.insert("new", "value", writer); } catch (const std::logic_error&) { ++refused; }
+            try { table.clear(); } catch (const std::logic_error&) { ++refused; }
+            MDBXC_TEST_ASSERT(refused == 4 && value.size == 5 && value.data[0] == 'v');
+        };
+        MDBXC_TEST_ASSERT(table.with_value_view("own", write_budget, inspect, writer) == ReadStatus::Complete);
+        MDBXC_TEST_ASSERT(table.for_each_range_view("own", "own", write_budget,
+            [&inspect](MappedBytes, MappedBytes v) { inspect(v); return false; }, writer) == ReadStatus::Stopped);
+        MDBXC_TEST_ASSERT(table.with_value_view("new", write_budget, visit, writer) == ReadStatus::NotFound);
+    }
     writer.rollback();
     MDBXC_TEST_ASSERT(table.with_value_view("z", budget, visit, writer) == ReadStatus::InvalidTransaction);
+    {
+        ReadBudget manual_budget(ReadLimits{});
+        conn->begin();
+        auto manual = conn->current_txn();
+        const auto inspect = [&conn](MappedBytes) {
+            int refused = 0;
+            try { conn->commit(); } catch (const std::logic_error&) { ++refused; }
+            try { conn->rollback(); } catch (const std::logic_error&) { ++refused; }
+            MDBXC_TEST_ASSERT(refused == 2);
+        };
+        MDBXC_TEST_ASSERT(table.with_value_view("z", manual_budget, inspect, *manual) == ReadStatus::Complete);
+        MDBXC_TEST_ASSERT(conn->current_txn() == manual);
+        MDBXC_TEST_ASSERT(table.with_value_view("own", manual_budget, visit, *manual) == ReadStatus::NotFound);
+        conn->rollback();
+    }
     auto read = conn->transaction(TransactionMode::READ_ONLY);
     MDBXC_TEST_ASSERT(table.with_value_view("z", budget, visit) == ReadStatus::InvalidTransaction);
     ReadStatus wrong_thread = ReadStatus::Complete;
@@ -209,12 +242,10 @@ void ownership(Table& table, mdbxc::Config config) {
     MDBXC_TEST_ASSERT(table.with_value_view("z", budget, nested, read) == ReadStatus::Complete);
     int calls = 0;
     const auto renew = [&read, &calls](MappedBytes, MappedBytes) {
-        ++calls;
-        read.commit();
-        read.begin();
-        return true;
+        try { read.commit(); } catch (const std::logic_error&) { ++calls; }
+        return false;
     };
-    MDBXC_TEST_ASSERT(table.for_each_prefix_view("", budget, renew, read) == ReadStatus::InvalidTransaction);
+    MDBXC_TEST_ASSERT(table.for_each_prefix_view("", budget, renew, read) == ReadStatus::Stopped);
     MDBXC_TEST_ASSERT(calls == 1);
     const auto fail = [](MappedBytes, MappedBytes) -> bool { throw std::logic_error("visitor"); };
     bool caught = false;

@@ -9,7 +9,6 @@
 /// overloads and bulk synchronization helpers.
 
 #include "common.hpp"
-#include "detail/bounded_read.hpp"
 #include "detail/result_containers.hpp"
 #include <map>
 #include <unordered_set>
@@ -71,7 +70,7 @@ namespace mdbxc {
         /// \brief Decode a single admitted mapped value. Missing/refused values leave out unchanged.
         /// \details Pass the same budget to subsequent calls for cumulative accounting.
         /// Automatic reads require an idle thread on this connection; otherwise pass
-        /// its active read-only guard. No fallback from an invalid supplied guard.
+        /// its active read or write guard. No fallback from an invalid supplied guard.
         ReadStatus find_bounded(const KeyT& key, ValueT& out, ReadBudget& budget,
                                 const Transaction& txn) const {
             return db_bounded_point(key, budget, txn, [&out, &budget](const MDBX_val& value) {
@@ -1475,9 +1474,7 @@ namespace mdbxc {
         }
 
         ReadStatus admit_bounded_read(const Transaction& txn) const {
-            if (detail::bounded_read_in_progress() ||
-                txn.mode() != TransactionMode::READ_ONLY ||
-                !m_connection->owns_active_transaction(txn)) {
+            if (detail::bounded_read_in_progress() || !m_connection->owns_active_transaction(txn)) {
                 return ReadStatus::InvalidTransaction;
             }
             checked_external_txn(txn.handle());

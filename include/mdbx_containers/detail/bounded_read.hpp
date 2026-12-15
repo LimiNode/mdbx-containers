@@ -78,6 +78,12 @@ namespace mdbxc {
             return active;
         }
 
+        inline void reject_mapped_read_reentry() {
+            if (bounded_read_in_progress()) {
+                throw std::logic_error("Cannot mutate or finish a transaction during a mapped read");
+            }
+        }
+
         struct BoundedReadScope {
             BoundedReadScope() { bounded_read_in_progress() = true; }
             ~BoundedReadScope() { bounded_read_in_progress() = false; }

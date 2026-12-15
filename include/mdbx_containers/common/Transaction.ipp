@@ -180,6 +180,7 @@ namespace mdbxc {
     }
 
     inline void Transaction::commit() {
+        detail::reject_mapped_read_reentry();
         if (m_activation == TransactionActivationId::Inactive) throw MdbxException("No active transaction to commit.");
 
         switch (m_mode) {
@@ -256,6 +257,7 @@ namespace mdbxc {
     }
 
     inline void Transaction::rollback() {
+        detail::reject_mapped_read_reentry();
         if (m_activation == TransactionActivationId::Inactive) throw MdbxException("No active transaction to rollback.");
 
         switch (m_mode) {
