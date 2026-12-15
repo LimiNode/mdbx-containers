@@ -549,6 +549,8 @@ if(MDBXC_BUILD_TESTS)
 
     # Only these regression targets expose the header-only commit-failure seam.
     # Production and all other test targets call mdbx_txn_commit directly.
+    target_compile_definitions(test_writer_capture_handoff PRIVATE
+        MDBXC_TEST_INJECT_TRANSACTION_COMMIT_FAILURE=1)
     if(TARGET test_key_ordered_multi_value_destructive_adapter)
         target_compile_definitions(
             test_key_ordered_multi_value_destructive_adapter PRIVATE
