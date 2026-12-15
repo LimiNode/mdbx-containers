@@ -463,9 +463,9 @@ if(MDBXC_BUILD_TESTS)
     )
     set(MDBXC_SYNC_DISABLED_TESTS
         header_sync_disabled_test
+        bounded_read_no_sync_test
         transaction_no_sync_test
         diagnostic_allocation_no_sync_test
-        bounded_read_no_sync_test
     )
     set(MDBXC_STANDALONE_PUBLIC_HEADERS
         mdbx_containers/common.hpp
