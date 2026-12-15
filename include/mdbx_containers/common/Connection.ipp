@@ -303,37 +303,22 @@ namespace mdbxc {
             is_reserved_dbi_name(name) || (static_cast<unsigned>(expected) & ~allowed) != 0) {
             throw std::invalid_argument("Invalid transaction, name or flags for table inspection");
         }
-        struct Inspection {
-            const std::string& name;
-            MDBX_db_flags_t expected;
-            TableInfo result;
-        } inspection{name, expected, TableInfo{}};
-        const auto inspect = [](void* context, const MDBX_txn*, const MDBX_val* entry,
-                                MDBX_db_flags_t flags, const MDBX_stat* stat, MDBX_dbi) noexcept -> int {
-            auto& match = *static_cast<Inspection*>(context);
-            if (entry->iov_len != match.name.size() ||
-                std::memcmp(entry->iov_base, match.name.data(), entry->iov_len) != 0) {
-                return MDBX_SUCCESS;
-            }
-            auto& result = match.result;
-            result.flags = static_cast<std::uint32_t>(flags);
-            if (flags != match.expected) {
-                result.status = TableStatus::Incompatible;
-                return MDBX_RESULT_TRUE;
-            }
-            result.status = TableStatus::FlagsMatch;
-            result.entries = stat->ms_entries;
-            result.branch_pages = stat->ms_branch_pages;
-            result.leaf_pages = stat->ms_leaf_pages;
-            result.overflow_pages = stat->ms_overflow_pages;
-            result.depth = stat->ms_depth;
-            return MDBX_RESULT_TRUE;
-        };
-        // A failed native open with an explicit comparator can close an existing
-        // environment-level slot. The catalog scan neither binds nor closes it.
-        const int rc = mdbx_enumerate_tables(txn.handle(), inspect, &inspection);
-        if (rc != MDBX_RESULT_TRUE) check_mdbx(rc, "Inspect existing table");
-        return inspection.result;
+        // Shared with sync. Catalog hits may also be ordinary application rows.
+        const auto info = dbi_detail::lookup_named_dbi(txn.handle(), name);
+        TableInfo result;
+        if (!info.found) return result;
+        result.flags = static_cast<std::uint32_t>(info.flags);
+        if (info.flags != expected) {
+            result.status = TableStatus::Incompatible;
+            return result;
+        }
+        result.status = TableStatus::FlagsMatch;
+        result.entries = info.stat.ms_entries;
+        result.branch_pages = info.stat.ms_branch_pages;
+        result.leaf_pages = info.stat.ms_leaf_pages;
+        result.overflow_pages = info.stat.ms_overflow_pages;
+        result.depth = info.stat.ms_depth;
+        return result;
     }
 
 #   if MDBXC_SYNC_ENABLED
