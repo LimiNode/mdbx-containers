@@ -1,0 +1,5 @@
+include("${CMAKE_CURRENT_LIST_DIR}/scratch.cmake")
+execute_process(COMMAND "${PROGRAM}" WORKING_DIRECTORY "${dir}" RESULT_VARIABLE status TIMEOUT 90)
+if(NOT status STREQUAL "0")
+    message(FATAL_ERROR "Inspection check failed in ${dir}: ${status}")
+endif()
