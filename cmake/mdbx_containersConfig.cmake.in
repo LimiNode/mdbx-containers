@@ -2,7 +2,7 @@
 @PACKAGE_INIT@
 
 # Public include dir of the package
-set(mdbx_containers_INCLUDE_DIRS "@PACKAGE_INCLUDE_INSTALL_DIR@")
+set(mdbx_containers_INCLUDE_DIRS "@PACKAGE__PKG_INCLUDE_INSTALL_DIR@")
 
 include(CMakeFindDependencyMacro)
 find_package(MDBX CONFIG QUIET)
