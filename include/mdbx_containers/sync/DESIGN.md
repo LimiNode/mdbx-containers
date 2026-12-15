@@ -1799,8 +1799,9 @@ before a user-DBI commit.
 Starting a new non-persistent `CompleteUserDatabase` import, or explicitly
 disabling persisted staging, abandons any existing durable session.
 
-The currently shipped headerless `_mdbxc_snapshot_import` layout is legacy raw
-staging. The new durable format does not migrate it and never interprets a
+**Proposed extension, not current runtime behavior.** The current headerless
+`_mdbxc_snapshot_import` layout still supports raw complete resume. Only its
+successor treats it as legacy. The proposed format does not migrate it or interpret a
 missing header as `raw-complete`; a newly constructed engine reports it as
 unsupported for resume until the caller explicitly discards it. This is a
 fail-closed boundary for transient staging, not a user-data migration path.
@@ -1843,7 +1844,13 @@ The one-lazy-staging-DBI budget remains the default; any additional durable
 records must be bounded and versioned. Acceptance coverage must exercise
 restart after a non-final logical page, exactly-once baseline installation,
 duplicate final delivery, cancellation, malformed state, and raw/logical
-session mixing.
+session mixing. Selective descriptors, designated-writer admission, scoped
+history and exclusive raw receiver modes already exist. Persisted logical
+resume must reject a selective receiver before staging and revalidate the
+mode in the final transaction. A global tail is not a per-scope baseline:
+never reuse these pages or progress for scoped recovery. The source must
+still retain the snapshot session. Neither persisted logical resume nor a
+scoped baseline is a prerequisite for the limited infrastructure profile.
 
 `SyncWorker` can opt in to `SnapshotRequired` recovery only with a fresh-replica
 `CompleteUserDatabase` session. It starts a new empty-cursor source session and

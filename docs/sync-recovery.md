@@ -77,14 +77,35 @@ in-memory staging contract in this v1.
 
 ### Design: Persisted Logical-Aware Recovery Resume
 
+**Already implemented.** `full_snapshot_import_resume()` reconstructs only
+an opted-in raw complete session. Logical recovery can install a fresh
+receiver's physical replacement and logical baseline atomically, but its
+partial pages are process-local. A source restart can invalidate even a
+durable receiver continuation. See `test_engine_resumes_persisted_complete_snapshot_import`,
+`test_worker_resumes_persisted_full_snapshot_after_restart` and
+`test_engine_recovers_logical_baseline_atomically`. None tests durable
+logical resume.
+
+**Proposed isolation.** Selective replication already has immutable
+descriptors, designated-writer checks, per-scope history and receiver mode.
+A complete raw replacement cannot claim a selective receiver. Logical resume
+must likewise reject a selective receiver before staging **and** recheck
+at final publication. Never infer scope progress from the global tail or
+reuse a logical continuation as a scoped baseline.
+`test_selective_engine_delivery_and_receiver_modes` covers raw mode
+separation, not this future logical import check. Scoped snapshots and
+resume are a [separate design](../guides/sync-selective-replication-design.md).
+Neither extension is required for the limited infrastructure candidate.
+
 The next recovery extension is a separate durable protocol for the
 `LogicalRecoveryRequest` path. It is a design contract, not an implementation
 promise in the current release. A durable staged session must record an
 explicit protocol kind (`raw-complete` or `logical-aware`); the receiver must
 never infer that kind from the physical pages stored in the staging DBI.
 
-The current headerless `_mdbxc_snapshot_import` layout is a legacy raw-staging
-format. The new durable format does not migrate it and does not interpret a
+Only the proposed successor treats the current headerless
+`_mdbxc_snapshot_import` layout as legacy raw staging. The shipped reader
+still resumes that layout. The proposed format does not migrate it or interpret a
 missing header as `raw-complete`. A newly constructed engine reports that
 legacy state as unsupported for resume; the caller must explicitly discard it
 before starting a new recovery session. This is a deliberate fail-closed
