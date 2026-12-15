@@ -17,6 +17,7 @@ can dispatch that outbox through a logical-capable peer after a raw round drains
 
 | Table wrapper | v0.1 status | Captured operations | Apply semantics | Main tests |
 | --- | --- | --- | --- | --- |
+| `TransactionTable` | Single-value raw points only | `Put` for successful insert/update/upsert and `Delete` for successful erase on a managed writer. | Same DBI admission, key/value bytes, flags and capture failure handling as raw table writes. Creating an empty DBI does not replicate a schema. Not a bypass for versioned or logical bindings. | `test_transaction_table_capture`, installed compatibility replay |
 | `KeyValueTable<K, V>` | Supported | `Put`, `Delete`, `ClearTable`; point writes, bulk writes, range erase, and clear paths are implemented. | Raw key/value bytes are replayed into a destination DBI opened with captured DBI flags. | `test_sync_capture`, `test_sync_replication`, `test_sync_engine` |
 | `VersionedKeyValueTable<K, V>` | Narrow LWW v1 adapter | Only point `insert_or_assign` and `erase`, each with a non-empty application source version. | Durably registers its DBI; with `ConflictPolicy::LastWriterWins`, source-version bytes order competing operations and equal versions use origin `NodeId`. Tombstones prevent stale puts from resurrecting deletes. | `test_sync_engine` |
 | `KeyTable<K>` | Supported | `Put`, `Delete`, `ClearTable`; insert, erase, range erase, and clear paths are implemented. | Raw key bytes are replayed with empty values. | `test_sync_capture`, `test_sync_engine`, `test_sync_replication` |

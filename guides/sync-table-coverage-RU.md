@@ -11,6 +11,7 @@ outbox через peer, поддерживающий logical delivery.
 
 | Wrapper | Статус v0.1 | Операции захвата | Семантика применения | Основные tests |
 | --- | --- | --- | --- | --- |
+| `TransactionTable` | Только точечные raw-операции с одним значением на ключ | `Put` при успешных insert/update/upsert, `Delete` при успешном erase в управляемой транзакции записи. | Те же проверки DBI, байты ключа и значения, флаги и обработка ошибок capture, что у обычных raw-записей. Создание пустой DBI не реплицирует схему. Нельзя обойти versioned или logical binding. | `test_transaction_table_capture`, проверка replay с установленным пакетом |
 | `KeyValueTable<K, V>` | Поддержан | `Put`, `Delete`, `ClearTable`; point/bulk/range erase/clear. | Raw key/value bytes replay-ятся в destination DBI с captured DBI flags. | `test_sync_capture`, `test_sync_replication`, `test_sync_engine` |
 | `VersionedKeyValueTable<K, V>` | Узкий LWW v1 | Только point `insert_or_assign` и `erase`, каждая с non-empty application source version. | DBI постоянно регистрируется; именно при `ConflictPolicy::LastWriterWins` source-version bytes упорядочивают конкурирующие операции, равные версии разрешаются origin `NodeId`. Tombstone не даёт stale put воскресить delete. | `test_sync_engine` |
 | `KeyTable<K>` | Поддержан | `Put`, `Delete`, `ClearTable`; insert/erase/range erase/clear. | Raw key bytes replay-ятся с empty value. | `test_sync_capture`, `test_sync_engine`, `test_sync_replication` |

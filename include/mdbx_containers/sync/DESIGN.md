@@ -1701,7 +1701,7 @@ Application integration contract:
   The next managed writer binds only after raw and logical discard finish.
   Discard receives an opaque token; it must not access the transaction,
   open a new writer, or wait for another writer on the connection.
-  See [table-specific coverage](../../../guides/sync-table-coverage.md);
+  See the repository matrix in `guides/sync-table-coverage.md`;
 - mutating supported table calls must use connection-managed transactions while
   capture is attached. Caller-created raw writable `MDBX_txn*` handles are
   rejected before mutation because native `mdbx_txn_commit()` cannot invoke the
