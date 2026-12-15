@@ -557,4 +557,3 @@ table.insert_or_assign(42, MyData{42, 3.14});
 Проект может использовать bundled [libmdbx](https://github.com/erthink/libmdbx)
 из `external/libmdbx`, распространяемую под Apache License 2.0. Подробнее см.
 `docs/libmdbx.LICENSE`.
-

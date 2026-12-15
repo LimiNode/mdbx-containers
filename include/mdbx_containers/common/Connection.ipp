@@ -143,25 +143,14 @@ namespace mdbxc {
             if (!m_env) {
                 throw std::logic_error("Connection is not connected.");
             }
-            std::unordered_map<std::thread::id,
-                               std::shared_ptr<Transaction>>::iterator manual =
-                m_transactions.find(tid);
-            if (manual != m_transactions.end() &&
-                manual->second != nullptr &&
-                manual->second->handle() == nullptr) {
-                m_transactions.erase(manual);
-                manual = m_transactions.end();
-            }
-            if (manual != m_transactions.end()) {
-                throw std::logic_error(
-                    "Transaction already started for this thread.");
-            }
             if (current_thread_has_txn()) {
                 throw std::logic_error(
                     "A transaction is already active on this connection's thread. "
                     "Commit or roll it back before starting a manual transaction."
                 );
             }
+            // Direct completion of a manual writer can leave an inactive entry.
+            m_transactions.erase(tid);
             register_txn_handle();
             env = m_env;
         }
@@ -237,10 +226,19 @@ namespace mdbxc {
         }
     }
 
+    inline void Connection::on_read_reset(const Transaction* guard) {
+        std::lock_guard<std::mutex> lock(m_mdbx_mutex);
+        auto it = m_transactions.find(std::this_thread::get_id());
+        if (it != m_transactions.end() && it->second.get() == guard) {
+            m_transactions.erase(it);
+        }
+    }
+
     inline std::shared_ptr<Transaction> Connection::current_txn() const {
         std::lock_guard<std::mutex> lock(m_mdbx_mutex);
         auto it = m_transactions.find(std::this_thread::get_id());
-        return (it != m_transactions.end()) ? it->second : nullptr;
+        return (it != m_transactions.end() && it->second && it->second->handle() &&
+                thread_txn() == it->second->handle()) ? it->second : nullptr;
     }
 
     inline MDBX_env* Connection::env_handle() noexcept {
@@ -645,23 +643,7 @@ namespace mdbxc {
         checked_txn_env(txn, m_env, "Connection::is_sync_versioned_dbi");
         static const char versioned_dbi_registry_name[] =
             "_mdbxc_versioned_dbis";
-        MDBX_val registry_name = {
-            const_cast<char*>(versioned_dbi_registry_name),
-            sizeof(versioned_dbi_registry_name) - 1u
-        };
-        MDBX_dbi main_dbi = 0;
-        check_mdbx(mdbx_dbi_open(
-                       txn, nullptr, static_cast<MDBX_db_flags_t>(0),
-                       &main_dbi),
-                   "Connection failed to open main DBI");
-        MDBX_val registry_value;
-        const int registry_lookup_rc = mdbx_get(
-            txn, main_dbi, &registry_name, &registry_value);
-        if (registry_lookup_rc == MDBX_NOTFOUND) {
-            return false;
-        }
-        check_mdbx(registry_lookup_rc,
-                   "Connection failed to find versioned DBI registry");
+        if (!dbi_detail::catalog_contains(txn, versioned_dbi_registry_name)) return false;
         MDBX_dbi registry_dbi = 0;
         const int open_rc = mdbx_dbi_open(
             txn, versioned_dbi_registry_name,
@@ -692,20 +674,7 @@ namespace mdbxc {
         checked_txn_env(txn, m_env, "Connection::is_sync_logical_dbi");
         static const char binding_registry_name[] =
             "_mdbxc_logical_dbi_bindings";
-        MDBX_dbi main_dbi = 0;
-        check_mdbx(mdbx_dbi_open(txn, nullptr, static_cast<MDBX_db_flags_t>(0),
-                                 &main_dbi),
-                   "Connection failed to open main DBI");
-        MDBX_val registry_name = {
-            const_cast<char*>(binding_registry_name),
-            sizeof(binding_registry_name) - 1u
-        };
-        MDBX_val registry_value;
-        const int registry_lookup_rc = mdbx_get(
-            txn, main_dbi, &registry_name, &registry_value);
-        if (registry_lookup_rc == MDBX_NOTFOUND) return false;
-        check_mdbx(registry_lookup_rc,
-                   "Connection failed to find logical DBI binding registry");
+        if (!dbi_detail::catalog_contains(txn, binding_registry_name)) return false;
         MDBX_dbi bindings_dbi = 0;
         const int open_rc = mdbx_dbi_open(
             txn, binding_registry_name, static_cast<MDBX_db_flags_t>(0),
@@ -1263,4 +1232,3 @@ namespace mdbxc {
     }
 
 } // namespace mdbxc
-

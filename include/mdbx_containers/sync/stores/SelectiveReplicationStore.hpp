@@ -14,7 +14,6 @@
 
 #include <mdbx.h>
 #include <mdbx_containers/detail/utils.hpp>
-#include <mdbx_containers/sync/detail/NamedDbiLookup.hpp>
 
 namespace mdbxc {
 namespace sync {
@@ -74,14 +73,8 @@ namespace sync {
         bool open_existing(MDBX_txn* txn) {
             txn = checked_txn(txn, "SelectiveReplicationStore::open_existing");
             if (m_open) return true;
-            MDBX_dbi main_dbi = 0;
-            check_mdbx(mdbx_dbi_open(txn, nullptr,
-                                     static_cast<MDBX_db_flags_t>(0), &main_dbi),
-                       "Failed to open main DBI for selective scope lookup");
-            const bool has_scopes =
-                named_dbi_exists(txn, main_dbi, m_scopes_dbi_name);
-            const bool has_dbi_index =
-                named_dbi_exists(txn, main_dbi, m_dbis_dbi_name);
+            const bool has_scopes = dbi_detail::named_dbi_exists(txn, m_scopes_dbi_name);
+            const bool has_dbi_index = dbi_detail::named_dbi_exists(txn, m_dbis_dbi_name);
             if (!has_scopes && !has_dbi_index) return false;
             if (!has_scopes || !has_dbi_index) {
                 throw std::runtime_error(
@@ -102,7 +95,8 @@ namespace sync {
 
         bool is_open() const { return m_open; }
 
-        /// rief Validates a descriptor before any transaction or DBI lookup.
+        /// \brief Validates a descriptor before any transaction or DBI lookup.
+        /// \param descriptor Proposed immutable replication scope.
         static void validate_descriptor_for_registration(
                 const SelectiveReplicationDescriptor& descriptor) {
             validate_descriptor(descriptor);
@@ -184,36 +178,13 @@ namespace sync {
             static const char dbis_dbi_name[] =
                 "_mdbxc_selective_scope_dbis";
 
-            MDBX_dbi main_dbi = 0;
-            check_mdbx(mdbx_dbi_open(
-                           txn, nullptr, static_cast<MDBX_db_flags_t>(0),
-                           &main_dbi),
-                       "Failed to open main DBI for selective scope lookup");
-            MDBX_val registry_name = {
-                const_cast<char*>(dbis_dbi_name),
-                sizeof(dbis_dbi_name) - 1u
-            };
-            MDBX_val registry_value;
-            const int registry_rc = mdbx_get(
-                txn, main_dbi, &registry_name, &registry_value);
-            if (registry_rc == MDBX_NOTFOUND) {
-                MDBX_val descriptor_name = {
-                    const_cast<char*>(scopes_dbi_name),
-                    sizeof(scopes_dbi_name) - 1u
-                };
-                const int descriptor_rc = mdbx_get(
-                    txn, main_dbi, &descriptor_name, &registry_value);
-                if (descriptor_rc != MDBX_NOTFOUND) {
-                    check_mdbx(
-                        descriptor_rc,
-                        "Failed to find selective scope descriptor store");
+            if (!dbi_detail::catalog_contains(txn, dbis_dbi_name)) {
+                if (dbi_detail::catalog_contains(txn, scopes_dbi_name)) {
                     throw std::runtime_error(
                         "selective scope descriptors exist without DBI index");
                 }
                 return false;
             }
-            check_mdbx(registry_rc,
-                       "Failed to find selective scope DBI index");
 
             MDBX_dbi bindings_dbi = 0;
             const int open_rc = mdbx_dbi_open(
@@ -247,16 +218,6 @@ namespace sync {
             if (!m_open) {
                 throw std::logic_error("SelectiveReplicationStore is not open");
             }
-        }
-
-        static bool named_dbi_exists(MDBX_txn* txn, MDBX_dbi main_dbi,
-                                     const std::string& name) {
-            MDBX_val key = string_value(name);
-            MDBX_val value;
-            const int rc = mdbx_get(txn, main_dbi, &key, &value);
-            if (rc == MDBX_NOTFOUND) return false;
-            check_mdbx(rc, "Failed to read selective scope store marker");
-            return true;
         }
 
         static void validate_descriptor(
@@ -699,4 +660,3 @@ namespace sync {
 } // namespace mdbxc
 
 #endif // MDBX_CONTAINERS_HEADER_SYNC_STORES_SELECTIVE_REPLICATION_STORE_HPP_INCLUDED
-

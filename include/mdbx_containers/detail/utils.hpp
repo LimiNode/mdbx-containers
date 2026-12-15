@@ -918,7 +918,9 @@ namespace mdbxc {
         std::is_trivially_copyable<T>::value,
         MDBX_val>::type
     serialize_value(const T& value, SerializeScratch& sc) {
-        return sc.view_copy(&value, sizeof(T));
+        return sizeof(T) <= sizeof(sc.inline_buffer)
+            ? sc.view_small_copy(&value, sizeof(T))
+            : sc.view_copy(&value, sizeof(T));
     }
 
     /// \brief Serializes a sequence container of strings.
@@ -1437,4 +1439,3 @@ namespace mdbxc {
 #undef MDBXC_NODISCARD
 
 #endif // MDBX_CONTAINERS_HEADER_DETAIL_UTILS_HPP_INCLUDED
-

@@ -96,15 +96,45 @@ int main() {
         stale_cfg.no_subdir = true;
         stale_cfg.relative_to_exe = false;
         auto stale_conn = mdbxc::Connection::create(stale_cfg);
+        auto modified = stale_cfg;
+        modified.read_only = true;
+        bool rejected = false;
+        try {
+            stale_conn->configure(modified);
+        } catch (const std::logic_error&) {
+            rejected = true;
+        }
+        MDBXC_TEST_ASSERT(rejected && !stale_conn->is_read_only());
         stale_conn->begin(mdbxc::TransactionMode::WRITABLE);
         std::shared_ptr<mdbxc::Transaction> stale =
             stale_conn->current_txn();
         MDBXC_TEST_ASSERT(stale && stale->handle());
         stale->commit();
         MDBXC_TEST_ASSERT(!stale->handle());
+        MDBXC_TEST_ASSERT(!stale_conn->current_txn());
+        stale_conn->begin(mdbxc::TransactionMode::READ_ONLY);
+        stale_conn->current_txn()->rollback();
+        MDBXC_TEST_ASSERT(!stale_conn->current_txn());
+        stale_conn->begin(mdbxc::TransactionMode::READ_ONLY);
+        auto reader = stale_conn->current_txn();
+        reader->commit();
+        MDBXC_TEST_ASSERT(!stale_conn->current_txn());
+        bool busy = false;
+        try {
+            stale_conn->disconnect();
+        } catch (const mdbxc::MdbxException& error) {
+            busy = error.error_code() == MDBX_BUSY;
+        }
+        MDBXC_TEST_ASSERT(busy);
+        reader->begin();
+        reader->rollback();
+        reader.reset();
         stale_conn->begin(mdbxc::TransactionMode::WRITABLE);
         stale_conn->rollback();
+        stale_conn->begin(mdbxc::TransactionMode::READ_ONLY);
+        stale_conn->current_txn()->rollback();
         stale_conn->disconnect();
+        stale_conn->configure(stale_cfg);
         std::remove(stale_path.c_str());
     }
 
@@ -398,4 +428,3 @@ int main() {
     std::cout << "Transaction test passed.\n";
     return 0;
 }
-

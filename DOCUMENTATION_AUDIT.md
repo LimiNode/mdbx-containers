@@ -37,4 +37,3 @@ The stale repository identity links and the release-readiness wording for the
 real process HTTP smoke are corrected in the post-audit documentation batch.
 Selective HTTP/WebSocket routing, scoped snapshot/resume, retention, and
 persisted logical recovery remain explicitly deferred runtime work.
-

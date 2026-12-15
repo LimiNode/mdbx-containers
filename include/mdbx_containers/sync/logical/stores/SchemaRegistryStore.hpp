@@ -15,7 +15,6 @@
 
 #include <mdbx.h>
 
-#include <mdbx_containers/sync/detail/NamedDbiLookup.hpp>
 
 
 namespace mdbxc {
@@ -474,4 +473,3 @@ namespace sync {
 } // namespace mdbxc
 
 #endif // MDBX_CONTAINERS_HEADER_SYNC_LOGICAL_STORES_SCHEMA_REGISTRY_STORE_HPP_INCLUDED
-

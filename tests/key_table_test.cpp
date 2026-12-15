@@ -300,4 +300,3 @@ int main() {
     std::cout << "KeyTable test passed.\n";
     return 0;
 }
-

@@ -1,6 +1,22 @@
 # Corrective PR manifest
 
-## Intended PR
+## 2026-12-15 integration refresh
+
+The original records below describe earlier commits only. The refreshed branch
+includes `main@1059727170e586a7c6bbf8d40368632302024613` through a normal
+merge. #335 changed bulk output dispatch, #336 fixed success-path diagnostics
+and ownership of a manual-begin reservation, and #337 changed the logo. None
+replaces F-001–008. Reuse those changes and their tests; do not cherry-pick
+them again. #338–341 remain separate reviews.
+
+The mixed-MainDB and comparator-equivalent-key controls both failed before
+the corrections on the refreshed tree in MinGW C++11/bundled 0.13.12 and
+C++17/SYSTEM 0.14. A read reset is not a null handle: ending a manual reader
+directly now releases the connection's reference, while a caller retaining a
+reset guard still blocks disconnect and can renew. Rebuild consumers together:
+the tracker gains a read-reset hook. DBI flags, disk and wire bytes are unchanged.
+
+## Original PR
 
 - Repository `LimiNode/mdbx-containers`
 - Base `main@4ab32b5eab3cdfce95d1a6c0f05f566019793ec4`

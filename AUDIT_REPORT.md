@@ -12,7 +12,7 @@ The audit covered connection and transaction ownership, all table families, seri
 
 ## Result
 
-The baseline was not ready for reliable persistence or sync use. The most important defect was a libmdbx DBI lookup pattern. A negative lookup through `mdbx_dbi_open()` can reserve a DBI slot even though the named DBI is absent. Under the bundled Debug libmdbx this caused assertions in seven existing sync and transport tests. A second P1 defect returned an MDBX value pointing at a scalar serializer function parameter whose lifetime had ended. A third P1 defect let an oversized selective descriptor reach MDBX before validation.
+The baseline was not ready for reliable persistence or sync use. The most important defect was a libmdbx DBI lookup pattern. A negative lookup through `mdbx_dbi_open()` can reserve a DBI slot even though the named DBI is absent. Under the bundled Debug libmdbx this caused assertions in seven existing sync and transport tests. A second P1 defect let a serialized scalar outlive a temporary or observe mutation of an lvalue. A third P1 defect let an oversized selective descriptor reach MDBX before validation.
 
 The corrective branch replaces optional named-DBI probes with a MainDB catalog lookup, copies trivially-copyable values into serializer scratch storage, validates selective descriptors before opening a transaction, and adds regression coverage. It also fixes several independently reproduced C++ and lifecycle defects.
 
@@ -60,7 +60,7 @@ Sync startup, recovery, transport tests, and any long-running process that repea
 
 **Coverage and correction**
 
-The branch adds `sync/detail/NamedDbiLookup.hpp`, which opens only MainDB and checks the named DBI catalog record with `mdbx_get`. Optional paths now perform this lookup before opening an existing DBI. `tests/test_sync_stores.cpp` repeats absent-store probes in one transaction. Full C++11 and C++17 suites pass after the change.
+The original MainDB point probe proved absence but mistook an ordinary application row for a named DBI. The refreshed `detail/NamedDbiLookup.hpp` confirms hits with `mdbx_enumerate_tables` before optional opens. Ordinary write guards still use a point probe and bind only their required registry on a hit. `test_sync_stores` now exercises a mixed catalog with one handle left. Full-snapshot inventory does not open every MainDB row. Incoming flag conflicts are checked before native open: on libmdbx 0.14 a failed probe invalidated a live wrapper (`test_engine_existing_dbi_flag_mismatch_returns_conflict`).
 
 **Migration**
 
@@ -74,7 +74,7 @@ None. No DBI names, flags, persisted bytes, or wire frames changed. The correcti
 
 **Reproducer**
 
-Call `serialize_value(int_value, scratch)`, let the call return, and then copy the bytes from the returned `MDBX_val`. An AddressSanitizer build reported a stack-use-after-scope at the first consumer of a captured scalar value. A small ASan probe on the corrective branch also verifies that changing the source variable after serialization does not change the encoded bytes.
+Call `serialize_value(123, scratch)` on a temporary, let the full expression end, and then copy the bytes from the returned `MDBX_val`. An AddressSanitizer build reported a stack-use-after-scope at the first consumer of a captured scalar value. A small ASan probe on the corrective branch also verifies that changing the source variable after serialization does not change the encoded bytes.
 
 **Expected behavior**
 
@@ -82,7 +82,7 @@ The returned `MDBX_val` remains valid until the associated scratch object is reu
 
 **Observed behavior**
 
-The baseline returned a view into the address of the function parameter. The parameter ceased to exist on return. The code therefore relied on a dead stack object while `mdbx_put`, capture, or codec code consumed the value.
+The baseline returned a view of the object bound to `const T&`. An unchanged live lvalue is safe. A temporary expires at the end of the full expression, and modifying an lvalue changes the view.
 
 **Impact**
 
@@ -90,7 +90,7 @@ Scalar values can be persisted or captured with stale or overwritten bytes. The 
 
 **Coverage and correction**
 
-The serializer now copies the value into `SerializeScratch::bytes` through `view_copy`. `tests/utils_test.cpp` checks that the encoded value remains unchanged after the source variable is modified. The branch was built with a manual AddressSanitizer probe and passed the full C++11 and C++17 suites.
+The serializer copies small values to aligned inline storage and larger values into `SerializeScratch::bytes` through `view_copy`. `tests/utils_test.cpp` checks that the encoded value remains unchanged after the source variable is modified. The branch was built with a manual AddressSanitizer probe and passed the full C++11 and C++17 suites.
 
 **Migration**
 
@@ -128,7 +128,7 @@ None.
 
 ### F-004. `CompositeKey` reconciliation required an undocumented hash
 
-`KeyValueTable::db_reconcile` used `std::unordered_set<KeyT>`. `CompositeKey` intentionally provides ordering and canonical byte serialization but no `std::hash` specialization. A public `KeyValueTable<CompositeKey<...>, T>::reconcile(std::map<...>)` therefore failed to compile. The correction stores canonical serialized key bytes in an ordered set. It works for keys that satisfy the documented serialization contract and does not change the database key encoding.
+`KeyValueTable::db_reconcile` used `std::unordered_set<KeyT>`. `CompositeKey` intentionally provides ordering and canonical byte serialization but no `std::hash` specialization. A public `KeyValueTable<CompositeKey<...>, T>::reconcile(std::map<...>)` therefore failed to compile. The correction orders serialized keys with the active DBI comparator via `mdbx_cmp`. A plain byte set deleted comparator-equivalent aliases on both tested providers (`long-key` versus `l`); `composite_key_test` covers map, vector, duplicates and replay. No database key encoding changes.
 
 ### F-005. C++17 `std::byte` decoding
 
@@ -190,4 +190,3 @@ The exact vector path intentionally evaluates every stored vector. On this host,
 2. Profile reconciliation allocation behavior with large composite and binary keys.
 3. Treat exact vector search as a deliberate `O(N * D)` mode and benchmark any future index against the current exact results.
 4. Add a native Doxygen job and fail on warnings from owned headers.
-

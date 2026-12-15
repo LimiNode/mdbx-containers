@@ -14,7 +14,6 @@
 
 #include <mdbx.h>
 
-#include <mdbx_containers/sync/detail/NamedDbiLookup.hpp>
 
 namespace mdbxc {
 namespace sync {
@@ -304,4 +303,3 @@ namespace sync {
 } // namespace mdbxc
 
 #endif // MDBX_CONTAINERS_HEADER_SYNC_STORES_RECEIVER_REPLICATION_MODE_STORE_HPP_INCLUDED
-

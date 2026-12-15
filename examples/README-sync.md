@@ -394,4 +394,3 @@ the bearer token during the WebSocket handshake, passes the authenticated
 replica `NodeId` plus explicit `SyncDbAccess` to
 `WebSocketSyncServerMiddleware`, rejects oversized messages before decode, and
 classifies close codes for client diagnostics.
-

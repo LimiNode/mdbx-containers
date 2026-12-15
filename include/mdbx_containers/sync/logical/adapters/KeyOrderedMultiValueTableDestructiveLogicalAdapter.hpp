@@ -19,7 +19,6 @@
 
 #include "KeyOrderedMultiValueDestructiveState.hpp"
 
-#include <mdbx_containers/sync/detail/NamedDbiLookup.hpp>
 namespace mdbxc {
 namespace sync {
 
@@ -1102,4 +1101,3 @@ namespace sync {
 } // namespace mdbxc
 
 #endif // MDBX_CONTAINERS_HEADER_SYNC_LOGICAL_ADAPTERS_KEY_ORDERED_MULTI_VALUE_TABLE_DESTRUCTIVE_LOGICAL_ADAPTER_HPP_INCLUDED
-

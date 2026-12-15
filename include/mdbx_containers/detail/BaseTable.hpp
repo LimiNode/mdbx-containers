@@ -308,4 +308,3 @@ namespace mdbxc {
 }; // namespace mdbxc
 
 #endif // MDBX_CONTAINERS_HEADER_DETAIL_BASE_TABLE_HPP_INCLUDED
-

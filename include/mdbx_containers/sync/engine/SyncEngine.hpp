@@ -26,6 +26,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <exception>
 #if defined(MDBXC_TEST_LOGICAL_RECOVERY_MATERIALIZATION_CHECKPOINT)
 #include <functional>
 #endif
@@ -2433,52 +2434,30 @@ namespace sync {
 
         std::vector<FullSnapshotManifestEntry>
         enumerate_user_snapshot_manifest(MDBX_txn* txn) const {
-            MDBX_dbi main_dbi = 0;
-            check_mdbx(
-                mdbx_dbi_open(
-                    txn, static_cast<const char*>(MDBX_CHK_MAIN),
-                    static_cast<MDBX_db_flags_t>(0), &main_dbi),
-                "full snapshot failed to open MainDB for complete inventory");
-
             std::vector<FullSnapshotManifestEntry> manifest;
-            MDBX_cursor* raw = nullptr;
-            check_mdbx(mdbx_cursor_open(txn, main_dbi, &raw),
-                       "full snapshot failed to open MainDB cursor");
-            CursorGuard cursor(raw);
-            MDBX_val key;
-            MDBX_val value;
-            int rc = mdbx_cursor_get(raw, &key, &value, MDBX_FIRST);
-            while (rc == MDBX_SUCCESS) {
-                MDBX_dbi dbi = 0;
-                const int open_rc = mdbx_dbi_open2(
-                    txn, &key, MDBX_DB_ACCEDE, &dbi);
-                if (open_rc == MDBX_SUCCESS) {
-                    const char* name_data =
-                        static_cast<const char*>(key.iov_base);
-                    const std::string name(name_data, key.iov_len);
-                    if (!is_reserved_snapshot_dbi(name)) {
-                        unsigned raw_flags = 0u;
-                        check_mdbx(
-                            mdbx_dbi_flags(txn, dbi, &raw_flags),
-                            "full snapshot failed to read complete DBI flags");
-                        FullSnapshotManifestEntry entry;
-                        entry.dbi_name = name;
-                        entry.dbi_flags = persistent_dbi_flags(
-                            static_cast<std::uint32_t>(raw_flags));
-                        manifest.push_back(entry);
+            struct Inventory {
+                std::vector<FullSnapshotManifestEntry>& entries;
+                std::exception_ptr error;
+            } inventory{manifest, {}};
+            const auto collect = [](void* ctx, const MDBX_txn*, const MDBX_val* key, MDBX_db_flags_t flags,
+                                    const MDBX_stat*, MDBX_dbi) noexcept -> int {
+                auto& output = *static_cast<Inventory*>(ctx);
+                try {
+                    FullSnapshotManifestEntry entry;
+                    entry.dbi_name.assign(static_cast<const char*>(key->iov_base), key->iov_len);
+                    if (!is_reserved_snapshot_dbi(entry.dbi_name)) {
+                        entry.dbi_flags = persistent_dbi_flags(static_cast<std::uint32_t>(flags));
+                        output.entries.push_back(std::move(entry));
                     }
-                } else if (open_rc != MDBX_INCOMPATIBLE &&
-                           open_rc != MDBX_NOTFOUND) {
-                    check_mdbx(
-                        open_rc,
-                        "full snapshot failed to inspect MainDB entry");
+                    return MDBX_SUCCESS;
+                } catch (...) {
+                    output.error = std::current_exception();
+                    return MDBX_RESULT_TRUE;
                 }
-                rc = mdbx_cursor_get(raw, &key, &value, MDBX_NEXT);
-            }
-            if (rc != MDBX_NOTFOUND) {
-                check_mdbx(rc,
-                           "full snapshot failed to scan complete DBI inventory");
-            }
+            };
+            const int rc = mdbx_enumerate_tables(txn, collect, &inventory);
+            if (inventory.error) std::rethrow_exception(inventory.error);
+            check_mdbx(rc, "Full snapshot failed to enumerate named tables");
             std::sort(manifest.begin(), manifest.end(),
                 [](const FullSnapshotManifestEntry& left,
                    const FullSnapshotManifestEntry& right) {
@@ -4245,22 +4224,21 @@ namespace sync {
                                            int& error_code) {
             error_code = MDBX_SUCCESS;
             const std::uint32_t open_dbi_flags = persistent_dbi_flags(dbi_flags);
-            MDBX_db_flags_t open_flags = static_cast<MDBX_db_flags_t>(open_dbi_flags);
-            if (!dbi_detail::named_dbi_exists(txn, name)) {
+            const auto existing = dbi_detail::lookup_named_dbi(txn, name);
+            if (!existing.found) {
                 dbi = 0;
                 return true;
             }
-            int rc = mdbx_dbi_open(txn, name.c_str(), open_flags, &dbi);
-            if (rc == MDBX_INCOMPATIBLE &&
-                (open_dbi_flags & static_cast<std::uint32_t>(MDBX_INTEGERKEY)) == 0) {
-                const MDBX_db_flags_t integer_flags = static_cast<MDBX_db_flags_t>(
-                    open_dbi_flags | static_cast<std::uint32_t>(MDBX_INTEGERKEY));
-                rc = mdbx_dbi_open(txn, name.c_str(), integer_flags, &dbi);
-            }
-            if (rc == MDBX_NOTFOUND) {
+            // Probing with incompatible flags can unbind another live wrapper
+            // on libmdbx 0.14. Preserve the legacy missing-INTEGERKEY case.
+            const auto actual = persistent_dbi_flags(static_cast<std::uint32_t>(existing.flags));
+            if (actual != open_dbi_flags &&
+                actual != (open_dbi_flags | static_cast<std::uint32_t>(MDBX_INTEGERKEY))) {
                 dbi = 0;
-                return true;
+                error_code = MDBX_INCOMPATIBLE;
+                return false;
             }
+            const int rc = mdbx_dbi_open(txn, name.c_str(), existing.flags, &dbi);
             if (rc == MDBX_INCOMPATIBLE || rc == MDBX_EINVAL) {
                 dbi = 0;
                 error_code = rc;
@@ -4273,41 +4251,15 @@ namespace sync {
         static bool read_existing_user_dbi_flags(MDBX_txn* txn,
                                                  const std::string& name,
                                                  std::uint32_t& actual_flags) {
-            actual_flags = 0;
-            if (!dbi_detail::named_dbi_exists(txn, name)) {
-                return false;
-            }
-            MDBX_dbi dbi = 0;
-            const int rc = mdbx_dbi_open(txn, name.c_str(), MDBX_DB_ACCEDE, &dbi);
-            if (rc == MDBX_NOTFOUND ||
-                rc == MDBX_INCOMPATIBLE ||
-                rc == MDBX_EINVAL) {
-                return false;
-            }
-            check_mdbx(rc, "SyncEngine: failed to probe existing user DBI '" + name + "'");
-
-            unsigned raw_flags = 0;
-            check_mdbx(mdbx_dbi_flags(txn, dbi, &raw_flags),
-                       "SyncEngine: failed to read flags for existing user DBI '" + name + "'");
-            actual_flags = persistent_dbi_flags(raw_flags);
-            return true;
+            const auto info = dbi_detail::lookup_named_dbi(txn, name);
+            actual_flags = persistent_dbi_flags(static_cast<std::uint32_t>(info.flags));
+            return info.found;
         }
 
         static bool existing_user_dbi_has_entries(
                 MDBX_txn* txn, const std::string& name) {
-            if (!dbi_detail::named_dbi_exists(txn, name)) return false;
-            MDBX_dbi dbi = 0;
-            const int rc = mdbx_dbi_open(
-                txn, name.c_str(), MDBX_DB_ACCEDE, &dbi);
-            check_mdbx(
-                rc,
-                "SyncEngine: failed to inspect selective DBI '" + name + "'");
-            MDBX_stat stat;
-            check_mdbx(
-                mdbx_dbi_stat(txn, dbi, &stat, sizeof(stat)),
-                "SyncEngine: failed to inspect selective DBI entries '" +
-                    name + "'");
-            return stat.ms_entries != 0u;
+            const auto info = dbi_detail::lookup_named_dbi(txn, name);
+            return info.found && info.stat.ms_entries != 0u;
         }
 
         static bool preflight_batch_user_dbis(MDBX_txn* txn,
@@ -4865,4 +4817,3 @@ namespace sync {
 } // namespace mdbxc
 
 #endif // MDBX_CONTAINERS_HEADER_SYNC_ENGINE_SYNCENGINE_HPP_INCLUDED
-

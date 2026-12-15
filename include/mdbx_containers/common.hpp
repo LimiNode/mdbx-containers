@@ -53,6 +53,7 @@
 #include "common/Config.hpp"
 #include "common/TransactionTracker.hpp"
 #include "detail/utils.hpp"
+#include "detail/NamedDbiLookup.hpp"
 #include "common/Transaction.hpp"
 #include "detail/path_utils.hpp"
 #if MDBXC_SYNC_ENABLED

@@ -12,6 +12,48 @@
 
 namespace {
 
+int compare_initial(const MDBX_val* left, const MDBX_val* right) noexcept {
+    if (!left->iov_len || !right->iov_len) {
+        return static_cast<int>(left->iov_len != 0) - static_cast<int>(right->iov_len != 0);
+    }
+    return *static_cast<const unsigned char*>(left->iov_base) -
+           *static_cast<const unsigned char*>(right->iov_base);
+}
+
+void assert_reconcile_preserves_equivalent_keys(const std::shared_ptr<mdbxc::Connection>& connection) {
+    {
+        auto write = connection->transaction();
+        MDBX_dbi dbi;
+#       ifdef _MSC_VER
+#           pragma warning(push)
+#           pragma warning(disable: 4996)
+#       elif defined(__GNUC__)
+#           pragma GCC diagnostic push
+#           pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#       endif
+        mdbxc::check_mdbx(mdbx_dbi_open_ex(write.handle(), "equivalence", MDBX_CREATE, &dbi,
+                                            compare_initial, nullptr), "Test custom key order");
+#       ifdef _MSC_VER
+#           pragma warning(pop)
+#       elif defined(__GNUC__)
+#           pragma GCC diagnostic pop
+#       endif
+        write.commit();
+    }
+    mdbxc::KeyValueTable<std::string, std::string> table(connection, "equivalence", MDBX_DB_DEFAULTS);
+    table.insert("long-key", "old");
+    table.insert("stale", "drop");
+    const std::map<std::string, std::string> replacement{{"l", "new"}, {"z", "keep"}};
+    table.reconcile(replacement);
+    MDBXC_TEST_ASSERT(table.count() == 2 && table.at("long-key") == "new");
+    MDBXC_TEST_ASSERT(table.at("z") == "keep" && !table.contains("stale"));
+    const std::vector<std::pair<std::string, std::string>> next{{"limit", "first"}, {"l", "last"}};
+    table.reconcile(next);
+    MDBXC_TEST_ASSERT(table.count() == 1 && table.at("long-key") == "last");
+    table.reconcile(next);
+    MDBXC_TEST_ASSERT(table.count() == 1 && table.at("l") == "last");
+}
+
 struct TrivialCustomId {
     std::uint64_t value;
 
@@ -288,7 +330,7 @@ int main() {
     MDBXC_TEST_ASSERT(table.at(KeyT(-1, "alpha", 1u)) == "replaced");
     MDBXC_TEST_ASSERT(table.at(KeyT(1, "gamma", 3u)) == "new");
     MDBXC_TEST_ASSERT(!table.contains(KeyT(-1, "beta", 2u)));
+    assert_reconcile_preserves_equivalent_keys(connection);
 
     return 0;
 }
-

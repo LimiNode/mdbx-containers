@@ -512,4 +512,3 @@ table.insert_or_assign(42, MyData{42, 3.14});
 This project is licensed under the MIT License.
 
 It can bundle [libmdbx](https://github.com/erthink/libmdbx) from `external/libmdbx`, released under the Apache License 2.0. See `docs/libmdbx.LICENSE` for details.
-

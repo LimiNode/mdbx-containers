@@ -65,4 +65,3 @@ These paths do not constitute unrestricted multi-master conflict resolution. Con
 ## Packaging
 
 CMake builds a header-only `mdbx_containers` interface target and links the selected libmdbx provider. The installed package exports `mdbx_containers::mdbx_containers` and resolves the external `mdbx` package through the generated config. Repository-local `AGENTS.md` files are excluded from the installed include tree by the corrective branch.
-

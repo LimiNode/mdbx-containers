@@ -1376,10 +1376,14 @@ void test_selective_scope_rejects_immutable_descriptor_changes() {
     oversized_scope.scope_id.assign(
         sync::selective_replication_max_scope_id_len + 1u, 'x');
     bool oversized_rejected = false;
-    try {
-        engine.register_selective_replication_scope(oversized_scope);
-    } catch (const std::length_error&) {
-        oversized_rejected = true;
+    {
+        // A nested transaction would fail before length validation.
+        auto active_read = conn->transaction(TransactionMode::READ_ONLY);
+        try {
+            engine.register_selective_replication_scope(oversized_scope);
+        } catch (const std::length_error&) {
+            oversized_rejected = true;
+        }
     }
     if (!oversized_rejected) {
         throw std::runtime_error(
@@ -1877,6 +1881,9 @@ void test_engine_existing_dbi_flag_mismatch_returns_conflict() {
     }
     if (kv_has(conn, kv, 2)) {
         throw std::runtime_error("existing DBI flag mismatch applied data");
+    }
+    if (kv.at(1) != 100) {
+        throw std::runtime_error("flag mismatch invalidated existing table");
     }
 
     conn->disconnect();
@@ -2968,6 +2975,16 @@ void test_engine_exports_complete_full_snapshot_inventory() {
     KeyValueTable<std::string, std::string> audit(conn, "audit");
     documents.insert_or_assign("document", "value");
     audit.insert_or_assign("audit", "value");
+    {
+        auto txn = conn->transaction();
+        MDBX_dbi main_dbi;
+        check_mdbx(mdbx_dbi_open(txn.handle(), nullptr, MDBX_DB_DEFAULTS, &main_dbi),
+                   "Open MainDB for a non-DBI row");
+        std::string key = "app-row", value = "payload";
+        MDBX_val k{&key[0], key.size()}, v{&value[0], value.size()};
+        check_mdbx(mdbx_put(txn.handle(), main_dbi, &k, &v, MDBX_NOOVERWRITE), "Insert app row");
+        txn.commit();
+    }
 
     sync::PullRequest request;
     request.requester = make_node(0xB8);

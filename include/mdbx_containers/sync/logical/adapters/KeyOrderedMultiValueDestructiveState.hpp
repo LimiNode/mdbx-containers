@@ -17,7 +17,6 @@
 
 #include <mdbx.h>
 
-#include <mdbx_containers/sync/detail/NamedDbiLookup.hpp>
 
 
 namespace mdbxc {
@@ -1257,4 +1256,3 @@ namespace sync {
 } // namespace mdbxc
 
 #endif // MDBX_CONTAINERS_HEADER_SYNC_LOGICAL_ADAPTERS_KEY_ORDERED_MULTI_VALUE_DESTRUCTIVE_STATE_HPP_INCLUDED
-

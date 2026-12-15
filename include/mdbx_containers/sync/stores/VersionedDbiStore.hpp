@@ -95,4 +95,3 @@ namespace sync {
 } // namespace mdbxc
 
 #endif // MDBX_CONTAINERS_HEADER_SYNC_STORES_VERSIONED_DBI_STORE_HPP_INCLUDED
-

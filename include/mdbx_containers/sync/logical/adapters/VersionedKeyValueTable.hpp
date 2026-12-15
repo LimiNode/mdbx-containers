@@ -12,7 +12,6 @@
 #include <string>
 #include <vector>
 
-#include <mdbx_containers/sync/detail/NamedDbiLookup.hpp>
 namespace mdbxc {
 namespace sync {
 
@@ -303,4 +302,3 @@ namespace sync {
 } // namespace mdbxc
 
 #endif // MDBX_CONTAINERS_HEADER_SYNC_LOGICAL_ADAPTERS_VERSIONED_KEY_VALUE_TABLE_HPP_INCLUDED
-

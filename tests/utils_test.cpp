@@ -79,6 +79,16 @@ void assert_scalar_value_serialization_owns_bytes() {
     int restored = 0;
     std::memcpy(&restored, encoded.iov_base, sizeof(restored));
     MDBXC_TEST_ASSERT(restored == 42);
+    const MDBX_val temporary = mdbxc::serialize_value(123, scratch);
+    std::memcpy(&restored, temporary.iov_base, sizeof(restored));
+    MDBXC_TEST_ASSERT(restored == 123);
+    struct LargeScalar { unsigned char bytes[32]; };
+    LargeScalar large{};
+    large.bytes[31] = 9;
+    const MDBX_val copy = mdbxc::serialize_value(large, scratch);
+    large.bytes[31] = 7;
+    MDBXC_TEST_ASSERT(copy.iov_len == sizeof(large));
+    MDBXC_TEST_ASSERT(static_cast<unsigned char*>(copy.iov_base)[31] == 9);
 }
 
 #if __cplusplus >= 201703L
@@ -360,4 +370,3 @@ int main() {
 
     return 0;
 }
-

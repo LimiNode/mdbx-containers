@@ -101,4 +101,3 @@ installed-package consumer, Release benchmarks и manual ASan probe. CI
 подтверждает проверенный raw HTTP process path. Selective replication,
 persisted logical recovery resume и general multi-writer convergence при этом
 не становятся готовыми release-возможностями автоматически.
-

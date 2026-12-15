@@ -236,4 +236,3 @@ Sources: [GitHub repository](https://github.com/LimiNode/mdbx-containers).
 \section license_sec License
 This project is licensed under the MIT License. It bundles libmdbx under the Apache License 2.0. See files in the repository for full texts.
 */
-

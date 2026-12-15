@@ -56,4 +56,3 @@ The custom scan benchmark used 2 origins, 1,000 elements per origin, 20 keys, 2 
 ## Deferred optimization work
 
 No optimization PR is required for release from these measurements. A future performance PR should compare serialized-key sets against a transparent byte comparator or bounded digest table, and should preserve byte-level correctness for collisions, malformed keys, and duplicate source entries.
-

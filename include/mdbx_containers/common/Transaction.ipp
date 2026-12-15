@@ -173,6 +173,7 @@ namespace mdbxc {
             check_mdbx(mdbx_txn_reset(txn), "Failed to reset read-only transaction");
             m_started = false;
             safe_unbind_txn(m_registry, txn);
+            m_registry->on_read_reset(this);
             break;
         }
         case TransactionMode::WRITABLE:
@@ -251,6 +252,7 @@ namespace mdbxc {
 
             m_started = false;
             safe_unbind_txn(m_registry, txn);
+            m_registry->on_read_reset(this);
             break;
         }
         case TransactionMode::WRITABLE:

@@ -13,7 +13,6 @@
 
 #include <mdbx.h>
 
-#include <mdbx_containers/sync/detail/NamedDbiLookup.hpp>
 
 #include <mdbx_containers/sync/protocol/FullSnapshotProtocol.hpp>
 
@@ -151,4 +150,3 @@ namespace sync {
 } // namespace mdbxc
 
 #endif // MDBX_CONTAINERS_HEADER_SYNC_STORES_FULL_SNAPSHOT_IMPORT_STORE_HPP_INCLUDED
-
