@@ -464,6 +464,7 @@ if(MDBXC_BUILD_TESTS)
     set(MDBXC_SYNC_DISABLED_TESTS
         inspection_no_sync_test
         header_sync_disabled_test
+        bounded_read_no_sync_test
         transaction_no_sync_test
         diagnostic_allocation_no_sync_test
         key_value_bulk_retrieval_no_sync_test
@@ -546,6 +547,7 @@ if(MDBXC_BUILD_TESTS)
     mdbxc_add_test_target(transaction_no_sync_test tests/transaction_test.cpp)
     target_sources(transaction_test PRIVATE tests/support/transaction_consumer.cpp)
     target_sources(transaction_no_sync_test PRIVATE tests/support/transaction_consumer.cpp)
+    mdbxc_add_test_target(bounded_read_no_sync_test tests/bounded_read_test.cpp)
     mdbxc_add_test_target(diagnostic_allocation_no_sync_test tests/diagnostic_allocation_test.cpp)
     mdbxc_add_test_target(key_value_bulk_retrieval_no_sync_test tests/key_value_bulk_retrieval_test.cpp)
     target_compile_definitions(diagnostic_allocation_test PRIVATE
@@ -634,6 +636,13 @@ if(MDBXC_BUILD_BENCHMARKS)
         target_link_libraries(${benchmark_name} PRIVATE ${_PKG_TARGET})
         target_compile_definitions(${benchmark_name} PRIVATE MDBXC_SYNC_ENABLED=1)
         message(STATUS "Benchmark ${benchmark_name} -> ${_PKG_TARGET}")
+        if(benchmark_name STREQUAL "bounded_read_benchmark")
+            add_executable(bounded_read_no_sync_benchmark ${benchmark_file})
+            set_target_properties(bounded_read_no_sync_benchmark PROPERTIES
+                RUNTIME_OUTPUT_DIRECTORY ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/benchmarks)
+            target_compile_features(bounded_read_no_sync_benchmark PRIVATE cxx_std_11)
+            target_link_libraries(bounded_read_no_sync_benchmark PRIVATE ${_PKG_TARGET})
+        endif()
     endforeach()
 endif()
 
