@@ -143,6 +143,65 @@ void check_reopen(const mdbxc::Config& cfg) {
     MDBXC_TEST_ASSERT(!log.get(read.handle(), kOrigin, 3, bytes));
 }
 
+enum class FirstEnd { Commit, Rollback, Failure, Abandon };
+
+void exercise_suppression(const mdbxc::Config& cfg, FirstEnd end) {
+    typedef mdbxc::Connection::SyncCaptureSuppressionScope Guard;
+    {
+        auto conn = mdbxc::Connection::create(cfg);
+        Raw raw(conn, "items");
+        mdbxc::sync::SyncEngine engine(conn);
+        engine.initialize_local_identity(kOrigin, kDatabase);
+        mdbxc::sync::ThreadLocalChangeAccumulator sink(conn);
+        mdbxc::sync::SyncCaptureScope scope(conn, sink);
+        std::unique_ptr<Guard> stale;
+        {
+            auto first = conn->transaction();
+            stale.reset(new Guard(*conn, first.handle()));
+            raw.insert_or_assign(1, "incoming", first);
+            if (end == FirstEnd::Commit) first.commit();
+            if (end == FirstEnd::Rollback) first.rollback();
+            if (end == FirstEnd::Failure) {
+                mdbxc::detail::fail_next_transaction_commit_for_test(MDBX_MAP_FULL);
+                int rc = MDBX_SUCCESS;
+                try { first.commit(); }
+                catch (const mdbxc::MdbxException& error) { rc = error.error_code(); }
+                MDBXC_TEST_ASSERT(rc == MDBX_MAP_FULL);
+            }
+        }
+        // A live object for a completed activation must not suppress the
+        // new writer or remove one of its own nested scopes on destruction.
+        auto next = conn->transaction();
+        raw.insert_or_assign(2, "before", next);
+        {
+            Guard current(*conn, next.handle());
+            {
+                Guard nested(*conn, next.handle());
+                stale.reset();
+                raw.insert_or_assign(3, "nested", next);
+            }
+            raw.insert_or_assign(4, "current", next);
+        }
+        raw.insert_or_assign(5, "after", next);
+        next.commit();
+    }
+    auto conn = mdbxc::Connection::create(cfg);
+    Raw raw(conn, "items");
+    auto read = conn->transaction(mdbxc::TransactionMode::READ_ONLY);
+    MDBXC_TEST_ASSERT(raw.contains(1, read) == (end == FirstEnd::Commit));
+    MDBXC_TEST_ASSERT(raw.at(2, read) == "before" && raw.at(3, read) == "nested");
+    MDBXC_TEST_ASSERT(raw.at(4, read) == "current" && raw.at(5, read) == "after");
+    mdbxc::sync::ChangeLogStore log(conn->env_handle());
+    log.open(read.handle());
+    std::vector<std::uint8_t> bytes;
+    MDBXC_TEST_ASSERT(log.get(read.handle(), kOrigin, 1, bytes));
+    const auto batch = mdbxc::sync::ChangeBatchCodec::decode_exact(bytes);
+    MDBXC_TEST_ASSERT(batch.seq == 1 && batch.ops.size() == 2);
+    MDBXC_TEST_ASSERT(std::string(batch.ops[0].value.begin(), batch.ops[0].value.end()) == "before");
+    MDBXC_TEST_ASSERT(std::string(batch.ops[1].value.begin(), batch.ops[1].value.end()) == "after");
+    MDBXC_TEST_ASSERT(!log.get(read.handle(), kOrigin, 2, bytes));
+}
+
 } // namespace
 
 int main() {
@@ -153,6 +212,14 @@ int main() {
         cfg.max_dbs = 32;
         exercise_handoff(cfg);
         check_reopen(cfg);
+        cfg.pathname = "scope_commit.mdbx";
+        exercise_suppression(cfg, FirstEnd::Commit);
+        cfg.pathname = "scope_rollback.mdbx";
+        exercise_suppression(cfg, FirstEnd::Rollback);
+        cfg.pathname = "scope_failure.mdbx";
+        exercise_suppression(cfg, FirstEnd::Failure);
+        cfg.pathname = "scope_abandon.mdbx";
+        exercise_suppression(cfg, FirstEnd::Abandon);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "%s\n", e.what());
         return 1;
