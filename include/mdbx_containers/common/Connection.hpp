@@ -33,6 +33,33 @@ namespace mdbxc {
     class TableSequence;
     class VectorStore;
 
+    /// Effective physical properties at inspection time, not the requested Config.
+    struct EnvironmentInfo {
+        std::uint64_t lower, current, upper, growth, shrink;
+        std::uint32_t page_size;
+        unsigned flags;
+        bool read_only, write_map, relaxed_sync, transaction_relaxed_sync;
+        std::uint32_t max_dbs;
+        std::uint64_t catalog_entries; ///< Conservative: includes unnamed-table application rows.
+        std::size_t max_key_bytes, max_value_bytes, max_dupsort_value_bytes;
+    };
+
+    enum class TableStatus {
+        Missing,       ///< No named table with these exact name bytes in the snapshot.
+        Incompatible,  ///< The persistent flags do not match.
+        FlagsMatch     ///< Flags match; key and data comparator identities are unverified.
+    };
+
+    /// Physical statistics for a named table whose persistent flags match.
+    struct TableInfo {
+        TableStatus status = TableStatus::Missing;
+        std::uint32_t flags = 0; ///< Actual persistent flags if the table exists.
+        std::uint64_t entries = 0;
+        std::uint64_t branch_pages = 0;
+        std::uint64_t leaf_pages = 0;
+        std::uint64_t overflow_pages = 0;
+        std::uint32_t depth = 0;
+    };
     namespace sync {
         class ISyncCaptureSink;
         class ILogicalDbiCapture;
@@ -195,6 +222,26 @@ namespace mdbxc {
         /// \brief Returns the configured proactive DUPSORT duplicate value limit.
         /// \return Maximum duplicate value size, or a non-positive value when disabled.
         int64_t max_dupsort_value_size() const;
+
+        /// \brief Physical limits, geometry, effective flags and catalog size.
+        /// Uses the supplied active guard only. No table enumeration.
+        EnvironmentInfo inspect_environment(const Transaction& txn) const;
+
+        /// \brief Count persisted named tables, not client rows or open handle slots.
+        /// Explicitly scans the catalog. For a conservative O(1) bound use catalog_entries.
+        std::uint64_t named_table_count(const Transaction& txn) const;
+
+        /// \brief Inspect the caller's catalog without opening a named DBI.
+        /// \param name Exact application DBI name, not a path or a key alias.
+        /// \param txn Active local guard on the calling thread.
+        /// \param expected Exact persistent flags, not open or create flags.
+        /// \return Table status and flags; statistics are valid only on FlagsMatch.
+        /// \throws std::invalid_argument for an invalid guard, name, or flag mask.
+        /// \throws MdbxException on storage failure.
+        /// \note Scans the catalog and stops at the matching name. Comparator identity
+        /// is not inspected. This is a setup/diagnostic operation, not a hot-path lookup.
+        TableInfo inspect_table(const std::string& name, const Transaction& txn,
+                                MDBX_db_flags_t expected = MDBX_DB_DEFAULTS) const;
 
 #       if MDBXC_SYNC_ENABLED
         /// \brief Attaches a non-owning \c ISyncCaptureSink.

@@ -134,6 +134,49 @@ associated scratch storage remains unchanged.
 
 ## Named Tables
 
+Use `Connection::inspect_table(name, txn, expected_flags)` to check an
+application DBI *without* opening, rebinding, creating or closing a named
+handle. Pass an active guard on the owning thread. There is no implicit
+transaction, including on writable connections. The catalog scan stops at
+the exact table name; it can traverse the whole catalog for a missing name.
+This is a setup/diagnostic operation, not a hot-path lookup. Unnamed
+application rows do not count as named tables.
+
+Persistent flags must match exactly, including for empty tables. Statistics
+apply only to `TableStatus::FlagsMatch`. This status does **not** prove
+key or data comparator identity: an already-bound table can have a custom
+comparator and still use default flags. Do not treat flag equality or sample
+comparisons as proof of bytewise ordering. A failed explicit comparator
+open can invalidate an existing environment-level handle on libmdbx 0.14,
+so inspection does not attempt one. Missing, flags mismatch, invalid request
+and storage error are distinct outcomes. `MDBX_CREATE`, `MDBX_DB_ACCEDE`,
+embedded NULs, empty and reserved names are not inputs.
+
+`inspect_environment(txn)` reports effective geometry, current environment
+and transaction sync modes, physical limits for ordinary tables and the
+DUPSORT value ceiling. `Config` is the request, not the result;
+`max_dupsort_value_size()` remains a separate application-side cap.
+`catalog_entries` includes non-DBI records in the unnamed table. When
+that conservative count is insufficient, `named_table_count(txn)` scans
+the catalog explicitly. Neither is an allocation guarantee or a count of
+free process-local DBI handles.
+
+```cpp
+auto guard = conn->transaction(mdbxc::TransactionMode::READ_ONLY);
+const auto env = conn->inspect_environment(guard);
+const auto orders = conn->inspect_table("orders", guard, MDBX_INTEGERKEY);
+if (orders.status == mdbxc::TableStatus::FlagsMatch && !env.write_map) {
+    // Apply the application's own policy to orders.entries, env.upper, etc.
+}
+guard.commit();
+```
+
+Keep schema creation separate: a native create probe on an existing empty
+table may replace its flags. Inspect before deciding whether creation is
+permitted. Neither inspection method is a write primitive; no create, drop,
+sync metadata mutation or environment configuration change is performed.
+Exclusive environment open is a separate lifecycle policy, not a per-key lock.
+
 Each table opens a named MDBX DBI inside the shared environment. The DBI name is
 the table constructor argument, for example:
 
