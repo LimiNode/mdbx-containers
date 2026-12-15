@@ -132,6 +132,11 @@ namespace mdbxc {
                            true);
     }
 
+    inline bool Connection::owns_active_transaction(const Transaction& txn) const {
+        // A live registered handle prevents coordinated shutdown from closing its environment.
+        return txn.m_registry == this && txn.is_active_on_this_thread() && txn.m_env == m_env;
+    }
+
     inline void Connection::begin(TransactionMode mode) {
         const std::thread::id tid = std::this_thread::get_id();
         MDBX_env* env = nullptr;
