@@ -632,7 +632,7 @@ endif()
 # ---------------------------------------
 # Install: headers + target + CMake package
 # ---------------------------------------
-install(DIRECTORY include/ DESTINATION include)
+install(DIRECTORY include/ DESTINATION include PATTERN "AGENTS.md" EXCLUDE)
 
 install(TARGETS ${_PKG_EXPORT_TARGET}
     EXPORT mdbx_containersTargets
