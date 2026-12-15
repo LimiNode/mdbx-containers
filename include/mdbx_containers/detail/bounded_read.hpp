@@ -38,6 +38,7 @@ namespace mdbxc {
 
     /// Reuse across calls for a cumulative, fail-closed operation budget.
     class ReadBudget {
+        friend class TransactionTable;
         template<class, class, class> friend class KeyValueTable;
     public:
         explicit ReadBudget(const ReadLimits& limits) : m_limits(limits) {}

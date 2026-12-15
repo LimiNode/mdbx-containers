@@ -50,6 +50,11 @@ namespace mdbxc {
         FlagsMatch     ///< Flags match; key and data comparator identities are unverified.
     };
 
+    enum class TableOpenStatus {
+        Opened, NotFound, AlreadyExists, FlagsMismatch, UnverifiedComparator,
+        InvalidTransaction, InvalidName
+    };
+
     /// Physical statistics for a named table whose persistent flags match.
     struct TableInfo {
         TableStatus status = TableStatus::Missing;
@@ -365,6 +370,19 @@ namespace mdbxc {
     private:
         friend class BaseTable;
         friend class Transaction;
+        friend class TransactionTable;
+
+        struct Binding {
+            MDBX_dbi dbi = 0;
+            MDBX_db_flags_t flags = MDBX_DB_DEFAULTS;
+            std::uint64_t creator = 0;
+        };
+        std::mutex m_binding_mutex;
+        std::condition_variable m_binding_cv;
+        std::unordered_map<std::string, Binding> m_bindings;
+        TableOpenStatus bind_table(const std::string& name, const Transaction& txn,
+                                   MDBX_db_flags_t flags, bool strict, MDBX_dbi& dbi);
+        void on_bindings_finished(std::uint64_t creator, bool committed) noexcept override;
 
         MDBX_env *m_env = nullptr;          ///< Pointer to the MDBX environment handle.
         mutable std::mutex m_mdbx_mutex;    ///< Protects lifecycle state and manual transaction map.

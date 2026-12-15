@@ -89,6 +89,7 @@ namespace mdbxc {
     }
 
     inline void Transaction::release() noexcept {
+        finish_bindings(false);
         TransactionTracker* registry = m_registry;
         MDBX_txn* txn = m_txn;
         const TransactionMode mode = m_mode;
@@ -129,6 +130,8 @@ namespace mdbxc {
         m_txn = other.m_txn;
         m_mode = other.m_mode;
         m_activation = other.m_activation;
+        m_pending_bindings = other.m_pending_bindings;
+        other.m_pending_bindings = false;
         m_handle_registered = other.m_handle_registered;
 
         other.m_registry = nullptr;
@@ -184,6 +187,14 @@ namespace mdbxc {
         }
     }
 
+    inline void Transaction::mark_uncommittable() {
+        detail::reject_mapped_read_reentry();
+        if (m_mode != TransactionMode::WRITABLE || !is_active_on_this_thread()) {
+            throw std::logic_error("An active local writer is required");
+        }
+        check_mdbx(mdbx_txn_break(m_txn), "Mark writable transaction abort-only");
+    }
+
     inline void Transaction::commit() {
         detail::reject_mapped_read_reentry();
         if (m_activation == TransactionActivationId::Inactive) throw MdbxException("No active transaction to commit.");
@@ -233,6 +244,7 @@ namespace mdbxc {
                 check_mdbx(rc, "Failed to commit writable transaction");
             }
 
+            finish_bindings(rc == MDBX_SUCCESS);
             // MDBX_SUCCESS or any other error: the native handle is already
             // terminated (or we threw above for THREAD_MISMATCH). Null the
             // wrapper state before tracker cleanup so that a tracker throw
@@ -289,6 +301,7 @@ namespace mdbxc {
             check_mdbx(rc, "Failed to abort writable transaction");
 
             // Only MDBX_SUCCESS reaches this point; the native handle is terminated.
+            finish_bindings(false);
             TransactionTracker* registry = m_registry;
 
             m_txn = nullptr;
