@@ -68,6 +68,13 @@ durable user data and capture state after reopen.
 | Typed logical sessions | Rollback, frame copy, outbox rejection after enqueue, pre-commit failure, inactive retry and a fresh successful delivery. Check the output-vector path where supported. Vector ids are suppressed from raw capture together with the other three DBIs. |
 | Automatic logical capture | Partial duplicate removal, binding/codec errors after mutation, raw and later journal flush failures, discard under memory pressure, and rejected unsupported operations. |
 
+`test_writer_capture_handoff` pauses discard after a simulated terminal
+commit failure while another thread acquires the native writer. With sync
+enabled, the connection delays binding that writer until raw and logical
+discard finish, even if MDBX reuses the handle address. Discard must not
+re-enter the transaction or start or wait for a writer. After reopen the
+test checks the data, decoded raw batches and logical journal tail.
+
 These are representative failure points, not proof against arbitrary
 allocator, filesystem or process failures. Deferred tables remain local-only.
 

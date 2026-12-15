@@ -1696,7 +1696,12 @@ Application integration contract:
   binding lookup, interrupted grouped deletion and journal flush. Discard
   visits registered captures without allocating a temporary list, so pending
   changes cannot leak into native transaction handle reuse under allocation
-  pressure. See [table-specific coverage](../../../guides/sync-table-coverage.md);
+  pressure. With sync enabled, the managed writer slot remains reserved
+  through discard even if native commit already released the writer handle.
+  The next managed writer binds only after raw and logical discard finish.
+  Discard receives an opaque token; it must not access the transaction,
+  open a new writer, or wait for another writer on the connection.
+  See [table-specific coverage](../../../guides/sync-table-coverage.md);
 - mutating supported table calls must use connection-managed transactions while
   capture is attached. Caller-created raw writable `MDBX_txn*` handles are
   rejected before mutation because native `mdbx_txn_commit()` cannot invoke the
