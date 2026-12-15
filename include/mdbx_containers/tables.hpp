@@ -22,6 +22,7 @@
 #include "mdbx_containers/MetadataTable.hpp"
 #include "mdbx_containers/SequenceTable.hpp"
 #include "mdbx_containers/TableSequence.hpp"
+#include "mdbx_containers/TransactionTable.hpp"
 #include "mdbx_containers/ValueTable.hpp"
 
 #endif // MDBX_CONTAINERS_HEADER_TABLES_HPP_INCLUDED
