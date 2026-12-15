@@ -50,6 +50,9 @@ namespace mdbxc {
         FlagsMatch     ///< Flags match; key and data comparator identities are unverified.
     };
 
+    /// Built-in physical order requested for a single-value application table.
+    enum class TableKeyOrder { Bytewise, UInt64 };
+
     enum class TableOpenStatus {
         Opened, NotFound, AlreadyExists, FlagsMismatch, UnverifiedComparator,
         InvalidTransaction, InvalidName
@@ -248,6 +251,11 @@ namespace mdbxc {
         TableInfo inspect_table(const std::string& name, const Transaction& txn,
                                 MDBX_db_flags_t expected = MDBX_DB_DEFAULTS) const;
 
+        /// Same flags-only inspection without native constants. A match does
+        /// not establish the integer width or comparator identity.
+        TableInfo inspect_table(const std::string& name, const Transaction& txn,
+                                TableKeyOrder order) const;
+
 #       if MDBXC_SYNC_ENABLED
         /// \brief Attaches a non-owning \c ISyncCaptureSink.
         /// \details Pass \c nullptr to disable change capture. The pointer is
@@ -373,6 +381,8 @@ namespace mdbxc {
         friend class BaseTable;
         friend class Transaction;
         friend class TransactionTable;
+
+        static MDBX_db_flags_t order_flags(TableKeyOrder order);
 
         struct Binding {
             MDBX_dbi dbi = 0;

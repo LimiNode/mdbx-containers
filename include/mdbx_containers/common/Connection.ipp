@@ -308,6 +308,19 @@ namespace mdbxc {
         return count;
     }
 
+    inline MDBX_db_flags_t Connection::order_flags(TableKeyOrder order) {
+        switch (order) {
+            case TableKeyOrder::Bytewise: return MDBX_DB_DEFAULTS;
+            case TableKeyOrder::UInt64: return MDBX_INTEGERKEY;
+        }
+        throw std::invalid_argument("Unknown table key order");
+    }
+
+    inline TableInfo Connection::inspect_table(const std::string& name, const Transaction& txn,
+                                               TableKeyOrder order) const {
+        return inspect_table(name, txn, order_flags(order));
+    }
+
     inline TableInfo Connection::inspect_table(const std::string& name, const Transaction& txn,
                                                MDBX_db_flags_t expected) const {
         const unsigned allowed = MDBX_REVERSEKEY | MDBX_INTEGERKEY | MDBX_DUPSORT |

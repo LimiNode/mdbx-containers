@@ -183,6 +183,9 @@ void custom_after_failed_create(const std::shared_ptr<Connection>& conn, const s
 #   elif defined(__GNUC__)
 #       pragma GCC diagnostic pop
 #   endif
+    // A native custom handle created earlier in this activation is fresh too.
+    // Do not mistake its flags (or FRESH alone) for built-in order.
+    MDBXC_TEST_ASSERT(rows.open(conn, name, Mode::Existing, write) == Status::UnverifiedComparator);
     write.commit();
     Table ordinary(conn, name, MDBX_DB_DEFAULTS);
     ordinary.insert("a", "1");
@@ -228,6 +231,15 @@ void provenance(const std::shared_ptr<Connection>& conn) {
     narrow.insert(42, "small");
     TransactionTable rows;
     auto read = conn->transaction(TransactionMode::READ_ONLY);
+    const auto count = conn->named_table_count(read);
+    const auto info = conn->inspect_table("numbers", read, TableKeyOrder::UInt64);
+    MDBXC_TEST_ASSERT(info.status == TableStatus::FlagsMatch && info.entries == 1);
+    MDBXC_TEST_ASSERT(conn->inspect_table("numbers", read, TableKeyOrder::Bytewise).status == TableStatus::Incompatible);
+    MDBXC_TEST_ASSERT(conn->inspect_table("typed", read, TableKeyOrder::Bytewise).status == TableStatus::FlagsMatch);
+    MDBXC_TEST_ASSERT(conn->inspect_table("absent", read, TableKeyOrder::UInt64).status == TableStatus::Missing);
+    // Narrow integer tables match the catalog flags but not a strict 64-bit binding.
+    MDBXC_TEST_ASSERT(conn->inspect_table("narrow", read, TableKeyOrder::UInt64).status == TableStatus::FlagsMatch);
+    MDBXC_TEST_ASSERT(conn->named_table_count(read) == count);
     MDBXC_TEST_ASSERT(rows.open(conn, "typed", Mode::Existing, read) == Status::Opened);
     MDBXC_TEST_ASSERT(rows.open(conn, "numbers", Mode::Existing, read) == Status::FlagsMismatch);
     MDBXC_TEST_ASSERT(rows.open(conn, "narrow", Mode::Existing, read, TableKeyOrder::UInt64) == Status::FlagsMismatch);

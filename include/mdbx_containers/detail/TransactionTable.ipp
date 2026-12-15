@@ -26,7 +26,7 @@ namespace mdbxc {
         m_max_key = static_cast<std::size_t>(max_key);
         if (name.size() > m_max_key) return TableOpenStatus::InvalidName;
         checked_external_txn(txn.handle());
-        const auto expected = order == TableKeyOrder::UInt64 ? MDBX_INTEGERKEY : MDBX_DB_DEFAULTS;
+        const auto expected = Connection::order_flags(order);
         m_dbi_flags = static_cast<std::uint32_t>(expected);
         auto flags = expected;
         if (mode == TableOpenMode::CreateOnly) {
