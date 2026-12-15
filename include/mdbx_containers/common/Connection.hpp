@@ -50,6 +50,14 @@ namespace mdbxc {
         FlagsMatch     ///< Flags match; key and data comparator identities are unverified.
     };
 
+    /// Built-in physical order requested for a single-value application table.
+    enum class TableKeyOrder { Bytewise, UInt64 };
+
+    enum class TableOpenStatus {
+        Opened, NotFound, AlreadyExists, FlagsMismatch, UnverifiedComparator,
+        InvalidTransaction, InvalidName
+    };
+
     /// Physical statistics for a named table whose persistent flags match.
     struct TableInfo {
         TableStatus status = TableStatus::Missing;
@@ -243,6 +251,11 @@ namespace mdbxc {
         TableInfo inspect_table(const std::string& name, const Transaction& txn,
                                 MDBX_db_flags_t expected = MDBX_DB_DEFAULTS) const;
 
+        /// Same flags-only inspection without native constants. A match does
+        /// not establish the integer width or comparator identity.
+        TableInfo inspect_table(const std::string& name, const Transaction& txn,
+                                TableKeyOrder order) const;
+
 #       if MDBXC_SYNC_ENABLED
         /// \brief Attaches a non-owning \c ISyncCaptureSink.
         /// \details Pass \c nullptr to disable change capture. The pointer is
@@ -367,6 +380,21 @@ namespace mdbxc {
     private:
         friend class BaseTable;
         friend class Transaction;
+        friend class TransactionTable;
+
+        static MDBX_db_flags_t order_flags(TableKeyOrder order);
+
+        struct Binding {
+            MDBX_dbi dbi = 0;
+            MDBX_db_flags_t flags = MDBX_DB_DEFAULTS;
+            std::uint64_t creator = 0;
+        };
+        std::mutex m_binding_mutex;
+        std::condition_variable m_binding_cv;
+        std::unordered_map<std::string, Binding> m_bindings;
+        TableOpenStatus bind_table(const std::string& name, const Transaction& txn,
+                                   MDBX_db_flags_t flags, bool strict, MDBX_dbi& dbi);
+        void on_bindings_finished(std::uint64_t creator, bool committed) noexcept override;
 
         MDBX_env *m_env = nullptr;          ///< Pointer to the MDBX environment handle.
         mutable std::mutex m_mdbx_mutex;    ///< Protects lifecycle state and manual transaction map.
