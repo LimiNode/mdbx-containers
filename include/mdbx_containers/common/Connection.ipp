@@ -766,10 +766,20 @@ namespace mdbxc {
     inline std::shared_ptr<sync::ILogicalDbiCapture>
     Connection::logical_dbi_capture_for(MDBX_txn* txn,
                                         const std::string& dbi_name) const {
+        // This lookup runs inside the post-mutation failure fence, including
+        // binding decode and the distinction between apply and public suppression.
+        if (logical_dbi_apply_suppressed(txn)) {
+            return std::shared_ptr<sync::ILogicalDbiCapture>();
+        }
         sync::LogicalDbiBinding binding;
         sync::LogicalDbiBindingStore bindings(m_env);
         if (!bindings.get(txn, dbi_name, binding)) {
             return std::shared_ptr<sync::ILogicalDbiCapture>();
+        }
+        if (sync_capture_suppressed(txn)) {
+            throw std::logic_error(
+                "public raw sync capture suppression cannot bypass a registered "
+                "automatic logical DBI binding");
         }
         std::shared_ptr<sync::ILogicalDbiCapture> capture;
         {
@@ -863,19 +873,6 @@ namespace mdbxc {
         throw std::logic_error(std::string("registered logical DBI does not support ") +
                                operation +
                                "; use a supported automatic logical table mutation");
-    }
-
-    inline void Connection::ensure_logical_dbi_capture_not_suppressed(
-            MDBX_txn* txn, const std::string& dbi_name) {
-        if (!sync_capture_suppressed(txn) ||
-            logical_dbi_apply_suppressed(txn) ||
-            !is_sync_logical_dbi(txn, dbi_name)) {
-            return;
-        }
-        mark_sync_capture_failed(txn);
-        throw std::logic_error(
-            "public raw sync capture suppression cannot bypass a registered "
-            "automatic logical DBI binding");
     }
 
     inline Connection::SyncApplyNotification Connection::mark_sync_apply_committed(
@@ -1000,35 +997,35 @@ namespace mdbxc {
         }
     }
 
+    template<class Visit>
+    inline void Connection::visit_logical_captures(Visit visit) {
+        // Discard must work under allocation pressure. Registration only adds
+        // map nodes; disconnect cannot retire them until this handle is gone.
+        // Keep iterator operations locked, but never invoke a callback locked.
+        std::unique_lock<std::mutex> locker(m_mdbx_mutex);
+        auto it = m_logical_dbi_captures.cbegin();
+        while (it != m_logical_dbi_captures.cend()) {
+            const auto capture = it->second;
+            ++it;
+            locker.unlock();
+            visit(*capture);
+            locker.lock();
+        }
+    }
+
     inline void Connection::on_pre_commit(MDBX_txn* txn) {
         if (sync_capture_failed(txn)) {
             throw std::logic_error(
                 "Cannot commit transaction after sync capture failure");
         }
-        sync::ISyncCaptureSink* sink = sync_capture();
-        if (sink != nullptr) {
-            try {
-                sink->flush_in_txn(txn);
-            } catch (...) {
-                mark_sync_capture_failed(txn);
-                throw;
-            }
-        }
-        std::vector<std::shared_ptr<sync::ILogicalDbiCapture>> captures;
-        {
-            std::lock_guard<std::mutex> locker(m_mdbx_mutex);
-            captures.reserve(m_logical_dbi_captures.size());
-            for (std::map<std::string,
-                           std::shared_ptr<sync::ILogicalDbiCapture>>::
-                     const_iterator it = m_logical_dbi_captures.begin();
-                 it != m_logical_dbi_captures.end(); ++it) {
-                captures.push_back(it->second);
-            }
-        }
         try {
-            for (std::size_t i = 0; i < captures.size(); ++i) {
-                captures[i]->flush_in_txn(txn);
+            sync::ISyncCaptureSink* sink = sync_capture();
+            if (sink != nullptr) {
+                sink->flush_in_txn(txn);
             }
+            visit_logical_captures([txn](sync::ILogicalDbiCapture& capture) {
+                capture.flush_in_txn(txn);
+            });
         } catch (...) {
             mark_sync_capture_failed(txn);
             throw;
@@ -1044,20 +1041,9 @@ namespace mdbxc {
             if (sink != nullptr) {
                 sink->discard_txn(txn);
             }
-            std::vector<std::shared_ptr<sync::ILogicalDbiCapture>> captures;
-            {
-                std::lock_guard<std::mutex> locker(m_mdbx_mutex);
-                captures.reserve(m_logical_dbi_captures.size());
-                for (std::map<std::string,
-                               std::shared_ptr<sync::ILogicalDbiCapture>>::
-                         const_iterator it = m_logical_dbi_captures.begin();
-                     it != m_logical_dbi_captures.end(); ++it) {
-                    captures.push_back(it->second);
-                }
-            }
-            for (std::size_t i = 0; i < captures.size(); ++i) {
-                captures[i]->discard_txn(txn);
-            }
+            visit_logical_captures([txn](sync::ILogicalDbiCapture& capture) {
+                capture.discard_txn(txn);
+            });
         } catch (...) {
             // discard must not throw; sink contract is noexcept.
         }

@@ -1498,8 +1498,10 @@ peer protocol rather than the automatic raw pull/push wire pipeline.
 `VectorStoreLogicalAdapter` supports add/erase/clear over its four owned DBIs.
 These adapters expose opt-in `LogicalCaptureSession` types. The session owns a writable transaction, suppresses
 raw capture for its typed writes, buffers logical changes privately, and copies
-them to the caller only from `commit(out)`. Rollback, destruction, or commit
-failure discards the pending logical changes. An exception after physical
+them to the caller only from `commit(out)`. For vector additions, suppression
+includes the initial id allocation and all three payload DBIs. Rollback,
+destruction, or commit failure (including copying changes to the caller or
+into an outbox frame) discards the pending logical changes. An exception after physical
 mutation, outbox enqueue, or native commit processing begins requests
 transaction rollback and deactivates the session, so later `commit()` or
 `commit_to_outbox()` calls are rejected. Ordinary operation preparation or
@@ -1684,13 +1686,17 @@ Application integration contract:
 - if a `BaseTable` capture call throws after the user-table MDBX write
   succeeded, including during `ChangeOp` preparation or legacy
   `record_change()` forwarding, the transaction is marked as failed for sync
-  capture. `KeyValueTable` passes stable serialized views for point keys and
-  values so their copies are inside this boundary. Cursor delete keys are
-  staged before invalidation. The same failure marker is used when
+  capture. `KeyValueTable`, `KeyTable`, `ValueTable`, `SequenceTable` and
+  `MetadataTable` pass stable serialized point buffers so their copies are
+  inside this boundary. Cursor delete keys are staged before invalidation.
+  The same failure marker is used when
   `flush_in_txn()` throws. A later commit is rejected before another flush
   attempt, so the caller must roll back or let the transaction guard abort it.
-  Exceptions during argument preparation in other wrappers are outside the
-  shared `record_op()` body; see [table-specific coverage](../../../guides/sync-table-coverage.md);
+  For bound automatic logical capture this includes suppression checks,
+  binding lookup, interrupted grouped deletion and journal flush. Discard
+  visits registered captures without allocating a temporary list, so pending
+  changes cannot leak into native transaction handle reuse under allocation
+  pressure. See [table-specific coverage](../../../guides/sync-table-coverage.md);
 - mutating supported table calls must use connection-managed transactions while
   capture is attached. Caller-created raw writable `MDBX_txn*` handles are
   rejected before mutation because native `mdbx_txn_commit()` cannot invoke the

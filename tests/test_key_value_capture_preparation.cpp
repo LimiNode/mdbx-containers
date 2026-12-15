@@ -1,12 +1,12 @@
 #include <mdbx_containers/KeyValueTable.hpp>
 #include <mdbx_containers/sync.hpp>
 
-#include <cstddef>
+#include "capture_fault.hpp"
+
 #include <cstdio>
-#include <cstdlib>
+#include <limits>
 #include <map>
 #include <memory>
-#include <new>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -18,16 +18,6 @@ namespace {
 // ordinary small allocations. The hook is armed only during one table call.
 constexpr std::size_t kKeySize = 61;
 constexpr std::size_t kValueSize = 1531;
-std::size_t g_fault_size = 0;
-unsigned g_fault_remaining = 0;
-
-void* allocate(std::size_t size) {
-    if (g_fault_remaining && size == g_fault_size && --g_fault_remaining == 0) {
-        throw std::bad_alloc();
-    }
-    if (void* ptr = std::malloc(size ? size : 1)) return ptr;
-    throw std::bad_alloc();
-}
 
 void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
@@ -40,6 +30,9 @@ public:
 
     void record_change_op(MDBX_txn* txn, const mdbxc::sync::ChangeOp& operation) override {
         ++records;
+        if (operation.op_type == mdbxc::sync::ChangeOpType::Delete) {
+            remaining_on_delete = g_fault_remaining;
+        }
         if (is_rejecting) throw std::runtime_error("intentional sink failure");
         m_accumulator.record_change_op(txn, operation);
     }
@@ -50,6 +43,7 @@ public:
     }
 
     unsigned records = 0;
+    unsigned remaining_on_delete = 0;
     bool is_rejecting = false;
 
 private:
@@ -111,6 +105,24 @@ void exercise(const Case& test) {
         FixtureSink sink(connection);
         mdbxc::sync::SyncCaptureScope capture(connection, sink);
         table.insert_or_assign(baseline_key, "before");
+        unsigned ordinal = test.fault_ordinal;
+        if (test.mutation == Mutation::Reconcile || test.mutation == Mutation::ReconcileVector) {
+            // Count through the last key allocation before Delete reaches the
+            // sink. Key membership comparisons may also allocate before the
+            // cursor key is staged. Roll back this successful calibration.
+            auto probe = connection->transaction();
+            const unsigned start = (std::numeric_limits<unsigned>::max)();
+            g_fault_size = kKeySize;
+            g_fault_remaining = start;
+            if (test.mutation == Mutation::Reconcile) table.reconcile(reconcile, probe);
+            else table.reconcile(reconcile_vector, probe);
+            g_fault_remaining = 0;
+            require(sink.records == 3 && sink.remaining_on_delete != 0, "missing probe delete");
+            ordinal = start - sink.remaining_on_delete;
+            require(ordinal >= 2, "missing cursor key copies");
+            probe.rollback();
+            sink.records = 1;
+        }
         std::unique_ptr<mdbxc::Transaction> txn;
         if (test.path == Path::Manual) {
             connection->begin();
@@ -119,8 +131,8 @@ void exercise(const Case& test) {
         }
         MDBX_txn* handle = txn ? txn->handle() : nullptr;
         g_fault_size = test.fault_size;
-        g_fault_remaining = test.fault_ordinal;
-        sink.is_rejecting = !test.fault_ordinal;
+        g_fault_remaining = ordinal;
+        sink.is_rejecting = !ordinal;
         bool has_observed_fault = false;
         try {
             switch (test.mutation) {
@@ -135,9 +147,9 @@ void exercise(const Case& test) {
             case Mutation::Clear: table.clear(handle); break;
             }
         } catch (const std::bad_alloc&) {
-            has_observed_fault = g_fault_remaining == 0 && test.fault_ordinal != 0;
+            has_observed_fault = g_fault_remaining == 0 && ordinal != 0;
         } catch (const std::runtime_error& error) {
-            if (test.fault_ordinal || std::string(error.what()) != "intentional sink failure") throw;
+            if (ordinal || std::string(error.what()) != "intentional sink failure") throw;
             has_observed_fault = true;
         }
         g_fault_remaining = 0;
@@ -198,15 +210,6 @@ void exercise(const Case& test) {
 }
 
 } // namespace
-
-void* operator new(std::size_t size) { return allocate(size); }
-void* operator new[](std::size_t size) { return allocate(size); }
-void operator delete(void* pointer) noexcept { std::free(pointer); }
-void operator delete[](void* pointer) noexcept { std::free(pointer); }
-#if __cplusplus >= 201402L || defined(_MSC_VER)
-void operator delete(void* pointer, std::size_t) noexcept { std::free(pointer); }
-void operator delete[](void* pointer, std::size_t) noexcept { std::free(pointer); }
-#endif
 
 int main() {
     const Case cases[]{

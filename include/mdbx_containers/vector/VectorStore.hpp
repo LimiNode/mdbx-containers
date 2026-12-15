@@ -113,6 +113,7 @@ namespace sync {
         KeyValueTable<uint64_t, std::string> m_metadata;
         mutable FlatVectorIndex m_index;
         mutable std::uint64_t m_sync_apply_generation_seen = 0;
+        mutable bool m_index_needs_rebuild = false;
         mutable std::mutex m_store_mutex;
 
         static std::shared_ptr<Connection> require_connection(std::shared_ptr<Connection> connection);

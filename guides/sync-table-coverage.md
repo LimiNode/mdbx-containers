@@ -45,15 +45,31 @@ The captured DBI name, DBI flags, physical key bytes, and value bytes must
 remain sufficient to open or validate the destination DBI and replay the
 operation without table-specific decoding.
 
-For `KeyValueTable`, a failure preparing or forwarding a raw change after
-the native mutation prevents a managed transaction from committing. This
-includes allocation failure while copying encoded bytes into `ChangeOp`,
-not only exceptions from the sink. For cursor deletes, the mapped key is
-copied before deletion, then capture of the successful deletion is guarded.
-A failure staging the key before that deletion does not itself poison the
-transaction. This qualification covers `KeyValueTable` and the shared
-`BaseTable::record_op()` body, not argument preparation in `KeyTable`,
-`ValueTable`, `SequenceTable`, `MetadataTable` or other adapters.
+After a supported native write, failure to prepare, validate, forward or
+flush its required capture prevents a managed transaction from committing.
+Retrying commit cannot bypass the failure or flush again. Roll back or let
+the guard abort. A failed operation **before** mutation (including staging
+a mapped key before cursor deletion) does not by itself invalidate earlier
+successfully captured writes. This is a per-mutation guarantee, not a
+savepoint around an arbitrary bulk call.
+
+`test_key_value_capture_preparation` and `test_table_capture_failures`
+exercise these boundaries with real transactions, an attached accumulator,
+allocation faults and failures after recording or flushing. They check
+durable user data and capture state after reopen.
+
+| Family | Faults and controls |
+| --- | --- |
+| `KeyValueTable`, `KeyTable` | Point put/delete, bulk, reconcile, range staging vs. post-delete copy, clear. |
+| `ValueTable` | Throwing updater before write; set, insert, update, erase and clear. |
+| `SequenceTable` | Overflow before append; append, append-many, set, erase and clear. |
+| `MetadataTable` | Tagged encoding before write vs. copying the tagged value afterwards; erase. |
+| Raw `VectorStore`, versioned points | Owning transactions abort on failure. No caller commit to retry. Check all collection DBIs or revision/tombstone state and raw log. |
+| Typed logical sessions | Rollback, frame copy, outbox rejection after enqueue, pre-commit failure, inactive retry and a fresh successful delivery. Check the output-vector path where supported. Vector ids are suppressed from raw capture together with the other three DBIs. |
+| Automatic logical capture | Partial duplicate removal, binding/codec errors after mutation, raw and later journal flush failures, discard under memory pressure, and rejected unsupported operations. |
+
+These are representative failure points, not proof against arbitrary
+allocator, filesystem or process failures. Deferred tables remain local-only.
 
 `VersionedKeyValueTable` is deliberately outside that general raw contract. It
 owns one automatic write transaction per point operation, suppresses ordinary
@@ -115,7 +131,9 @@ serialization. The vector metric is local query configuration rather than
 logical schema state; applications that require identical search ranking must
 configure every replica with the same metric. A remote apply invalidates an
 already-open store's RAM index through the connection generation and it rebuilds
-lazily before the next index-dependent operation. The logical adapter remains
+lazily before the next index-dependent operation. A failed RAM rebuild during
+logical rollback also leaves the index stale: search must first rebuild it
+from durable rows rather than use rolled-back ids. The logical adapter remains
 opt-in and does not relax the writer-serialization requirement.
 
 ## Deferred Table Rules
