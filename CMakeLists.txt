@@ -541,6 +541,8 @@ if(MDBXC_BUILD_TESTS)
     endforeach()
 
     mdbxc_add_test_target(transaction_no_sync_test tests/transaction_test.cpp)
+    target_sources(transaction_test PRIVATE tests/support/transaction_consumer.cpp)
+    target_sources(transaction_no_sync_test PRIVATE tests/support/transaction_consumer.cpp)
     mdbxc_add_test_target(diagnostic_allocation_no_sync_test tests/diagnostic_allocation_test.cpp)
     target_compile_definitions(diagnostic_allocation_test PRIVATE
         MDBXC_TEST_INJECT_TRANSACTION_COMMIT_FAILURE=1)
