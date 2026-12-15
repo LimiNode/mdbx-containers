@@ -575,7 +575,7 @@ namespace sync {
                 try {
                     LogicalChangeFrame frame;
                     frame.changes = m_pending;
-                    const LogicalDeliveryEnvelope envelope =
+                    LogicalDeliveryEnvelope envelope =
                         outbox.enqueue_logical_delivery(
                             m_txn.handle(), destination, receiver, frame, bounds);
                     if (compare_node_id(envelope.origin_node_id, m_origin) != 0) {

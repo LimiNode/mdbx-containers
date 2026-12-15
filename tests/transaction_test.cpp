@@ -5,12 +5,17 @@
 #include <iostream>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
 
 #include <mdbx_containers/KeyValueTable.hpp>
 #include <mdbx_containers/ValueTable.hpp>
+
+mdbxc::Transaction activate_from_consumer(const std::shared_ptr<mdbxc::Connection>&);
+bool check_from_consumer(const mdbxc::Connection&, const mdbxc::Transaction&,
+                         mdbxc::TransactionActivationId);
 
 namespace {
 
@@ -32,6 +37,82 @@ int main() {
     auto conn = mdbxc::Connection::create(cfg);
     mdbxc::KeyValueTable<int, std::string> names(conn, "txn_names");
     mdbxc::ValueTable<int> version(conn, "txn_version");
+
+    {
+        // Alternating activations cannot alias even when minted in distinct TUs.
+        std::set<mdbxc::TransactionActivationId> seen;
+        for (unsigned i = 0; i != 32; ++i) {
+            auto txn = (i % 2) ? activate_from_consumer(conn) :
+                conn->transaction(mdbxc::TransactionMode::READ_ONLY);
+            const auto id = txn.activation_id();
+            MDBXC_TEST_ASSERT(seen.insert(id).second && check_from_consumer(*conn, txn, id));
+            txn.rollback();
+            MDBXC_TEST_ASSERT(!check_from_consumer(*conn, txn, id));
+        }
+    }
+
+    {
+        const mdbxc::TransactionActivationId inactive{};
+        auto read = conn->transaction(mdbxc::TransactionMode::READ_ONLY);
+        const auto first = read.activation_id();
+        const auto snapshot = mdbx_txn_id(read.handle());
+        MDBXC_TEST_ASSERT(read.mode() == mdbxc::TransactionMode::READ_ONLY);
+        MDBXC_TEST_ASSERT(read.is_active_on_this_thread() && conn->owns_active_transaction(read));
+        MDBXC_TEST_ASSERT(snapshot != 0 && read.snapshot_id() == snapshot);
+        auto other_cfg = cfg;
+        other_cfg.pathname = "data/transaction_other.mdbx";
+        const auto other = mdbxc::Connection::create(other_cfg);
+        MDBXC_TEST_ASSERT(!other->owns_active_transaction(read));
+        bool rejected = false;
+        std::thread probe([&conn, &read, &rejected]() {
+            rejected = !read.is_active_on_this_thread() && read.snapshot_id() == 0 &&
+                       !conn->owns_active_transaction(read);
+        });
+        probe.join();
+        MDBXC_TEST_ASSERT(rejected && conn->owns_active_transaction(read));
+        auto* const handle = read.handle();
+        read.begin();
+        MDBXC_TEST_ASSERT(read.is_active(first) && !read.is_active(inactive));
+        read.commit();
+        MDBXC_TEST_ASSERT(read.handle() == handle && !read.is_active(first));
+        MDBXC_TEST_ASSERT(!conn->owns_active_transaction(read) && read.snapshot_id() == 0);
+        MDBXC_TEST_ASSERT(read.activation_id() == inactive && !read.is_active(inactive));
+        read.begin();
+        MDBXC_TEST_ASSERT(read.handle() == handle && mdbx_txn_id(handle) == snapshot);
+        const auto second = read.activation_id();
+        MDBXC_TEST_ASSERT(conn->owns_active_transaction(read) && read.snapshot_id() == snapshot);
+        MDBXC_TEST_ASSERT(!read.is_active(first) && read.is_active(second));
+        read.rollback();
+        MDBXC_TEST_ASSERT(!read.is_active(second));
+        version.set(7);
+        read.begin();
+        MDBXC_TEST_ASSERT(mdbx_txn_id(read.handle()) != snapshot && version.get(read) == 7);
+        const auto third = read.activation_id();
+        MDBXC_TEST_ASSERT(!read.is_active(first) && !read.is_active(second));
+        auto moved = std::move(read);
+        MDBXC_TEST_ASSERT(conn->owns_active_transaction(moved) && !conn->owns_active_transaction(read));
+        MDBXC_TEST_ASSERT(read.snapshot_id() == 0 && moved.snapshot_id() != snapshot);
+        MDBXC_TEST_ASSERT(moved.is_active(third) && read.activation_id() == inactive);
+        read = std::move(moved);
+        MDBXC_TEST_ASSERT(read.is_active(third) && moved.activation_id() == inactive);
+        read.rollback();
+        auto write = conn->transaction(mdbxc::TransactionMode::WRITABLE);
+        const auto writer = write.activation_id();
+        MDBXC_TEST_ASSERT(conn->owns_active_transaction(write));
+        MDBXC_TEST_ASSERT(write.mode() == mdbxc::TransactionMode::WRITABLE);
+        MDBXC_TEST_ASSERT(write.snapshot_id() == mdbx_txn_id(write.handle()));
+        MDBXC_TEST_ASSERT(write.is_active(writer) && !write.is_active(third));
+        write.commit();
+        MDBXC_TEST_ASSERT(!write.is_active(writer));
+        MDBXC_TEST_ASSERT(!conn->owns_active_transaction(write) && write.snapshot_id() == 0);
+        write.begin();
+        const auto next = write.activation_id();
+        MDBXC_TEST_ASSERT(!write.is_active(writer) && write.is_active(next));
+        write.rollback();
+        MDBXC_TEST_ASSERT(!write.is_active(next));
+        auto fresh = conn->transaction(mdbxc::TransactionMode::READ_ONLY);
+        MDBXC_TEST_ASSERT(!fresh.is_active(first) && !fresh.is_active(writer));
+    }
 
     {
         auto txn = conn->transaction(mdbxc::TransactionMode::WRITABLE);

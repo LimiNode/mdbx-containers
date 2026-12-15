@@ -100,6 +100,9 @@ namespace sync {
         /// terminal native commit error, MDBX has already terminated it.
         /// Implementations may compare or use the pointer value as a map key,
         /// but must not dereference it or pass it to any MDBX API.
+        /// A subsequent managed writer on this connection cannot publish
+        /// changes until discard returns. Do not start or wait for another
+        /// writer or re-enter the discarded transaction from this callback.
         virtual void discard_txn(MDBX_txn* txn) noexcept {
             (void)txn;
         }

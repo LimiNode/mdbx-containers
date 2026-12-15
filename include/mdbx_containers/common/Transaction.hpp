@@ -6,6 +6,8 @@
 /// \brief Declares the Transaction class, a wrapper for managing MDBX transactions.
 
 #include "TransactionTracker.hpp"
+#include <atomic>
+#include <cstdint>
 
 namespace mdbxc {
     
@@ -17,6 +19,9 @@ namespace mdbxc {
         READ_ONLY,  ///< Read-only transaction (no write operations allowed).
         WRITABLE    ///< Writable transaction (allows inserts, updates, deletes).
     };
+
+    /// Opaque local guard activation. A value-initialized ID is inactive.
+    enum class TransactionActivationId : std::uint64_t { Inactive = 0 };
 
     /// \class Transaction
     /// \ingroup mdbxc_core
@@ -50,7 +55,9 @@ namespace mdbxc {
         /// available. For writable transactions, begins a new transaction using
         /// the MDBX environment.
         ///
-        /// \throws MdbxException if the transaction is already started or if beginning fails.
+        /// Already active guards retain their current activation.
+        /// \throws MdbxException if native begin or renew fails.
+        /// \throws std::overflow_error on local activation ID exhaustion.
         /// \warning The started MDBX transaction is owned by the calling thread.
         void begin();
 
@@ -73,9 +80,29 @@ namespace mdbxc {
         void rollback();
 
         /// \brief Returns the internal MDBX transaction handle.
-        /// \return Raw pointer to MDBX_txn, or nullptr if not active.
-        /// \warning The returned handle must stay on the owning thread.
+        /// \return Raw pointer (also retained across read reset), or nullptr.
+        /// \warning Keep on the owning thread. Never reset, renew or end it directly.
         MDBX_txn *handle() const noexcept;
+
+        /// \brief Local identity of this uninterrupted activation, not a snapshot or sync ID.
+        TransactionActivationId activation_id() const noexcept { return m_activation; }
+
+        /// \brief Test a saved ID on the owning thread. Move transfers the active ID.
+        bool is_active(TransactionActivationId expected) const noexcept {
+            return expected != TransactionActivationId::Inactive && expected == m_activation;
+        }
+
+        /// \brief Configured access mode, also retained across reset. Not proof of activity.
+        TransactionMode mode() const noexcept { return m_mode; }
+
+        /// \brief True for an active, usable guard registered on the calling thread.
+        /// No native access on a different thread. Requires a stable guard and tracker;
+        /// does not synchronize concurrent use or permit cross-thread transfer.
+        bool is_active_on_this_thread() const;
+
+        /// \brief Native snapshot (or write transaction) number, zero if unusable here.
+        /// Different activations can observe the same snapshot.
+        std::uint64_t snapshot_id() const;
         
         /// \brief Constructs a new transaction object.
         /// \param registry Transaction tracker used to associate the
@@ -108,7 +135,7 @@ namespace mdbxc {
         MDBX_env*       m_env = nullptr;            ///< Pointer to the MDBX environment handle.
         MDBX_txn*       m_txn = nullptr;            ///< MDBX transaction handle.
         TransactionMode m_mode = TransactionMode::WRITABLE; ///< Current transaction mode.
-        bool            m_started = false;
+        TransactionActivationId m_activation = TransactionActivationId::Inactive;
         bool            m_handle_registered = false; ///< Tracker owns a live or opening handle slot.
 
         Transaction(TransactionTracker* registry,
