@@ -405,30 +405,24 @@ namespace mdbxc {
 
     inline Connection::SyncCaptureSuppressionScope::
     SyncCaptureSuppressionScope(Connection& connection, MDBX_txn* txn)
-        : m_connection(&connection),
-          m_txn(txn) {
-        m_connection->begin_sync_capture_suppression(m_txn);
+        : m_connection(&connection) {
+        connection.begin_suppression(txn, this, SuppressionKind::Raw);
     }
 
     inline Connection::SyncCaptureSuppressionScope::
     ~SyncCaptureSuppressionScope() noexcept {
-        if (m_connection != nullptr) {
-            m_connection->end_sync_capture_suppression(m_txn);
-        }
+        m_connection->end_suppression(this);
     }
 
     inline Connection::LogicalDbiApplySuppressionScope::
     LogicalDbiApplySuppressionScope(Connection& connection, MDBX_txn* txn)
-        : m_connection(&connection),
-          m_txn(txn) {
-        m_connection->begin_logical_dbi_apply_suppression(m_txn);
+        : m_connection(&connection) {
+        connection.begin_suppression(txn, this, SuppressionKind::LogicalApply);
     }
 
     inline Connection::LogicalDbiApplySuppressionScope::
     ~LogicalDbiApplySuppressionScope() noexcept {
-        if (m_connection != nullptr) {
-            m_connection->end_logical_dbi_apply_suppression(m_txn);
-        }
+        m_connection->end_suppression(this);
     }
 
     inline std::uint64_t Connection::sync_apply_generation() const {
@@ -564,89 +558,52 @@ namespace mdbxc {
         }
     }
 
-    inline void Connection::begin_sync_capture_suppression(MDBX_txn* txn) {
-        if (txn == nullptr) {
-            throw std::invalid_argument(
-                "Connection::SyncCaptureSuppressionScope transaction cannot be null");
+    // The guard types cannot move. Their addresses identify nested scopes
+    // without depending on the lifetime or reuse of a native writer handle.
+    inline void Connection::begin_suppression(
+            MDBX_txn* txn, const void* owner, SuppressionKind kind) {
+        if (txn == nullptr) throw std::invalid_argument("Null sync suppression transaction");
+        checked_txn_env(txn, m_env, "Connection sync suppression");
+        const auto flags = mdbx_txn_flags(txn);
+        if (flags == MDBX_TXN_INVALID || (flags & (MDBX_TXN_RDONLY | MDBX_TXN_BLOCKED))) {
+            throw std::invalid_argument("Sync suppression requires an active writer");
         }
-        checked_txn_env(txn, m_env,
-                        "Connection::SyncCaptureSuppressionScope");
+        const Suppression entry{txn, owner, kind, thread_txn() == txn};
         std::lock_guard<std::mutex> locker(m_mdbx_mutex);
-        m_sync_capture_suppressed_txns.push_back(txn);
+        m_suppressions.push_back(entry);
     }
 
-    inline void Connection::end_sync_capture_suppression(
-            MDBX_txn* txn) noexcept {
-        if (txn == nullptr) {
-            return;
-        }
-        try {
-            std::lock_guard<std::mutex> locker(m_mdbx_mutex);
-            for (std::vector<MDBX_txn*>::iterator it =
-                     m_sync_capture_suppressed_txns.begin();
-                 it != m_sync_capture_suppressed_txns.end(); ++it) {
-                if (*it == txn) {
-                    m_sync_capture_suppressed_txns.erase(it);
-                    return;
-                }
+    inline void Connection::end_suppression(const void* owner) noexcept {
+        std::lock_guard<std::mutex> locker(m_mdbx_mutex);
+        for (auto it = m_suppressions.begin(); it != m_suppressions.end(); ++it) {
+            if (it->owner == owner) {
+                m_suppressions.erase(it);
+                return;
             }
-        } catch (...) {
-            // Destructors must not throw; a missing suppression entry is benign.
         }
+    }
+
+    inline void Connection::retire_suppressions(MDBX_txn* txn) noexcept {
+        std::lock_guard<std::mutex> locker(m_mdbx_mutex);
+        m_suppressions.erase(std::remove_if(m_suppressions.begin(), m_suppressions.end(),
+            [txn](const Suppression& entry) { return entry.txn == txn; }), m_suppressions.end());
+    }
+
+    inline bool Connection::suppressed(MDBX_txn* txn, SuppressionKind kind) const {
+        if (txn == nullptr) return false;
+        std::lock_guard<std::mutex> locker(m_mdbx_mutex);
+        for (const auto& entry : m_suppressions) {
+            if (entry.txn == txn && entry.kind == kind && entry.managed == (thread_txn() == txn)) return true;
+        }
+        return false;
     }
 
     inline bool Connection::sync_capture_suppressed(MDBX_txn* txn) const {
-        if (txn == nullptr) {
-            return false;
-        }
-        std::lock_guard<std::mutex> locker(m_mdbx_mutex);
-        for (std::size_t i = 0; i < m_sync_capture_suppressed_txns.size();
-             ++i) {
-            if (m_sync_capture_suppressed_txns[i] == txn) {
-                return true;
-            }
-        }
-        return false;
+        return suppressed(txn, SuppressionKind::Raw);
     }
 
-    inline void Connection::begin_logical_dbi_apply_suppression(
-            MDBX_txn* txn) {
-        if (txn == nullptr) {
-            throw std::invalid_argument(
-                "Connection logical DBI apply suppression transaction cannot be null");
-        }
-        checked_txn_env(txn, m_env,
-                        "Connection logical DBI apply suppression");
-        std::lock_guard<std::mutex> locker(m_mdbx_mutex);
-        m_logical_dbi_apply_suppressed_txns.push_back(txn);
-    }
-
-    inline void Connection::end_logical_dbi_apply_suppression(
-            MDBX_txn* txn) noexcept {
-        if (txn == nullptr) return;
-        try {
-            std::lock_guard<std::mutex> locker(m_mdbx_mutex);
-            for (std::vector<MDBX_txn*>::iterator it =
-                     m_logical_dbi_apply_suppressed_txns.begin();
-                 it != m_logical_dbi_apply_suppressed_txns.end(); ++it) {
-                if (*it == txn) {
-                    m_logical_dbi_apply_suppressed_txns.erase(it);
-                    return;
-                }
-            }
-        } catch (...) {
-        }
-    }
-
-    inline bool Connection::logical_dbi_apply_suppressed(
-            MDBX_txn* txn) const {
-        if (txn == nullptr) return false;
-        std::lock_guard<std::mutex> locker(m_mdbx_mutex);
-        for (std::size_t i = 0u;
-             i < m_logical_dbi_apply_suppressed_txns.size(); ++i) {
-            if (m_logical_dbi_apply_suppressed_txns[i] == txn) return true;
-        }
-        return false;
+    inline bool Connection::logical_dbi_apply_suppressed(MDBX_txn* txn) const {
+        return suppressed(txn, SuppressionKind::LogicalApply);
     }
 
     inline void Connection::ensure_sync_capture_txn_supported(
@@ -1092,6 +1049,8 @@ namespace mdbxc {
             visit_logical_captures([txn](sync::ILogicalDbiCapture& capture) {
                 capture.flush_in_txn(txn);
             });
+            // Drop registrations before MDBX may recycle this handle.
+            retire_suppressions(txn);
         } catch (...) {
             mark_sync_capture_failed(txn);
             throw;
@@ -1103,6 +1062,7 @@ namespace mdbxc {
             // txn is an identity token here. A terminal commit error may have
             // already invalidated the native handle.
             clear_sync_capture_failed(txn);
+            retire_suppressions(txn);
             sync::ISyncCaptureSink* sink = sync_capture();
             if (sink != nullptr) {
                 sink->discard_txn(txn);
@@ -1186,7 +1146,7 @@ namespace mdbxc {
                 m_env = nullptr;
                 m_shutdown_requested = false;
 #           if MDBXC_SYNC_ENABLED
-                m_logical_dbi_apply_suppressed_txns.clear();
+                m_suppressions.clear();
 #           endif
             }
         }

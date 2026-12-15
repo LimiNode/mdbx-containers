@@ -75,6 +75,15 @@ discard finish, even if MDBX reuses the handle address. Discard must not
 re-enter the transaction or start or wait for a writer. After reopen the
 test checks the data, decoded raw batches and logical journal tail.
 
+For a managed writer, `SyncCaptureSuppressionScope` expires at guard
+destruction or transaction completion, whichever comes first. The same
+lifetime applies to internal logical-apply suppression. A late destructor
+cannot remove a nested scope of the next writer. The connection must
+outlive guards. An unmanaged handle has no completion hook: end its scope
+before ending the native transaction. This does not enable unmanaged
+writes under capture. The handoff test reopens the data and verifies the
+exact batch after commit, rollback, guard abandonment and terminal error.
+
 These are representative failure points, not proof against arbitrary
 allocator, filesystem or process failures. Deferred tables remain local-only.
 
