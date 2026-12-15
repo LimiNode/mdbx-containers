@@ -284,14 +284,17 @@ namespace sync {
                 const SelectiveReplicationDescriptor& descriptor) {
             SelectiveReplicationStore::validate_descriptor_for_registration(
                 descriptor);
+            for (std::size_t i = 0; i < descriptor.manifest.size(); ++i) {
+                const std::uint32_t flags = descriptor.manifest[i].dbi_flags();
+                if (flags != persistent_dbi_flags(flags)) {
+                    throw std::invalid_argument(
+                        "selective replication descriptor has unsupported DBI flags");
+                }
+            }
             auto txn = m_conn->transaction(TransactionMode::WRITABLE);
             initialize_system_stores(txn.handle());
             for (std::size_t i = 0; i < descriptor.manifest.size(); ++i) {
                 const SelectiveReplicationDbi& dbi = descriptor.manifest[i];
-                if (dbi.dbi_flags() != persistent_dbi_flags(dbi.dbi_flags())) {
-                    throw std::invalid_argument(
-                        "selective replication descriptor has unsupported DBI flags");
-                }
                 if (m_conn->is_sync_versioned_dbi(txn.handle(), dbi.dbi_name()) ||
                     m_conn->is_sync_logical_dbi(txn.handle(), dbi.dbi_name())) {
                     throw std::logic_error(
@@ -3077,31 +3080,24 @@ namespace sync {
             for (std::size_t i = 0u; i < session->manifest.size(); ++i) {
                 throw_if_cancelled(cancel_token);
                 const FullSnapshotManifestEntry& entry = session->manifest[i];
-                if (!dbi_detail::named_dbi_exists(
-                        txn.handle(), entry.dbi_name)) {
+                const auto existing = dbi_detail::lookup_named_dbi(txn.handle(), entry.dbi_name);
+                if (!existing.found) {
                     throw std::runtime_error(
                         "full snapshot manifest DBI does not exist: " +
                         entry.dbi_name);
                 }
-                MDBX_dbi dbi = 0;
-                const MDBX_db_flags_t open_flags =
-                    static_cast<MDBX_db_flags_t>(
-                        persistent_dbi_flags(entry.dbi_flags));
-                int rc = mdbx_dbi_open(txn.handle(), entry.dbi_name.c_str(),
-                                       open_flags, &dbi);
-                check_mdbx(rc, "full snapshot failed to open DBI '" +
-                            entry.dbi_name + "'");
-
-                unsigned actual_raw = 0u;
-                check_mdbx(mdbx_dbi_flags(txn.handle(), dbi, &actual_raw),
-                           "full snapshot failed to read DBI flags");
                 const std::uint32_t actual_flags = persistent_dbi_flags(
-                    static_cast<std::uint32_t>(actual_raw));
+                    static_cast<std::uint32_t>(existing.flags));
                 if (actual_flags != entry.dbi_flags) {
                     throw std::runtime_error(
                         "full snapshot manifest DBI flags mismatch: " +
                         entry.dbi_name);
                 }
+                MDBX_dbi dbi = 0;
+                int rc = mdbx_dbi_open(txn.handle(), entry.dbi_name.c_str(),
+                                       existing.flags, &dbi);
+                check_mdbx(rc, "full snapshot failed to open DBI '" +
+                            entry.dbi_name + "'");
 
                 append_full_snapshot_operation(*session, materialization_budget,
                     entry.dbi_name, actual_flags, ChangeOpType::ClearTable,

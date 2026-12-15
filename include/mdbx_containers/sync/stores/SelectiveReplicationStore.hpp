@@ -247,6 +247,7 @@ namespace sync {
             for (std::size_t i = 0; i < descriptor.manifest.size(); ++i) {
                 const std::string& dbi_name = descriptor.manifest[i].dbi_name();
                 if (dbi_name.empty() ||
+                    dbi_name.find('\0') != std::string::npos ||
                     ::mdbxc::is_reserved_dbi_name(dbi_name)) {
                     throw std::invalid_argument(
                         "selective replication manifest contains invalid DBI name");

@@ -1,6 +1,7 @@
 #include <mdbx_containers.hpp>
 #include <mdbx_containers/sync.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -1388,6 +1389,30 @@ void test_selective_scope_rejects_immutable_descriptor_changes() {
     if (!oversized_rejected) {
         throw std::runtime_error(
             "selective descriptor exceeded the canonical wire scope limit");
+    }
+
+    // The wire codec can deliver a malformed later member. All members
+    // must be checked before opening any transaction or system store.
+    const std::string second_name = "second_orders";
+    KeyValueTable<int, int> second(conn, second_name);
+    sync::ScopedPullResponse page;
+    page.descriptor = descriptor;
+    page.descriptor.manifest.push_back(sync::SelectiveReplicationDbi::from(second));
+    const auto valid = sync::SelectiveReplicationProtocolCodec::encode_pull_response(page);
+    const auto name = std::search(valid.begin(), valid.end(), second_name.begin(), second_name.end());
+    if (name == valid.end()) throw std::runtime_error("missing encoded DBI name");
+    const std::size_t offset = static_cast<std::size_t>(name - valid.begin());
+    for (unsigned i = 0; i != 2; ++i) {
+        auto bytes = valid;
+        if (i == 0) bytes.at(offset + second_name.size() + 3u) |= 0x80u;
+        else bytes.at(offset + 1u) = 0;
+        const auto malformed = sync::SelectiveReplicationProtocolCodec::decode_pull_response(bytes);
+        auto reader = conn->transaction(TransactionMode::READ_ONLY);
+        try {
+            engine.register_selective_replication_scope(malformed.descriptor);
+            throw std::runtime_error("malformed selective manifest member accepted");
+        } catch (const std::invalid_argument&) {
+        }
     }
 
     conn->disconnect();
