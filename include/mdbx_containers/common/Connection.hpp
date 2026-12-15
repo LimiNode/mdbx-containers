@@ -397,8 +397,8 @@ namespace mdbxc {
         void ensure_logical_dbi_operation_supported(
             MDBX_txn* txn, const std::string& dbi_name,
             const char* operation) const;
-        void ensure_logical_dbi_capture_not_suppressed(
-            MDBX_txn* txn, const std::string& dbi_name);
+        template<class Visit>
+        void visit_logical_captures(Visit visit);
         class LogicalDbiApplySuppressionScope {
         public:
             LogicalDbiApplySuppressionScope(Connection& connection,
