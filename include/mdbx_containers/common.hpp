@@ -52,6 +52,7 @@
 #include "common/MdbxException.hpp"
 #include "common/Config.hpp"
 #include "common/TransactionTracker.hpp"
+#include "detail/bounded_read.hpp"
 #include "detail/utils.hpp"
 #include "detail/NamedDbiLookup.hpp"
 #include "common/Transaction.hpp"

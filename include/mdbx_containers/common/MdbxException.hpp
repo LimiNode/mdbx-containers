@@ -7,8 +7,12 @@
 
 #include <stdexcept>
 #include <string>
+#include <mdbx.h>
 
 namespace mdbxc {
+
+    /// Coarse storage outcome for callers that do not consume native error codes.
+    enum class StorageFailure { Capacity, Corrupt, Incompatible, Other };
 
     /// \class MdbxException
     /// \ingroup mdbxc_core
@@ -28,6 +32,25 @@ namespace mdbxc {
         /// \return The MDBX error code.
         int error_code() const noexcept {
             return m_error_code;
+        }
+
+        /// Preserve error_code() for detailed diagnostics.
+        StorageFailure failure() const noexcept {
+            switch (m_error_code) {
+            case MDBX_MAP_FULL:
+            case MDBX_TXN_FULL:
+            case MDBX_DBS_FULL:
+                return StorageFailure::Capacity;
+            case MDBX_CORRUPTED:
+            case MDBX_PAGE_NOTFOUND:
+            case MDBX_INVALID:
+                return StorageFailure::Corrupt;
+            case MDBX_INCOMPATIBLE:
+            case MDBX_VERSION_MISMATCH:
+                return StorageFailure::Incompatible;
+            default:
+                return StorageFailure::Other;
+            }
         }
 
     private:

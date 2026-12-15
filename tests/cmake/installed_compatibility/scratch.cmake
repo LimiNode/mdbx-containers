@@ -1,0 +1,6 @@
+string(RANDOM LENGTH 16 run_id)
+set(dir "${CMAKE_CURRENT_BINARY_DIR}/compat/${run_id}")
+if(EXISTS "${dir}")
+    message(FATAL_ERROR "Refusing to reuse a previous compatibility directory")
+endif()
+file(MAKE_DIRECTORY "${dir}")
