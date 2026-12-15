@@ -7,11 +7,75 @@ library, a merge request for the entire stack, or a request to change a pin.
 CMake still reports `1.0.2`. Observed tags: `v1.0.0`, `v1.0.1`; the GitHub
 Releases API returned no releases. The exact-name vcpkg port and Conan Center
 recipe paths were absent; private or differently named packages were not
-inventoried. Proposed **1.1.0-beta.1**, not activated: these are additive
-interfaces and bug fixes relative to the present infrastructure baseline.
-Before accepting that version, review compatibility from the last tag, not
-just from this baseline. In particular older unreleased sync changes in the
-[changelog](CHANGELOG.md) include protocol changes. Do not mix wire versions.
+inventoried. **Propose 2.0.0-beta.1**, not activated, if public tag
+compatibility determines SemVer. The earlier 1.1.0-beta.1 suggestion compared
+only against `10597271`. It is not justified for the last public tag without
+a separate compatibility decision. Earlier unreleased sync changes in the
+[changelog](CHANGELOG.md) also include protocol changes. Do not mix wire versions.
+
+### Historical tag gate — HOLD
+
+The [standalone probe](tests/cmake/tag_compatibility/CMakeLists.txt) compares
+three separate processes, without changing any library code or configuration:
+
+- Annotated `v1.0.1` peels to `1cc8ab7d9f568e77f710404163305bfa951ad8aa`.
+  It is not an ancestor of the current main. Its public include tree
+  `04a386bc2e164e31cd3ea469dbcd8a18e8fa89c8` matches the merge base.
+- Baseline is exact main `1059727170e586a7c6bbf8d40368632302024613`.
+- Candidate is the relocated #345 package (qualification head
+  `18b4dd0d3530ffd9d4938d0ee98734bcb161f6c6`, same public headers as the
+  runtime candidate below). All use the same real SYSTEM provider, MinGW
+  GCC 15.2 Release, sync off. The tag and baseline use public headers only.
+
+| Check | Tag vs either modern build | Main vs candidate |
+| --- | --- | --- |
+| String key/value and untagged `AnyValueTable` | Exact in both directions, embedded NULs and non-ASCII bytes | Exact |
+| Tagged `AnyValueTable`, tag writer | Modern reader throws `std::bad_cast`; original seven bytes still present | Exact |
+| Tagged `AnyValueTable`, modern writer | Tag reader returns the entire frame (71 bytes here), not the seven-byte value | Exact |
+| C++17 positional `Config`, final `true` at field ten | Tag sets `read_only=true`; both modern builds set `max_dupsort_value_size=1` and leave `read_only=false` | Same behavior, **not** legacy parity |
+
+At the tag, `set_type_tag_check(true)` set a flag but both prefix helpers
+returned the raw value. Since `8c898a83c`, enabled writes use `MDBXCAV1`,
+a four-byte little-endian tag length, tag and payload. The default tag is
+compiler-dependent. The probe checks the whole frame, not just its size.
+Never infer how to read a mixed population from a matching byte prefix.
+The configuration field was inserted in `b7d5bfb4e`; use named member
+assignment and audit positional initializers. The diagnostic **never opens**
+the positional configuration. Both changes predate this candidate.
+
+Other source-level differences, not storage migration claims: the old empty
+`KeyTable<K,V>` placeholder is now a real `KeyTable<K,Options>` key set
+(with default options); the `KeyMultiValueTable<K,V>` placeholder is now a
+duplicate-aware table with an optional third policy. The tag's optional
+`MDBXC_BUILD_STATIC_LIB` was removed in `6dc7fe5ce`. Rebuild all translation
+units together; no old binary or static target compatibility was tested.
+
+**Strict legacy parity is RED**: 14/18 C++11 and 15/21 C++17. Four directed
+tagged cases fail in each standard, plus two positional examples in C++17.
+The diagnostic mode requires the exact observed differences (18/18, 21/21);
+it is not a pass on the legacy contract. Both modes use fresh scratch data
+per directed case. Readers use existing tables on writable connections
+because the old wrapper begins a writer on open. The writer also re-reads
+after a successful diagnostic. Never use live data.
+
+After preparing the relocated package as below, set `tag_include` and
+`old_include` to the tag and main public include directories respectively.
+Run once per standard in fresh directories (`std=11`, then `std=17`):
+
+```sh
+cmake -S tests/cmake/tag_compatibility -B "tmp/tag-$std" -G Ninja \
+  -DCMAKE_PREFIX_PATH="$PWD/tmp/relocated;$provider" \
+  -DMDBXC_TAG_INCLUDE="$tag_include" -DMDBXC_BASELINE_INCLUDE="$old_include" \
+  -DCMAKE_CXX_STANDARD="$std" -DCMAKE_BUILD_TYPE=Release
+cmake --build "tmp/tag-$std"
+ctest --test-dir "tmp/tag-$std" --output-on-failure -V
+cmake -S tests/cmake/tag_compatibility -B "tmp/tag-$std" -DMDBXC_REQUIRE_TAG_PARITY=ON
+ctest --test-dir "tmp/tag-$std" --output-on-failure  # expected RED
+```
+
+This does not qualify every historical type or compiler. No migration, legacy
+reader, default, pin or version change is included. Decide the supported
+upgrade path and release number explicitly before publishing.
 
 ### Exact inputs and disposition
 
