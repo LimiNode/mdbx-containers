@@ -37,27 +37,32 @@ int main() {
 // ----------------------- helpers -----------------------
 namespace fs = std::filesystem;
 
-static std::string exe_dir() {
+static std::string utf8_bytes(const fs::path& path) {
+    const auto bytes = path.u8string();
+    return std::string(bytes.begin(), bytes.end());
+}
+
+static fs::path exe_dir() {
 #ifdef _WIN32
     std::vector<wchar_t> buf(32768);
     DWORD n = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
     if (n == 0 || n == buf.size()) throw std::runtime_error("GetModuleFileNameW failed");
     fs::path p(buf.data(), buf.data() + n);
-    return p.parent_path().u8string();
+    return p.parent_path();
 #elif defined(__APPLE__)
     uint32_t size = 0;
     _NSGetExecutablePath(nullptr, &size);
     std::vector<char> path(size);
     if (_NSGetExecutablePath(path.data(), &size) != 0) throw std::runtime_error("_NSGetExecutablePath failed");
     fs::path p = fs::weakly_canonical(fs::path(path.data()));
-    return p.parent_path().u8string();
+    return p.parent_path();
 #else
     char path[4096];
     ssize_t n = readlink("/proc/self/exe", path, sizeof(path)-1);
     if (n <= 0) throw std::runtime_error("readlink /proc/self/exe failed");
     path[n] = '\0';
     fs::path p = fs::weakly_canonical(fs::path(path));
-    return p.parent_path().u8string();
+    return p.parent_path();
 #endif
 }
 
@@ -83,7 +88,7 @@ static void assert_read_only_does_not_create_parent(const fs::path& db_path,
     MDBXC_TEST_ASSERT(!fs::exists(parent));
 
     mdbxc::Config cfg;
-    cfg.pathname = db_path.u8string();
+    cfg.pathname = utf8_bytes(db_path);
     cfg.max_dbs = 2;
     cfg.no_subdir = no_subdir;
     cfg.relative_to_exe = false;
@@ -110,7 +115,11 @@ static fs::path expected_path_from_policy(const std::string& pathname,
         auto sw = [&s](const char* p){ return s.rfind(p, 0) == 0; };
         return sw("./") || sw("../") || sw(".\\") || sw("..\\");
     };
+#if __cplusplus >= 202002L
+    fs::path p(std::u8string(pathname.begin(), pathname.end()));
+#else
     fs::path p = fs::u8path(pathname);
+#endif
     if (p.is_absolute()) {
         // как есть
     } else if (explicitly_rel(pathname)) {
@@ -170,10 +179,39 @@ static void run_case(const std::string& case_name,
     }
 }
 
+static void check_utf8_reopen() {
+    // Match the native name independently of the library's UTF-8 conversion.
+    const std::string folder = "\xD0\xB4\xD0\xB0\xD0\xBD\xD0\xBD\xD1\x8B\xD0\xB5";
+    const std::string file = "\xE6\x97\xA5\xE5\xBF\x97.mdbx";
+#ifdef _WIN32
+    const auto expected = fs::current_path() / L"\u0434\u0430\u043d\u043d\u044b\u0435" / L"\u65e5\u5fd7.mdbx";
+#else
+    const auto expected = fs::current_path() / folder / file;
+#endif
+    mdbxc::Config cfg;
+    cfg.pathname = "./" + folder + "/" + file;
+    cfg.relative_to_exe = true;
+    cfg.no_subdir = true;
+    cfg.max_dbs = 2;
+    MDBXC_TEST_ASSERT(!fs::exists(expected));
+    {
+        auto conn = mdbxc::Connection::create(cfg);
+        mdbxc::KeyValueTable<int8_t, int8_t> table(conn, "path");
+        table.insert_or_assign(1, 42);
+    }
+    MDBXC_TEST_ASSERT(fs::is_regular_file(expected));
+    cfg.pathname = utf8_bytes(expected);
+    cfg.read_only = true;
+    auto reopened = mdbxc::Connection::create(cfg);
+    mdbxc::KeyValueTable<int8_t, int8_t> table(reopened, "path");
+    const auto value = table.find(1);
+    MDBXC_TEST_ASSERT(value && *value == 42);
+}
+
 // ----------------------- main -----------------------
 int main() try {
     // 1) exeDir (фиксированный), 2) staging CWD (меняем на уникальную временную)
-    const fs::path exeDir = fs::path(exe_dir());
+    const fs::path exeDir = exe_dir();
     const fs::path baseTmp = fs::temp_directory_path() / ("mdbxc_path_tests_" + uniq_suffix());
     fs::create_directories(baseTmp);
 
@@ -239,6 +277,7 @@ int main() try {
 
     // ---- Группа 2: no_subdir = true (файловый режим) ----
     fs::current_path(cwdB);
+    check_utf8_reopen();
 
     // 2.1 relative_to_exe = false → CWD
     run_case("file_rel_cwd",

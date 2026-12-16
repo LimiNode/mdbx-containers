@@ -38,6 +38,19 @@
 namespace mdbxc {
 #   if __cplusplus >= 201703L
     namespace fs = std::filesystem;
+
+    namespace detail {
+        /// \brief Interpret path bytes as UTF-8 rather than the native narrow encoding.
+        /// \param path UTF-8 path.
+        /// \return Filesystem path in the native representation.
+        inline fs::path path_from_utf8(const std::string& path) {
+#       if __cplusplus >= 202002L
+            return fs::path(std::u8string(path.begin(), path.end()));
+#       else
+            return fs::u8path(path);
+#       endif
+        }
+    } // namespace detail
 #   endif
 
 #   if __cplusplus >= 202002L
@@ -100,7 +113,7 @@ namespace mdbxc {
     /// \return True if path is absolute, false otherwise.
     inline bool is_absolute_path(const std::string& path) {
 #       if __cplusplus >= 201703L
-        return fs::u8path(path).is_absolute();
+        return detail::path_from_utf8(path).is_absolute();
 #       else
 #       ifdef _WIN32
         // On Windows: absolute path starts with drive letter or UNC path (\\)
@@ -120,10 +133,10 @@ namespace mdbxc {
     inline std::string get_parent_path(const std::string& file_path) {
 #       if __cplusplus >= 201703L
 #       if __cplusplus >= 202002L
-        auto parent = fs::u8path(file_path).parent_path().u8string();
+        auto parent = detail::path_from_utf8(file_path).parent_path().u8string();
         return u8string_to_string(parent);
 #       else
-        return fs::u8path(file_path).parent_path().u8string();
+        return detail::path_from_utf8(file_path).parent_path().u8string();
 #       endif
 #       else
         size_t pos = file_path.find_last_of("/\\");
@@ -217,10 +230,10 @@ namespace mdbxc {
     inline std::string get_file_name(const std::string& file_path) {
 #       if __cplusplus >= 201703L
 #       if __cplusplus >= 202002L
-        auto name = fs::u8path(file_path).filename().u8string();
+        auto name = detail::path_from_utf8(file_path).filename().u8string();
         return u8string_to_string(name);
 #       else
-        return fs::u8path(file_path).filename().u8string();
+        return detail::path_from_utf8(file_path).filename().u8string();
 #       endif
 #       else
         size_t pos = file_path.find_last_of("/\\");
@@ -237,8 +250,8 @@ namespace mdbxc {
     /// \return A string representing the relative path from base_path to file_path.
     inline std::string make_relative(const std::string& file_path, const std::string& base_path) {
         if (base_path.empty()) return file_path;
-        fs::path fileP = fs::u8path(file_path);
-        fs::path baseP = fs::u8path(base_path);
+        fs::path fileP = detail::path_from_utf8(file_path);
+        fs::path baseP = detail::path_from_utf8(base_path);
         std::error_code ec; // For exception-safe operation
         fs::path relativeP = fs::relative(fileP, baseP, ec);
         if (ec) {
@@ -260,7 +273,7 @@ namespace mdbxc {
 #   ifdef _WIN32
         fs::path parent_dir = fs::path(utf8_to_wide(get_parent_path(path)));
 #   else
-        fs::path parent_dir = fs::u8path(get_parent_path(path));
+        fs::path parent_dir = detail::path_from_utf8(get_parent_path(path));
 #   endif
         if (parent_dir.empty()) parent_dir = fs::current_path();
         if (!fs::exists(parent_dir)) {
