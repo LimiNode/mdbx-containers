@@ -980,8 +980,7 @@ namespace mdbxc {
 
     inline void Connection::on_discard(MDBX_txn* txn) noexcept {
         try {
-            // txn is an identity token here. A terminal commit error may have
-            // already invalidated the native handle.
+            // txn is an identity token here. MDBX may already have consumed it.
             clear_sync_capture_failed(txn);
             retire_suppressions(txn);
             sync::ISyncCaptureSink* sink = sync_capture();

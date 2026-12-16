@@ -101,9 +101,9 @@ namespace mdbxc {
         }
 
         /// \brief Discard hook for sync capture.
-        /// \details Called by \c Transaction::release / \c rollback paths
-        /// before a write transaction is aborted, and after a terminal native
-        /// commit error has already terminated it. \p txn is an opaque identity
+        /// \details Called before abort in \c Transaction::release, after
+        /// explicit rollback consumes a writer, or after a terminal native
+        /// commit error. \p txn is an opaque identity
         /// token only; implementations must not dereference it or pass it to
         /// MDBX. Default is no-op; \c Connection forwards to the attached
         /// \c ISyncCaptureSink.

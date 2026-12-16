@@ -1697,7 +1697,7 @@ Application integration contract:
   visits registered captures without allocating a temporary list, so pending
   changes cannot leak into native transaction handle reuse under allocation
   pressure. With sync enabled, the managed writer slot remains reserved
-  through discard even if native commit already released the writer handle.
+  through discard even if native commit or abort already released the writer handle.
   The next managed writer binds only after raw and logical discard finish.
   Discard receives an opaque token; it must not access the transaction,
   open a new writer, or wait for another writer on the connection.

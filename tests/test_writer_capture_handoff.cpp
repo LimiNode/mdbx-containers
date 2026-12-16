@@ -45,7 +45,7 @@ public:
 
     void discard_txn(MDBX_txn* txn) noexcept override {
         if (++m_discards == 1) {
-            m_consumed = m_first.handle() == nullptr;
+            m_consumed = !m_first.handle() && m_first.activation_id() == mdbxc::TransactionActivationId{};
             m_discarding.set_value();
             m_wait_seen = g_writer_waiting.get_future().wait_for(std::chrono::seconds(10))
                        == std::future_status::ready;
@@ -63,7 +63,10 @@ private:
     mdbxc::Transaction& m_first;
 };
 
-void exercise_handoff(const mdbxc::Config& cfg) {
+enum class Failure { Commit, Rollback };
+
+void exercise_handoff(const mdbxc::Config& cfg, Failure failure) {
+    g_writer_waiting = std::promise<void>();
     auto conn = mdbxc::Connection::create(cfg);
     Raw raw(conn, "items");
     Multi::table_type table(conn, "duplicates");
@@ -81,6 +84,7 @@ void exercise_handoff(const mdbxc::Config& cfg) {
     PausingSink sink(conn, first);
     mdbxc::sync::SyncCaptureScope scope(conn, sink);
     first.begin();
+    const auto id = first.activation_id();
     raw.insert_or_assign(1, "aborted", first);
     table.insert(1, "aborted", first);
     std::exception_ptr error;
@@ -97,10 +101,15 @@ void exercise_handoff(const mdbxc::Config& cfg) {
             error = std::current_exception();
         }
     });
-    mdbxc::detail::fail_next_transaction_commit_for_test(MDBX_MAP_FULL);
     int result = MDBX_SUCCESS;
     try {
-        first.commit();
+        if (failure == Failure::Commit) {
+            mdbxc::detail::fail_next_transaction_commit_for_test(MDBX_MAP_FULL);
+            first.commit();
+        } else {
+            mdbxc::detail::fail_next_transaction_abort_for_test(MDBX_MAP_FULL);
+            first.rollback();
+        }
     } catch (const mdbxc::MdbxException& ex) {
         result = ex.error_code();
     } catch (...) {
@@ -113,6 +122,7 @@ void exercise_handoff(const mdbxc::Config& cfg) {
     MDBXC_TEST_ASSERT(result == MDBX_MAP_FULL && sink.m_discards == 1);
     MDBXC_TEST_ASSERT(sink.m_consumed && sink.m_wait_seen);
     first.begin();
+    MDBXC_TEST_ASSERT(first.is_active_on_this_thread() && !first.is_active(id));
     raw.insert_or_assign(3, "next", first);
     table.insert(3, "next", first);
     first.commit();
@@ -210,7 +220,10 @@ int main() {
         cfg.pathname = "writer_handoff.mdbx";
         cfg.no_subdir = true;
         cfg.max_dbs = 32;
-        exercise_handoff(cfg);
+        exercise_handoff(cfg, Failure::Commit);
+        check_reopen(cfg);
+        cfg.pathname = "abort_handoff.mdbx";
+        exercise_handoff(cfg, Failure::Rollback);
         check_reopen(cfg);
         cfg.pathname = "scope_commit.mdbx";
         exercise_suppression(cfg, FirstEnd::Commit);
