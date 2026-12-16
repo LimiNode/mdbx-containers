@@ -32,6 +32,50 @@ Read/scan/search не захватываются; remote apply фиксируе�
 transaction. Captured DBI name/flags и physical key/value bytes должны быть
 достаточны для открытия или проверки destination DBI без table-specific decode.
 
+Если после успешной записи в MDBX не удалось подготовить, проверить,
+передать или сохранить обязательное событие, commit управляемой транзакции
+блокируется. Повторный commit не вызывает новый flush. Нужен rollback
+или уничтожение объекта транзакции. Ошибка **до** мутации (в том числе
+при копировании ключа курсора до удаления) сама по себе не отменяет ранее
+захваченные изменения. Гарантия относится к каждой мутации, а не к откату
+произвольной части группового вызова.
+
+`test_key_value_capture_preparation` и `test_table_capture_failures`
+используют настоящие транзакции и накопитель изменений, имитируют отказы
+выделения памяти, ошибки приёмника и flush. После переоткрытия проверяются
+и пользовательские данные, и сохранённые события.
+
+| Семейство | Проверки |
+| --- | --- |
+| `KeyValueTable`, `KeyTable` | Точечные запись и удаление, групповые операции, reconcile, копирование ключа до и после удаления в диапазоне, clear. |
+| `ValueTable` | Исключение из функции обновления до записи; set, insert, update, erase и clear. |
+| `SequenceTable` | Переполнение до append; append, append-many, set, erase и clear. |
+| `MetadataTable` | Формирование значения с тегом до записи и его копирование после неё; erase. |
+| Raw `VectorStore`, версионные операции | Собственная транзакция откатывается, повторный commit вызывающему недоступен. Проверяются все DBI коллекции или ревизии и tombstone, а также журнал. |
+| Типизированные логические сессии | Откат, копирование кадра, отказ outbox после записи, ошибка pre-commit, запрет повторного commit и успешная новая доставка. Где доступно, проверяется и копирование в выходной вектор. Векторный ID исключён из raw capture вместе с остальными тремя DBI. |
+| Автоматический логический capture | Частичное удаление дубликатов, ошибки привязки и кодека после мутации, сбой raw и последующего логического flush, откат при нехватке памяти, отказ неподдерживаемых операций. |
+
+`test_writer_capture_handoff` приостанавливает discard после имитации
+терминальной ошибки commit, пока другой поток получает нативную транзакцию
+записи. При включённом sync соединение откладывает привязку нового writer
+до завершения raw и logical discard, даже если MDBX повторно выдал тот же
+адрес. Из discard нельзя обращаться к транзакции, открывать или ждать
+другой writer. После переоткрытия тест проверяет данные, декодированные
+raw-пакеты и хвост логического журнала.
+
+Для управляемого writer действие `SyncCaptureSuppressionScope` заканчивается
+при разрушении guard или завершении транзакции — что наступит раньше.
+То же правило действует для внутреннего подавления при logical apply.
+Поздний деструктор не снимает вложенное подавление следующего writer.
+Соединение должно пережить guard. Для неуправляемого handle нет уведомления
+о завершении: закройте scope до окончания нативной транзакции. Запись через
+неуправляемую транзакцию при активном capture по-прежнему запрещена.
+Тест передачи writer проверяет данные и точный состав пакета после
+переоткрытия при commit, rollback, выходе без commit и терминальной ошибке.
+
+Проверены конкретные точки отказа, а не произвольные сбои аллокатора,
+файловой системы или процесса. Отложенные семейства остаются локальными.
+
 `VersionedKeyValueTable` вне общего raw contract: каждая point operation владеет
 automatic write transaction, подавляет ordinary capture и создаёт один
 versioned raw `ChangeOp`. DBI постоянно зарегистрирован в
@@ -89,7 +133,10 @@ embedding serialization. Vector metric — local query configuration, а не
 logical schema state; для одинакового search ranking приложения задают тот же
 metric на каждой реплике. Remote apply invalidates RAM index уже открытого
 store через connection generation; rebuild выполняется лениво перед следующим
-index-dependent operation. Collection с existing logical schema marker нужно
+index-dependent operation. Если восстановление RAM-индекса при откате
+логической сессии не удалось, индекс остаётся устаревшим. Поиск должен
+сначала восстановить его из сохранённых данных, чтобы не использовать
+отменённые ID. Collection с existing logical schema marker нужно
 открывать через `VectorStoreLogicalAdapter::open_store_for_schema()`: он не
 создаёт отсутствующие DBI и fail-closed для incompatible storage.
 
@@ -114,7 +161,8 @@ coverage; это не заявление о real storage-I/O fault injection.
 ## Проверка
 
 При table capture запускайте в C++11/C++17 `test_sync_capture`,
-`test_sync_replication`, `test_sync_engine`, `test_sync_randomized`; для
+`test_key_value_capture_preparation`, `test_sync_replication`, `test_sync_engine`,
+`test_sync_randomized`; для
 transport/worker изменений добавляйте `test_http_transport`,
 `test_websocket_transport`, `test_sync_worker` и wrapper tests затронутых
 типов.

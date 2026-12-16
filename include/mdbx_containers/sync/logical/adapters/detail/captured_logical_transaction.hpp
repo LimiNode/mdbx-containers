@@ -23,8 +23,8 @@ namespace detail {
         void commit_pending(std::vector<LogicalChange>& out) {
             ensure_active("Logical capture session is not active");
             const std::size_t old_size = out.size();
-            out.insert(out.end(), m_pending.begin(), m_pending.end());
             try {
+                out.insert(out.end(), m_pending.begin(), m_pending.end());
                 m_txn.commit();
             } catch (...) {
                 out.erase(out.begin() + static_cast<std::ptrdiff_t>(old_size),
@@ -42,10 +42,10 @@ namespace detail {
                 const NodeId& receiver,
                 const CodecBounds* bounds = nullptr) {
             ensure_active("Logical capture session is not active");
-            LogicalChangeFrame frame;
-            frame.changes = m_pending;
             try {
-                const LogicalDeliveryEnvelope envelope =
+                LogicalChangeFrame frame;
+                frame.changes = m_pending;
+                LogicalDeliveryEnvelope envelope =
                     outbox.enqueue_logical_delivery(
                         m_txn.handle(), destination, receiver, frame, bounds);
                 m_txn.commit();

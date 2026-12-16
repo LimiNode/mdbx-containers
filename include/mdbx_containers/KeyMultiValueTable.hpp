@@ -1978,18 +1978,24 @@ namespace mdbxc {
             }
             check_mdbx(rc, "Failed to seek key");
             std::size_t removed = 0;
-            while (rc == MDBX_SUCCESS) {
-                bool should_remove = stored_value_matches(db_val, raw_value);
-                if (should_remove) {
-                    check_mdbx(mdbx_cursor_del(cursor.get(), MDBX_CURRENT), "Failed to erase duplicate value");
-                    ++removed;
-                }
-                rc = mdbx_cursor_get(cursor.get(), &db_key, &db_val, MDBX_NEXT_DUP);
-            }
-            if (rc != MDBX_NOTFOUND) {
-                check_mdbx(rc, "Failed to scan duplicate values");
-            }
 #       if MDBXC_SYNC_ENABLED
+            try {
+#       endif
+                while (rc == MDBX_SUCCESS) {
+                    if (stored_value_matches(db_val, raw_value)) {
+                        check_mdbx(mdbx_cursor_del(cursor.get(), MDBX_CURRENT), "Failed to erase duplicate value");
+                        ++removed;
+                    }
+                    rc = mdbx_cursor_get(cursor.get(), &db_key, &db_val, MDBX_NEXT_DUP);
+                }
+                if (rc != MDBX_NOTFOUND) {
+                    check_mdbx(rc, "Failed to scan duplicate values");
+                }
+#       if MDBXC_SYNC_ENABLED
+            } catch (...) {
+                if (removed != 0u) fail_partial_logical_erase(txn);
+                throw;
+            }
             if (removed != 0u) {
                 record_logical_erase_all_values(txn, &key, &value);
             }

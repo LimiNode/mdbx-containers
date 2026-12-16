@@ -340,8 +340,7 @@ namespace mdbxc {
             check_mdbx(mdbx_put(txn, m_dbi, &db_key, &db_val, MDBX_UPSERT),
                        "Failed to set value");
 #           if MDBXC_SYNC_ENABLED
-            record_op(txn, sync::ChangeOpType::Put,
-                      capture_bytes(db_key), capture_bytes(db_val));
+            record_op_from_views(txn, sync::ChangeOpType::Put, db_key, db_val);
 #           endif
         }
 
@@ -353,8 +352,7 @@ namespace mdbxc {
             int rc = mdbx_put(txn, m_dbi, &db_key, &db_val, MDBX_NOOVERWRITE);
             if (rc == MDBX_SUCCESS) {
 #               if MDBXC_SYNC_ENABLED
-                record_op(txn, sync::ChangeOpType::Put,
-                          capture_bytes(db_key), capture_bytes(db_val));
+                record_op_from_views(txn, sync::ChangeOpType::Put, db_key, db_val);
 #               endif
                 return true;
             }
@@ -391,8 +389,7 @@ namespace mdbxc {
             int rc = mdbx_del(txn, m_dbi, &db_key, nullptr);
             if (rc == MDBX_SUCCESS) {
 #               if MDBXC_SYNC_ENABLED
-                record_op(txn, sync::ChangeOpType::Delete,
-                          capture_bytes(db_key), {});
+                record_op_from_views(txn, sync::ChangeOpType::Delete, db_key, {});
 #               endif
                 return true;
             }

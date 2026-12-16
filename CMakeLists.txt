@@ -464,6 +464,7 @@ if(MDBXC_BUILD_TESTS)
     set(MDBXC_SYNC_DISABLED_TESTS
         header_sync_disabled_test
         diagnostic_allocation_no_sync_test
+        key_value_bulk_retrieval_no_sync_test
     )
     set(MDBXC_STANDALONE_PUBLIC_HEADERS
         mdbx_containers/common.hpp
@@ -540,6 +541,7 @@ if(MDBXC_BUILD_TESTS)
     endforeach()
 
     mdbxc_add_test_target(diagnostic_allocation_no_sync_test tests/diagnostic_allocation_test.cpp)
+    mdbxc_add_test_target(key_value_bulk_retrieval_no_sync_test tests/key_value_bulk_retrieval_test.cpp)
     target_compile_definitions(diagnostic_allocation_test PRIVATE
         MDBXC_TEST_INJECT_TRANSACTION_COMMIT_FAILURE=1)
     target_compile_definitions(diagnostic_allocation_no_sync_test PRIVATE
@@ -547,6 +549,8 @@ if(MDBXC_BUILD_TESTS)
 
     # Only these regression targets expose the header-only commit-failure seam.
     # Production and all other test targets call mdbx_txn_commit directly.
+    target_compile_definitions(test_writer_capture_handoff PRIVATE
+        MDBXC_TEST_INJECT_TRANSACTION_COMMIT_FAILURE=1)
     if(TARGET test_key_ordered_multi_value_destructive_adapter)
         target_compile_definitions(
             test_key_ordered_multi_value_destructive_adapter PRIVATE
