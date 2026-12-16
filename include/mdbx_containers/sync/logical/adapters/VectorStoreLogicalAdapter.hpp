@@ -101,13 +101,7 @@ namespace sync {
             bool marker_exists = false;
             {
                 Transaction txn = connection->transaction(TransactionMode::READ_ONLY);
-                MDBX_dbi schema_dbi = 0;
-                const int open_rc = mdbx_dbi_open(
-                    txn.handle(), "_mdbxc_sync_schema",
-                    static_cast<MDBX_db_flags_t>(0), &schema_dbi);
-                if (open_rc != MDBX_NOTFOUND) {
-                    check_mdbx(open_rc,
-                               "VectorStore logical schema registry open failed");
+                if (dbi_detail::named_dbi_exists(txn.handle(), "_mdbxc_sync_schema")) {
                     SchemaRegistryStore schemas(connection->env_handle());
                     LogicalSchemaRecord marker;
                     if (schemas.get(txn.handle(), schema_id, marker)) {

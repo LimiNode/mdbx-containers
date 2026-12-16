@@ -22,6 +22,8 @@
 
 namespace mdbxc {
 
+    class Transaction;
+
     /// \class TransactionTracker
     /// \ingroup mdbxc_core
     /// \brief Associates MDBX transactions with threads.
@@ -85,6 +87,10 @@ namespace mdbxc {
         }
         
         virtual ~TransactionTracker() = default;
+
+        // A reset reader keeps its native handle for reuse. A manual guard
+        // must not stay alive solely through the connection after direct reset.
+        virtual void on_read_reset(const Transaction*) {}
 
 #       if MDBXC_SYNC_ENABLED
         /// \brief Pre-commit hook for sync capture.

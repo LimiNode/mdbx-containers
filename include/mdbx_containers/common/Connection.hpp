@@ -325,6 +325,7 @@ namespace mdbxc {
         void erase_manual_transaction_if_current(
             const std::thread::id& tid,
             const std::shared_ptr<Transaction>& txn);
+        void on_read_reset(const Transaction* guard) override;
 #       if __cplusplus >= 201703L
         using config_t = std::optional<Config>;
 #       else

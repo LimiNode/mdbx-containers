@@ -11,7 +11,7 @@
 #include "common.hpp"
 #include "detail/result_containers.hpp"
 #include <map>
-#include <unordered_set>
+#include <set>
 
 namespace mdbxc {
 
@@ -1970,9 +1970,27 @@ namespace mdbxc {
 #           endif
         }
 
+        // A DBI may treat different byte strings as equal. Always use its live
+        // comparator, not std::hash<KeyT> or the byte ordering of std::vector.
+        using ReconcileKey = std::vector<std::uint8_t>;
+        struct ReconcileOrder {
+            MDBX_txn* m_txn;
+            MDBX_dbi m_dbi;
+
+            bool operator()(const ReconcileKey& lhs, const ReconcileKey& rhs) const {
+                const MDBX_val a = SerializeScratch::view(lhs.data(), lhs.size());
+                const MDBX_val b = SerializeScratch::view(rhs.data(), rhs.size());
+                return mdbx_cmp(m_txn, m_dbi, &a, &b) < 0;
+            }
+        };
+
+        static ReconcileKey copy_serialized_key(const MDBX_val& encoded) {
+            if (encoded.iov_len == 0) return {};
+            const auto* begin = static_cast<const std::uint8_t*>(encoded.iov_base);
+            return ReconcileKey(begin, begin + encoded.iov_len);
+        }
+
         /// \brief Reconciles the content of the database with the container.
-        /// Synchronizes the main table with the content of the container by using a temporary table.
-        /// Clears old data, inserts new data, and updates existing records in the main table.
         /// \tparam ContainerT Template for the container type (map or unordered_map).
         /// \param container Container with key-value pairs to be reconciled with the database.
         /// \param txn_handle Active MDBX transaction.
@@ -1983,10 +2001,10 @@ namespace mdbxc {
             SerializeScratch sc_value;
             
             // 1. Collect all keys from the container
-            std::unordered_set<KeyT> new_keys;
+            std::set<ReconcileKey, ReconcileOrder> new_keys(ReconcileOrder{txn_handle, m_dbi});
             for (const auto& pair : container) {
-                new_keys.insert(pair.first);
                 MDBX_val db_key = serialize_key<Options::safe_integer_key>(pair.first, sc_key);
+                new_keys.insert(copy_serialized_key(db_key));
                 MDBX_val db_val = serialize_value(pair.second, sc_value);
                 check_mdbx(
                     mdbx_put(txn_handle, m_dbi, &db_key, &db_val, MDBX_UPSERT),
@@ -2004,8 +2022,7 @@ namespace mdbxc {
             MDBX_val db_key, db_val;
             int rc = MDBX_SUCCESS;
             while ((rc = mdbx_cursor_get(cursor.get(), &db_key, &db_val, MDBX_NEXT)) == MDBX_SUCCESS) {
-                KeyT key = deserialize_key<KeyT>(db_key);
-                if (new_keys.find(key) == new_keys.end()) {
+                if (new_keys.find(copy_serialized_key(db_key)) == new_keys.end()) {
 #                   if MDBXC_SYNC_ENABLED
                     const std::vector<std::uint8_t> kbytes = capture_bytes(db_key);
 #                   endif
@@ -2030,14 +2047,13 @@ namespace mdbxc {
             SerializeScratch sc_value;
             
             // 1. Collect keys and upsert values
-            std::unordered_set<KeyT> new_keys;
+            std::set<ReconcileKey, ReconcileOrder> new_keys(ReconcileOrder{txn_handle, m_dbi});
             for (size_t i = 0; i < container.size(); ++i) {
                 const KeyT& key = container[i].first;
                 const ValueT& value = container[i].second;
 
-                new_keys.insert(key);
-
                 MDBX_val db_key = serialize_key<Options::safe_integer_key>(key, sc_key);
+                new_keys.insert(copy_serialized_key(db_key));
                 MDBX_val db_val = serialize_value(value, sc_value);
                 check_mdbx(
                     mdbx_put(txn_handle, m_dbi, &db_key, &db_val, MDBX_UPSERT),
@@ -2055,8 +2071,7 @@ namespace mdbxc {
             MDBX_val db_key, db_val;
             int rc = MDBX_SUCCESS;
             while ((rc = mdbx_cursor_get(cursor.get(), &db_key, &db_val, MDBX_NEXT)) == MDBX_SUCCESS) {
-                KeyT key = deserialize_key<KeyT>(db_key);
-                if (new_keys.find(key) == new_keys.end()) {
+                if (new_keys.find(copy_serialized_key(db_key)) == new_keys.end()) {
 #                   if MDBXC_SYNC_ENABLED
                     const std::vector<std::uint8_t> kbytes = capture_bytes(db_key);
 #                   endif

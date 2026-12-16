@@ -229,6 +229,69 @@ void test_origin_index_store() {
     cleanup(p);
 }
 
+void test_optional_store_absence_probes_are_non_mutating() {
+    using namespace mdbxc::sync;
+    const std::string p = "test_sync_stores_absence_probes.mdbx";
+    cleanup(p);
+    mdbxc::Config cfg;
+    cfg.pathname = p;
+    cfg.max_dbs = 2;
+    cfg.no_subdir = true;
+    auto conn = mdbxc::Connection::create(cfg);
+    {
+        auto txn = conn->transaction();
+        MDBX_dbi main_dbi;
+        mdbxc::check_mdbx(mdbx_dbi_open(txn.handle(), nullptr, MDBX_DB_DEFAULTS, &main_dbi),
+                          "Test main DBI");
+        std::string key = "app-row", value = "payload";
+        MDBX_val k{&key[0], key.size()}, v{&value[0], value.size()};
+        mdbxc::check_mdbx(mdbx_put(txn.handle(), main_dbi, &k, &v, MDBX_NOOVERWRITE), "Test app row");
+        MDBX_dbi named;
+        mdbxc::check_mdbx(mdbx_dbi_open(txn.handle(), "named", MDBX_CREATE, &named), "Test named DBI");
+        txn.commit();
+    }
+    {
+        auto txn = conn->transaction(mdbxc::TransactionMode::READ_ONLY);
+        MetaStore application_name(conn->env_handle(), "app-row");
+        if (application_name.open_existing(txn.handle()) ||
+            !mdbxc::dbi_detail::named_dbi_exists(txn.handle(), "named")) {
+            throw std::runtime_error("MainDB row mistaken for a named DBI");
+        }
+        MetaStore meta(conn->env_handle());
+        OriginIndexStore origins(conn->env_handle());
+        ReceiverReplicationModeStore receiver(conn->env_handle());
+        VersionedDbiStore versioned(conn->env_handle());
+        FullSnapshotImportStore snapshot(conn->env_handle());
+        if (meta.open_existing(txn.handle()) ||
+            origins.open_existing(txn.handle()) ||
+            receiver.open_existing(txn.handle()) ||
+            versioned.contains(txn.handle(), "user") ||
+            snapshot.for_each(txn.handle(), [](const FullSnapshotChunk&) {})) {
+            throw std::runtime_error(
+                "missing optional sync DBI was reported as present");
+        }
+        // Repeat the probes. A negative mdbx_dbi_open probe used to reserve
+        // DBI slots and made later transactions fail in Debug libmdbx.
+        if (meta.open_existing(txn.handle()) ||
+            origins.open_existing(txn.handle()) ||
+            receiver.open_existing(txn.handle()) ||
+            versioned.contains(txn.handle(), "user") ||
+            snapshot.for_each(txn.handle(), [](const FullSnapshotChunk&) {})) {
+            throw std::runtime_error(
+                "repeated missing optional sync probe mutated the catalog");
+        }
+    }
+    {
+        auto txn = conn->transaction();
+        MDBX_dbi remaining;
+        mdbxc::check_mdbx(mdbx_dbi_open(txn.handle(), "remaining", MDBX_CREATE, &remaining),
+                          "Optional probes consumed the remaining handle");
+        txn.commit();
+    }
+    conn->disconnect();
+    cleanup(p);
+}
+
 void test_receiver_replication_mode_store_is_durable_and_strict() {
     using namespace mdbxc::sync;
     const std::string p = "test_receiver_replication_mode_store.mdbx";
@@ -1446,6 +1509,7 @@ int main() {
     test_meta_store();
     test_origin_index_store();
     test_receiver_replication_mode_store_is_durable_and_strict();
+    test_optional_store_absence_probes_are_non_mutating();
     test_changelog_store();
     test_changelog_updates_origin_index();
     test_changelog_backfills_legacy_origins_on_append();
