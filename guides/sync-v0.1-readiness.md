@@ -176,6 +176,17 @@ tables.
 
 ## Suggested Next PRs
 
+- Review the design for persisted logical-aware resume separately from the
+  limited infrastructure candidate. Today's raw-complete staging remains
+  resumable; logical-aware page staging remains in memory. The proposed
+  protocol must reject selective receivers both at staging and publication.
+  Scoped baselines remain separate. The
+  design must distinguish raw-complete and logical sessions, persist the exact
+  source/requester/DB/snapshot identity and continuation, restore the logical
+  baseline only in the final atomic commit, and fail closed on stale or mixed
+  durable state. In that successor only, headerless staging is unsupported and
+  requires explicit discard; logical resume uses a separate typed result and
+  discard must remain decode-independent. See [Sync Recovery And Full Snapshots](../docs/sync-recovery.md).
 - Extend logical-frame capability negotiation only when a new adapter requires
   a compatibility distinction beyond the existing schema marker and adapter
   registry fail-closed checks.
