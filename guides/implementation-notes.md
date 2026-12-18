@@ -30,7 +30,7 @@ is header-only and template-heavy.
 - Successful begin (including renew) publishes a fresh nonzero ID. Repeated
   begin on an active guard does nothing. Failed registration/renew publishes
   none. Move transfers the ID and leaves the source inactive. Reset, abort,
-  commit and terminal native commit errors invalidate it. A non-consuming
+  commit and terminal native commit or abort errors invalidate it. A non-consuming
   failure (e.g. precommit rejection or thread mismatch) preserves it.
   The inactive/default ID never passes `is_active`.
 - IDs are local to one linked copy of this header-only implementation;

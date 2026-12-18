@@ -14,7 +14,6 @@
 
 #include <mdbx.h>
 
-#include "detail/NamedDbiLookup.hpp"
 
 namespace mdbxc {
 namespace sync {
@@ -208,7 +207,7 @@ namespace sync {
 
         bool open_existing(MDBX_txn* txn) const {
             if (m_open) return true;
-            if (!detail::named_dbi_exists(txn, m_dbi_name)) return false;
+            if (!dbi_detail::named_dbi_exists(txn, m_dbi_name)) return false;
             MDBX_dbi opened = 0;
             check_mdbx(mdbx_dbi_open(txn, m_dbi_name.c_str(),
                                      static_cast<MDBX_db_flags_t>(0), &opened),
