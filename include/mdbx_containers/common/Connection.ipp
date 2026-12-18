@@ -4,6 +4,7 @@
 #include <thread>
 #include <unordered_map>
 #include <cassert>
+#include <cstring>
 
 #if __cplusplus >= 201703L
 # include <filesystem>
@@ -176,6 +177,7 @@ namespace mdbxc {
     }
 
     inline void Connection::commit() {
+        detail::reject_mapped_read_reentry();
         const std::thread::id tid = std::this_thread::get_id();
         std::shared_ptr<Transaction> txn;
         {
@@ -198,6 +200,7 @@ namespace mdbxc {
     }
 
     inline void Connection::rollback() {
+        detail::reject_mapped_read_reentry();
         const std::thread::id tid = std::this_thread::get_id();
         std::shared_ptr<Transaction> txn;
         {
@@ -253,6 +256,82 @@ namespace mdbxc {
     inline int64_t Connection::max_dupsort_value_size() const {
         std::lock_guard<std::mutex> locker(m_mdbx_mutex);
         return m_config ? m_config->max_dupsort_value_size : Config().max_dupsort_value_size;
+    }
+
+    inline EnvironmentInfo Connection::inspect_environment(const Transaction& txn) const {
+        if (!owns_active_transaction(txn)) {
+            throw std::invalid_argument("Environment inspection requires an active local transaction");
+        }
+        EnvironmentInfo result{};
+        MDBX_envinfo info{};
+        check_mdbx(mdbx_env_info_ex(m_env, txn.handle(), &info, sizeof(info)), "Environment geometry");
+        result.lower = info.mi_geo.lower;
+        result.current = info.mi_geo.current;
+        result.upper = info.mi_geo.upper;
+        result.growth = info.mi_geo.grow;
+        result.shrink = info.mi_geo.shrink;
+        result.page_size = info.mi_dxb_pagesize;
+        check_mdbx(mdbx_env_get_flags(m_env, &result.flags), "Environment flags");
+        result.read_only = (result.flags & MDBX_RDONLY) != 0;
+        result.write_map = (result.flags & MDBX_WRITEMAP) != 0;
+        result.relaxed_sync = (result.flags & (MDBX_NOMETASYNC | MDBX_UTTERLY_NOSYNC)) != 0;
+        result.transaction_relaxed_sync =
+            (mdbx_txn_flags(txn.handle()) & (MDBX_TXN_NOMETASYNC | MDBX_TXN_NOSYNC)) != 0;
+        const int key = mdbx_env_get_maxkeysize_ex(m_env, MDBX_DB_DEFAULTS);
+        const int value = mdbx_env_get_maxvalsize_ex(m_env, MDBX_DB_DEFAULTS);
+        const int duplicate = mdbx_env_get_maxvalsize_ex(m_env, MDBX_DUPSORT);
+        if (key < 0 || value < 0 || duplicate < 0) throw MdbxException("Invalid environment limits");
+        result.max_key_bytes = static_cast<std::size_t>(key);
+        result.max_value_bytes = static_cast<std::size_t>(value);
+        result.max_dupsort_value_bytes = static_cast<std::size_t>(duplicate);
+        MDBX_dbi maximum = 0, catalog = 0;
+        check_mdbx(mdbx_env_get_maxdbs(m_env, &maximum), "Environment DBI limit");
+        result.max_dbs = maximum;
+        check_mdbx(mdbx_dbi_open(txn.handle(), nullptr, MDBX_DB_DEFAULTS, &catalog), "Catalog open");
+        MDBX_stat stat{};
+        check_mdbx(mdbx_dbi_stat(txn.handle(), catalog, &stat, sizeof(stat)), "Catalog size");
+        result.catalog_entries = stat.ms_entries;
+        return result;
+    }
+
+    inline std::uint64_t Connection::named_table_count(const Transaction& txn) const {
+        if (!owns_active_transaction(txn)) {
+            throw std::invalid_argument("Table count requires an active local transaction");
+        }
+        std::uint64_t count = 0;
+        const auto increment = [](void* context, const MDBX_txn*, const MDBX_val*, MDBX_db_flags_t,
+                                  const MDBX_stat*, MDBX_dbi) noexcept -> int {
+            ++*static_cast<std::uint64_t*>(context);
+            return MDBX_SUCCESS;
+        };
+        check_mdbx(mdbx_enumerate_tables(txn.handle(), increment, &count), "Count named tables");
+        return count;
+    }
+
+    inline TableInfo Connection::inspect_table(const std::string& name, const Transaction& txn,
+                                               MDBX_db_flags_t expected) const {
+        const unsigned allowed = MDBX_REVERSEKEY | MDBX_INTEGERKEY | MDBX_DUPSORT |
+                                 MDBX_DUPFIXED | MDBX_INTEGERDUP | MDBX_REVERSEDUP;
+        if (!owns_active_transaction(txn) || name.empty() || name.find('\0') != std::string::npos ||
+            is_reserved_dbi_name(name) || (static_cast<unsigned>(expected) & ~allowed) != 0) {
+            throw std::invalid_argument("Invalid transaction, name or flags for table inspection");
+        }
+        // Shared with sync. Catalog hits may also be ordinary application rows.
+        const auto info = dbi_detail::lookup_named_dbi(txn.handle(), name);
+        TableInfo result;
+        if (!info.found) return result;
+        result.flags = static_cast<std::uint32_t>(info.flags);
+        if (info.flags != expected) {
+            result.status = TableStatus::Incompatible;
+            return result;
+        }
+        result.status = TableStatus::FlagsMatch;
+        result.entries = info.stat.ms_entries;
+        result.branch_pages = info.stat.ms_branch_pages;
+        result.leaf_pages = info.stat.ms_leaf_pages;
+        result.overflow_pages = info.stat.ms_overflow_pages;
+        result.depth = info.stat.ms_depth;
+        return result;
     }
 
 #   if MDBXC_SYNC_ENABLED
