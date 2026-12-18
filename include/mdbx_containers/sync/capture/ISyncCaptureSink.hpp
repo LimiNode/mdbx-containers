@@ -95,9 +95,9 @@ namespace sync {
         /// \details Default implementation is a no-op; overrides drop the
         /// pending ops so the next transaction on the same thread (or the
         /// next MDBX_txn* address if the allocator reuses it) starts clean.
-        /// On explicit rollback or destructor cleanup, \p txn may still name
-        /// an active transaction immediately before \c mdbx_txn_abort(). On a
-        /// terminal native commit error, MDBX has already terminated it.
+        /// During destructor cleanup, \p txn may still name an active writer.
+        /// After explicit rollback or a terminal commit error, MDBX has
+        /// already consumed it. A thread mismatch does not trigger discard.
         /// Implementations may compare or use the pointer value as a map key,
         /// but must not dereference it or pass it to any MDBX API.
         /// A subsequent managed writer on this connection cannot publish

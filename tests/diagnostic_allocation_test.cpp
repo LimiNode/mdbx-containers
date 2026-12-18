@@ -113,6 +113,8 @@ public:
     unsigned precommit_calls = 0;
     unsigned discard_calls = 0;
     bool reject_precommit = false;
+    const mdbxc::Transaction* watch_terminal = nullptr;
+    bool inactive_at_discard = false;
 
     void on_pre_commit(MDBX_txn*) override {
         ++precommit_calls;
@@ -120,7 +122,13 @@ public:
             throw std::runtime_error("intentional precommit refusal");
         }
     }
-    void on_discard(MDBX_txn*) noexcept override { ++discard_calls; }
+    void on_discard(MDBX_txn*) noexcept override {
+        ++discard_calls;
+        if (watch_terminal) {
+            inactive_at_discard = watch_terminal->activation_id() == mdbxc::TransactionActivationId{} &&
+                                  watch_terminal->snapshot_id() == 0;
+        }
+    }
 #endif
 };
 
@@ -256,6 +264,9 @@ void check_begin_and_renew_failures(MDBX_env* environment) {
         const AllocationResult injected = measure([&transaction]() { transaction.begin(); }, ordinal);
         require(injected.failed && tracker.active() == nullptr && tracker.handles(),
                 "failed renew lost its handle or retained active binding");
+        require(transaction.activation_id() == mdbxc::TransactionActivationId{},
+                "failed renew published an activation");
+        require(transaction.snapshot_id() == 0, "failed renew exposed a snapshot");
         transaction.begin();
         transaction.rollback();
     }
@@ -263,11 +274,49 @@ void check_begin_and_renew_failures(MDBX_env* environment) {
 #endif
 }
 
+void check_terminal_abort(MDBX_env* environment) {
+    Tracker tracker;
+    mdbxc::Transaction transaction(&tracker, environment, mdbxc::TransactionMode::WRITABLE);
+    const auto id = transaction.activation_id();
+    put_marker(transaction.handle(), "injected-abort-error");
+#if MDBXC_SYNC_ENABLED
+    tracker.watch_terminal = &transaction;
+#endif
+    mdbxc::detail::fail_next_transaction_abort_for_test(MDBX_BAD_TXN);
+    int rc = MDBX_SUCCESS;
+    try {
+        transaction.rollback();
+    } catch (const mdbxc::MdbxException& error) {
+        rc = error.error_code();
+    }
+    if (transaction.handle() || transaction.is_active(id)) {
+        // Do not let a regressed destructor abort a consumed native handle twice.
+        std::fputs("FAIL: terminal abort retained its handle or activation\n", stderr);
+        std::fflush(stderr);
+        std::_Exit(EXIT_FAILURE);
+    }
+    require(rc == MDBX_BAD_TXN && transaction.snapshot_id() == 0, "terminal abort lost its error or snapshot state");
+    require_closed(tracker);
+#if MDBXC_SYNC_ENABLED
+    tracker.watch_terminal = nullptr;
+    require(tracker.inactive_at_discard && tracker.discard_calls == 1, "incorrect terminal abort discard");
+#endif
+    require(!has_marker(environment, "injected-abort-error"), "terminal abort persisted marker");
+    transaction.begin();
+    require(transaction.is_active_on_this_thread() && !transaction.is_active(id), "abort reused activation");
+    transaction.rollback();
+    require_closed(tracker);
+}
+
 void check_commit_error_and_thread_mismatch(MDBX_env* environment) {
     Tracker tracker;
     {
         mdbxc::Transaction transaction(&tracker, environment, mdbxc::TransactionMode::WRITABLE);
         put_marker(transaction.handle(), "injected-commit-error");
+        const auto id = transaction.activation_id();
+#if MDBXC_SYNC_ENABLED
+        tracker.watch_terminal = &transaction;
+#endif
         mdbxc::detail::fail_next_transaction_commit_for_test(MDBX_MAP_FULL);
         bool caught = false;
         try {
@@ -276,23 +325,46 @@ void check_commit_error_and_thread_mismatch(MDBX_env* environment) {
             caught = error.error_code() == MDBX_MAP_FULL;
         }
         require(caught && transaction.handle() == nullptr, "terminal commit error retained its handle");
+        require(!transaction.is_active(id), "terminal commit error retained its activation");
+        require(transaction.snapshot_id() == 0, "terminal commit error retained its snapshot");
+#if MDBXC_SYNC_ENABLED
+        tracker.watch_terminal = nullptr;
+        require(tracker.inactive_at_discard, "discard observed a consumed transaction as active");
+#endif
         require_closed(tracker);
     }
     require(!has_marker(environment, "injected-commit-error"), "injected terminal error persisted marker");
     {
         mdbxc::Transaction transaction(&tracker, environment, mdbxc::TransactionMode::WRITABLE);
         MDBX_txn* handle = transaction.handle();
+        const auto id = transaction.activation_id();
         int error_code = MDBX_SUCCESS;
-        // Deliberately misuse the guard to verify the existing native rejection.
+        int abort_code = MDBX_SUCCESS;
+#if MDBXC_SYNC_ENABLED
+        const auto commits = tracker.precommit_calls;
+        const auto discards = tracker.discard_calls;
+#endif
+        // A foreign attempt must not consume the owner's pending capture.
         // Ownership and destruction stay on this thread.
-        std::thread foreign([&transaction, &error_code]() {
+        std::thread foreign([&transaction, &error_code, &abort_code]() {
             try {
                 transaction.commit();
             } catch (const mdbxc::MdbxException& error) {
                 error_code = error.error_code();
             }
+            try {
+                transaction.rollback();
+            } catch (const mdbxc::MdbxException& error) {
+                abort_code = error.error_code();
+            }
         });
         foreign.join();
+        require(abort_code == MDBX_THREAD_MISMATCH, "foreign rollback did not reject the wrong thread");
+#if MDBXC_SYNC_ENABLED
+        require(tracker.precommit_calls == commits && tracker.discard_calls == discards,
+                "foreign completion changed the owner's pending capture");
+#endif
+        require(transaction.is_active(id), "thread mismatch invalidated the activation");
         require(error_code == MDBX_THREAD_MISMATCH && transaction.handle() == handle &&
                 tracker.active() == handle && tracker.handles(),
                 "THREAD_MISMATCH consumed the owner transaction or its registration");
@@ -304,6 +376,7 @@ void check_commit_error_and_thread_mismatch(MDBX_env* environment) {
         mdbxc::Transaction transaction(&tracker, environment, mdbxc::TransactionMode::WRITABLE);
         MDBX_txn* handle = transaction.handle();
         tracker.reject_precommit = true;
+        const auto id = transaction.activation_id();
         bool rejected = false;
         try {
             transaction.commit();
@@ -312,6 +385,8 @@ void check_commit_error_and_thread_mismatch(MDBX_env* environment) {
         }
         require(rejected && transaction.handle() == handle && tracker.active() == handle,
                 "precommit failure changed native transaction ownership");
+        require(transaction.is_active(id), "precommit rejection invalidated the activation");
+        require(transaction.is_active_on_this_thread(), "precommit rejection lost thread binding");
         transaction.rollback();
     }
     require_closed(tracker);
@@ -350,8 +425,22 @@ void check_manual_connection() {
     require(commit.count == 0 && rollback.count == 0,
             "manual wrappers allocated in the empty-hook diagnostic/tracker path");
 #endif
+    connection->begin(mdbxc::TransactionMode::WRITABLE);
+    const auto aborted = connection->current_txn();
+    const auto id = aborted->activation_id();
+    put_marker(aborted->handle(), "manual-aborted");
+    mdbxc::detail::fail_next_transaction_abort_for_test(MDBX_BAD_TXN);
+    int rc = MDBX_SUCCESS;
+    try {
+        connection->rollback();
+    } catch (const mdbxc::MdbxException& error) {
+        rc = error.error_code();
+    }
+    require(rc == MDBX_BAD_TXN && !connection->current_txn() && !aborted->handle() && !aborted->is_active(id),
+            "manual terminal rollback retained state or lost the error");
     connection->disconnect();
     connection->connect();
+    require(!has_marker(connection->env_handle(), "manual-aborted"), "failed manual rollback persisted marker");
     require(has_marker(connection->env_handle(), "manual-committed"), "manual commit was not durable");
     connection->disconnect();
 }
@@ -415,6 +504,7 @@ int main() {
         Environment environment;
         check_successful_lifecycle(environment.get());
         check_begin_and_renew_failures(environment.get());
+        check_terminal_abort(environment.get());
         check_commit_error_and_thread_mismatch(environment.get());
         check_manual_connection();
         check_manual_begin_failures();

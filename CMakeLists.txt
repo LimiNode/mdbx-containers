@@ -463,6 +463,7 @@ if(MDBXC_BUILD_TESTS)
     )
     set(MDBXC_SYNC_DISABLED_TESTS
         header_sync_disabled_test
+        transaction_no_sync_test
         diagnostic_allocation_no_sync_test
         key_value_bulk_retrieval_no_sync_test
     )
@@ -540,6 +541,9 @@ if(MDBXC_BUILD_TESTS)
         mdbxc_add_test_target(${test_name} ${test_file})
     endforeach()
 
+    mdbxc_add_test_target(transaction_no_sync_test tests/transaction_test.cpp)
+    target_sources(transaction_test PRIVATE tests/support/transaction_consumer.cpp)
+    target_sources(transaction_no_sync_test PRIVATE tests/support/transaction_consumer.cpp)
     mdbxc_add_test_target(diagnostic_allocation_no_sync_test tests/diagnostic_allocation_test.cpp)
     mdbxc_add_test_target(key_value_bulk_retrieval_no_sync_test tests/key_value_bulk_retrieval_test.cpp)
     target_compile_definitions(diagnostic_allocation_test PRIVATE

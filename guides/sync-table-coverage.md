@@ -69,7 +69,7 @@ durable user data and capture state after reopen.
 | Automatic logical capture | Partial duplicate removal, binding/codec errors after mutation, raw and later journal flush failures, discard under memory pressure, and rejected unsupported operations. |
 
 `test_writer_capture_handoff` pauses discard after a simulated terminal
-commit failure while another thread acquires the native writer. With sync
+commit or rollback failure while another thread acquires the native writer. With sync
 enabled, the connection delays binding that writer until raw and logical
 discard finish, even if MDBX reuses the handle address. Discard must not
 re-enter the transaction or start or wait for a writer. After reopen the

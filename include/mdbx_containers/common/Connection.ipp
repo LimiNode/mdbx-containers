@@ -132,6 +132,11 @@ namespace mdbxc {
                            true);
     }
 
+    inline bool Connection::owns_active_transaction(const Transaction& txn) const {
+        // A live registered handle prevents coordinated shutdown from closing its environment.
+        return txn.m_registry == this && txn.is_active_on_this_thread() && txn.m_env == m_env;
+    }
+
     inline void Connection::begin(TransactionMode mode) {
         const std::thread::id tid = std::this_thread::get_id();
         MDBX_env* env = nullptr;
@@ -975,8 +980,7 @@ namespace mdbxc {
 
     inline void Connection::on_discard(MDBX_txn* txn) noexcept {
         try {
-            // txn is an identity token here. A terminal commit error may have
-            // already invalidated the native handle.
+            // txn is an identity token here. MDBX may already have consumed it.
             clear_sync_capture_failed(txn);
             retire_suppressions(txn);
             sync::ISyncCaptureSink* sink = sync_capture();
