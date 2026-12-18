@@ -125,6 +125,9 @@ Important differences:
 
 - `KeyValueTable::append()` upserts source keys and leaves stale keys intact.
 - `KeyValueTable::reconcile()` upserts source keys and deletes stale keys.
+  Membership uses the active MDBX key comparator, not byte identity or
+  `std::hash<KeyT>`. Custom ordering still requires consistent configuration
+  at every open; comparator identity is not part of a replicated batch.
 - `HashedKeyValueStore::append()` and `reconcile()` follow `KeyValueTable`
   one-value-per-key semantics while maintaining the hash index.
 - `KeyTable::append()` inserts missing keys and ignores duplicates.

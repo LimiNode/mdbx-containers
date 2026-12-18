@@ -615,8 +615,7 @@ namespace mdbxc {
             check_mdbx(mdbx_put(txn, m_dbi, &db_key, &db_value, MDBX_UPSERT),
                        "Failed to write metadata value");
 #       if MDBXC_SYNC_ENABLED
-            record_op(txn, sync::ChangeOpType::Put,
-                      capture_bytes(db_key), capture_bytes(db_value));
+            record_op_from_views(txn, sync::ChangeOpType::Put, db_key, db_value);
 #       endif
         }
 
@@ -658,7 +657,7 @@ namespace mdbxc {
             }
             check_mdbx(rc, "Failed to erase metadata value");
 #       if MDBXC_SYNC_ENABLED
-            record_op(txn, sync::ChangeOpType::Delete, capture_bytes(db_key), {});
+            record_op_from_views(txn, sync::ChangeOpType::Delete, db_key, {});
 #       endif
             return true;
         }
