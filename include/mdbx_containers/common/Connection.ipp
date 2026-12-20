@@ -1331,7 +1331,8 @@ namespace mdbxc {
             !is_explicitly_relative(pathname)) {
 #       if __cplusplus >= 201703L
 #           if __cplusplus >= 202002L
-            pathname = u8string_to_string((fs::u8path(get_exec_dir()) / fs::u8path(pathname)).u8string());
+            const auto joined = detail::path_from_utf8(get_exec_dir()) / detail::path_from_utf8(pathname);
+            pathname = u8string_to_string(joined.u8string());
 #           else
             pathname = (fs::u8path(get_exec_dir()) / fs::u8path(pathname)).u8string();
 #           endif
@@ -1350,7 +1351,7 @@ namespace mdbxc {
 #ifdef _WIN32
 #   if __cplusplus >= 201703L
 #       if __cplusplus >= 202002L
-        fs::path file_path = fs::u8path(pathname);
+        fs::path file_path = detail::path_from_utf8(pathname);
 #       else
         std::wstring wide_path = utf8_to_wide(pathname);
         fs::path file_path = fs::path(wide_path);
