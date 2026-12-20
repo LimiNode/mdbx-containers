@@ -62,9 +62,56 @@ bool rejects_invalid_descriptor(mdbxc::VectorCollectionDescriptor descriptor) {
     return false;
 }
 
+void check_read_only_reopen() {
+    auto config = make_config("vector_collection_reader.mdbx");
+    const auto descriptor = make_descriptor("ready");
+    const auto embedding = make_embedding(0.0f, 1.0f, 0.0f);
+    {
+        const auto writer = mdbxc::Connection::create(config);
+        mdbxc::VectorCollection collection(writer, descriptor);
+        collection.insert_or_assign("one", embedding);
+        // A descriptor DBI without its singleton row, and a descriptor
+        // without its records DBI, are separate interrupted states.
+        mdbxc::ValueTable<mdbxc::VectorCollectionDescriptor> empty(
+            writer, "vector_collection_empty_descriptor");
+        mdbxc::ValueTable<mdbxc::VectorCollectionDescriptor> partial(
+            writer, "vector_collection_partial_descriptor");
+        partial.set(make_descriptor("partial"));
+    }
+
+    config.read_only = true;
+    const auto reader = mdbxc::Connection::create(config);
+    mdbxc::VectorCollection collection(reader, descriptor);
+    mdbxc::Embedding restored;
+    MDBXC_TEST_ASSERT(collection.try_get("one", restored) && restored.values == embedding.values);
+    auto other = descriptor;
+    other.dimension = 4;
+    bool mismatch = false;
+    try {
+        mdbxc::VectorCollection invalid(reader, other);
+    } catch (const std::invalid_argument&) {
+        mismatch = true;
+    }
+    MDBXC_TEST_ASSERT(mismatch);
+    for (const char* name : {"absent", "empty", "partial"}) {
+        bool rejected = false;
+        try {
+            mdbxc::VectorCollection incomplete(reader, make_descriptor(name));
+        } catch (const std::runtime_error&) {
+            rejected = true;
+        }
+        MDBXC_TEST_ASSERT(rejected);
+    }
+    mdbxc::ValueTable<mdbxc::VectorCollectionDescriptor> empty(
+        reader, "vector_collection_empty_descriptor");
+    MDBXC_TEST_ASSERT(!empty.try_get(other));
+    MDBXC_TEST_ASSERT(collection.count() == 1u);
+}
+
 } // namespace
 
 int main() {
+    check_read_only_reopen();
     const mdbxc::Config config = make_config("vector_collection_test.mdbx");
     const std::shared_ptr<mdbxc::Connection> connection =
         mdbxc::Connection::create(config);
