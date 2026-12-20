@@ -42,6 +42,9 @@ namespace mdbxc {
         std::uint32_t max_dbs;
         std::uint64_t catalog_entries; ///< Conservative: includes unnamed-table application rows.
         std::size_t max_key_bytes, max_value_bytes, max_dupsort_value_bytes;
+        /// Unnamed table's ms_mod_txnid, including named descriptors; zero gives no evidence.
+        /// Use a reader or a fresh writer before mutation. Not a commit count or snapshot ID.
+        std::uint64_t catalog_last_modification;
     };
 
     enum class TableStatus {
@@ -67,6 +70,9 @@ namespace mdbxc {
         std::uint64_t leaf_pages = 0;
         std::uint64_t overflow_pages = 0;
         std::uint32_t depth = 0;
+        /// Named table's ms_mod_txnid on FlagsMatch; zero gives no evidence.
+        /// Use a reader or a fresh writer before mutation. Not a commit count or snapshot ID.
+        std::uint64_t last_modification = 0;
     };
     namespace sync {
         class ISyncCaptureSink;

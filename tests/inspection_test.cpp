@@ -33,6 +33,14 @@ void check_custom_order(const Table& table, const mdbxc::Transaction& txn) {
 #endif
 }
 
+std::uint64_t native_modification(const mdbxc::Transaction& txn, const char* name) {
+    MDBX_dbi dbi = 0;
+    MDBX_stat stat{};
+    mdbxc::check_mdbx(mdbx_dbi_open(txn.handle(), name, MDBX_DB_DEFAULTS, &dbi), "Open control DBI");
+    mdbxc::check_mdbx(mdbx_dbi_stat(txn.handle(), dbi, &stat, sizeof(stat)), "Control DBI stat");
+    return stat.ms_mod_txnid;
+}
+
 void check_snapshot(mdbxc::Connection& conn, const mdbxc::Transaction& txn, bool read_only) {
     const auto id = txn.activation_id();
     const auto info = conn.inspect_environment(txn);
@@ -52,10 +60,15 @@ void check_snapshot(mdbxc::Connection& conn, const mdbxc::Transaction& txn, bool
     MDBXC_TEST_ASSERT(conn.named_table_count(txn) == 3 && info.catalog_entries == 4);
     const auto found = conn.inspect_table("present", txn);
     MDBXC_TEST_ASSERT(found.status == TableStatus::FlagsMatch && found.entries == 1);
+    MDBXC_TEST_ASSERT(found.last_modification != 0 && info.catalog_last_modification != 0);
+    MDBXC_TEST_ASSERT(info.catalog_last_modification == native_modification(txn, nullptr));
+    MDBXC_TEST_ASSERT(found.last_modification == native_modification(txn, "present"));
     MDBXC_TEST_ASSERT(found.depth != 0 && found.leaf_pages == 1 && found.overflow_pages > 0);
-    MDBXC_TEST_ASSERT(conn.inspect_table("missing", txn).status == TableStatus::Missing);
+    const auto missing = conn.inspect_table("missing", txn);
+    MDBXC_TEST_ASSERT(missing.status == TableStatus::Missing && missing.last_modification == 0);
     MDBXC_TEST_ASSERT(conn.inspect_table("host", txn).status == TableStatus::Missing);
-    MDBXC_TEST_ASSERT(conn.inspect_table("empty", txn).status == TableStatus::Incompatible);
+    const auto incompatible = conn.inspect_table("empty", txn);
+    MDBXC_TEST_ASSERT(incompatible.status == TableStatus::Incompatible && incompatible.last_modification == 0);
     const auto empty = conn.inspect_table("empty", txn, MDBX_DUPSORT);
     MDBXC_TEST_ASSERT(empty.status == TableStatus::FlagsMatch && empty.entries == 0);
     MDBXC_TEST_ASSERT(empty.flags == MDBX_DUPSORT && conn.named_table_count(txn) == 3);
@@ -69,7 +82,12 @@ void check_snapshot(mdbxc::Connection& conn, const mdbxc::Transaction& txn, bool
 void check_older_snapshot(mdbxc::Config config) {
     config.pathname = "data/older-snapshot-inspection.mdbx";
     const auto conn = mdbxc::Connection::create(config);
+    Table stable(conn, "stable");
+    stable.insert("one", "original");
     auto read = conn->transaction(TransactionMode::READ_ONLY);
+    const auto catalog = conn->inspect_environment(read).catalog_last_modification;
+    const auto original = conn->inspect_table("stable", read).last_modification;
+    MDBXC_TEST_ASSERT(catalog != 0 && original != 0);
     // Keep an older read snapshot while a different thread adds a named table.
     std::shared_ptr<Table> later;
     std::exception_ptr failure;
@@ -84,15 +102,57 @@ void check_older_snapshot(mdbxc::Config config) {
     writer.join();
     if (failure) std::rethrow_exception(failure);
     MDBXC_TEST_ASSERT(conn->inspect_table("later", read).status == TableStatus::Missing);
+    MDBXC_TEST_ASSERT(conn->inspect_environment(read).catalog_last_modification == catalog);
+    MDBXC_TEST_ASSERT(conn->inspect_table("stable", read).last_modification == original);
     read.commit();
     auto current = conn->transaction(TransactionMode::READ_ONLY);
     MDBXC_TEST_ASSERT(conn->inspect_table("later", current).status == TableStatus::FlagsMatch);
     MDBXC_TEST_ASSERT(later->at("key", current) == "committed");
+    const auto changed = conn->inspect_environment(current).catalog_last_modification;
+    MDBXC_TEST_ASSERT(changed != 0 && changed != catalog);
+    MDBXC_TEST_ASSERT(conn->inspect_table("stable", current).last_modification == original);
+    current.commit();
+
+    auto write = conn->transaction();
+    MDBXC_TEST_ASSERT(conn->inspect_environment(write).catalog_last_modification == changed);
+    MDBXC_TEST_ASSERT(conn->inspect_table("stable", write).last_modification == original);
+    stable.insert("two", "discarded", write);
+    write.rollback();
+    write.begin();
+    MDBXC_TEST_ASSERT(conn->inspect_environment(write).catalog_last_modification == changed);
+    MDBXC_TEST_ASSERT(conn->inspect_table("stable", write).last_modification == original);
+    stable.insert("two", "kept", write);
+    write.commit();
+    auto updated = conn->transaction(TransactionMode::READ_ONLY);
+    const auto latest = conn->inspect_table("stable", updated).last_modification;
+    MDBXC_TEST_ASSERT(latest != 0 && latest != original);
+    MDBXC_TEST_ASSERT(latest == native_modification(updated, "stable"));
+    const auto after_update = conn->inspect_environment(updated).catalog_last_modification;
+    MDBXC_TEST_ASSERT(after_update != 0 && after_update != changed);
+    MDBXC_TEST_ASSERT(stable.at("two", updated) == "kept");
+    updated.commit();
+
+    // A MainDB-only writer is invisible to a selective check of named tables.
+    write.begin();
+    MDBX_dbi dbi = 0;
+    mdbxc::check_mdbx(mdbx_dbi_open(write.handle(), nullptr, MDBX_DB_DEFAULTS, &dbi), "Open MainDB");
+    char bytes[] = "external";
+    MDBX_val host{bytes, sizeof(bytes) - 1};
+    mdbxc::check_mdbx(mdbx_put(write.handle(), dbi, &host, &host, MDBX_NOOVERWRITE), "Write unnamed row");
+    write.commit();
+    auto final_read = conn->transaction(TransactionMode::READ_ONLY);
+    const auto after_host = conn->inspect_environment(final_read).catalog_last_modification;
+    MDBXC_TEST_ASSERT(after_host != 0 && after_host != after_update);
+    MDBXC_TEST_ASSERT(after_host == native_modification(final_read, nullptr));
+    MDBXC_TEST_ASSERT(conn->inspect_table("stable", final_read).last_modification == latest);
+    MDBXC_TEST_ASSERT(conn->inspect_table("external", final_read).last_modification == 0);
 }
 
 } // namespace
 
 int main() {
+    MDBXC_TEST_ASSERT(mdbxc::EnvironmentInfo{}.catalog_last_modification == 0);
+    MDBXC_TEST_ASSERT(mdbxc::TableInfo{}.last_modification == 0);
     mdbxc::Config config;
     config.pathname = "data/inspect.mdbx";
     config.max_dbs = 12;

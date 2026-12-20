@@ -291,6 +291,7 @@ namespace mdbxc {
         MDBX_stat stat{};
         check_mdbx(mdbx_dbi_stat(txn.handle(), catalog, &stat, sizeof(stat)), "Catalog size");
         result.catalog_entries = stat.ms_entries;
+        result.catalog_last_modification = stat.ms_mod_txnid;
         return result;
     }
 
@@ -344,6 +345,7 @@ namespace mdbxc {
         result.leaf_pages = info.stat.ms_leaf_pages;
         result.overflow_pages = info.stat.ms_overflow_pages;
         result.depth = info.stat.ms_depth;
+        result.last_modification = info.stat.ms_mod_txnid;
         return result;
     }
 
