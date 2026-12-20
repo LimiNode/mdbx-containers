@@ -291,6 +291,9 @@ if (rows.open(connection, "rows", create, write) != mdbxc::TableOpenStatus::Open
   without rebinding. One wrapper is not a concurrent cursor.
 - The default `TableKeyOrder::Bytewise` requires zero persistent flags;
   `UInt64` requires INTEGERKEY and, when non-empty, an eight-byte first key.
+  `connection->inspect_table(name, txn, order)` only checks the matching
+  flags without opening the DBI. A 32-bit integer table also matches the
+  integer flags; use strict `open` to validate the stored width.
   A native uint64_t point key is accepted for the latter. Never mix key
   widths; existing data must already use the declared physical order.
   The library does not reconstruct historical comparator identity from

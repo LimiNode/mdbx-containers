@@ -9,8 +9,6 @@
 
 namespace mdbxc {
 
-    /// \brief Physical order for an application-owned table. No custom comparators.
-    enum class TableKeyOrder { Bytewise, UInt64 };
     enum class TableOpenMode { Existing, CreateOnly };
 
     /// \brief Single-activation access to physical bytes, never an implicit transaction.
