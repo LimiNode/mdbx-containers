@@ -50,7 +50,7 @@ namespace detail {
         template<template<class...> class ContainerT>
         void load(ContainerT<KeyT, ValueT>& container,
                   const Transaction& txn) const {
-            load(container, txn.handle());
+            load(container, derived().checked_read_txn(txn));
         }
 
         void load(std::vector<value_type>& container,
@@ -63,7 +63,7 @@ namespace detail {
 
         void load(std::vector<value_type>& container,
                   const Transaction& txn) const {
-            load(container, txn.handle());
+            load(container, derived().checked_read_txn(txn));
         }
 
         template<template<class...> class ContainerT = std::map>
@@ -78,7 +78,7 @@ namespace detail {
         template<template<class...> class ContainerT = std::map>
         typename key_value_result_container<ContainerT, KeyT, ValueT>::type
         retrieve_all(const Transaction& txn) const {
-            return retrieve_all<ContainerT>(txn.handle());
+            return retrieve_all<ContainerT>(derived().checked_read_txn(txn));
         }
 
         template<template<class...> class ContainerT>
@@ -93,7 +93,7 @@ namespace detail {
         template<template<class...> class ContainerT>
         void append(const ContainerT<KeyT, ValueT>& container,
                     const Transaction& txn) {
-            append(container, txn.handle());
+            append(container, derived().checked_write_txn(txn));
         }
 
         void append(const std::vector<value_type>& container,
@@ -106,7 +106,7 @@ namespace detail {
 
         void append(const std::vector<value_type>& container,
                     const Transaction& txn) {
-            append(container, txn.handle());
+            append(container, derived().checked_write_txn(txn));
         }
 
         template<template<class...> class ContainerT>
@@ -121,7 +121,7 @@ namespace detail {
         template<template<class...> class ContainerT>
         void reconcile(const ContainerT<KeyT, ValueT>& container,
                        const Transaction& txn) {
-            reconcile(container, txn.handle());
+            reconcile(container, derived().checked_write_txn(txn));
         }
 
         void reconcile(const std::vector<value_type>& container,
@@ -134,7 +134,7 @@ namespace detail {
 
         void reconcile(const std::vector<value_type>& container,
                        const Transaction& txn) {
-            reconcile(container, txn.handle());
+            reconcile(container, derived().checked_write_txn(txn));
         }
 
         bool insert(const KeyT& key, const ValueT& value,
@@ -149,7 +149,7 @@ namespace detail {
 
         bool insert(const KeyT& key, const ValueT& value,
                     const Transaction& txn) {
-            return insert(key, value, txn.handle());
+            return insert(key, value, derived().checked_write_txn(txn));
         }
 
         bool insert(const value_type& pair, MDBX_txn* txn = nullptr) {
@@ -157,7 +157,7 @@ namespace detail {
         }
 
         bool insert(const value_type& pair, const Transaction& txn) {
-            return insert(pair, txn.handle());
+            return insert(pair, derived().checked_write_txn(txn));
         }
 
         void insert_or_assign(const KeyT& key, const ValueT& value,
@@ -170,7 +170,7 @@ namespace detail {
 
         void insert_or_assign(const KeyT& key, const ValueT& value,
                               const Transaction& txn) {
-            insert_or_assign(key, value, txn.handle());
+            insert_or_assign(key, value, derived().checked_write_txn(txn));
         }
 
         void insert_or_assign(const value_type& pair,
@@ -180,7 +180,7 @@ namespace detail {
 
         void insert_or_assign(const value_type& pair,
                               const Transaction& txn) {
-            insert_or_assign(pair, txn.handle());
+            insert_or_assign(pair, derived().checked_write_txn(txn));
         }
 
         ValueT at(const KeyT& key, MDBX_txn* txn = nullptr) const {
@@ -195,7 +195,7 @@ namespace detail {
         }
 
         ValueT at(const KeyT& key, const Transaction& txn) const {
-            return at(key, txn.handle());
+            return at(key, derived().checked_read_txn(txn));
         }
 
         bool try_get(const KeyT& key, ValueT& out,
@@ -210,7 +210,7 @@ namespace detail {
 
         bool try_get(const KeyT& key, ValueT& out,
                      const Transaction& txn) const {
-            return try_get(key, out, txn.handle());
+            return try_get(key, out, derived().checked_read_txn(txn));
         }
 
 #if __cplusplus >= 201703L
@@ -229,7 +229,7 @@ namespace detail {
 
         std::optional<ValueT> find(const KeyT& key,
                                    const Transaction& txn) const {
-            return find(key, txn.handle());
+            return find(key, derived().checked_read_txn(txn));
         }
 #else
         std::pair<bool, ValueT> find(const KeyT& key,
@@ -239,7 +239,7 @@ namespace detail {
 
         std::pair<bool, ValueT> find(const KeyT& key,
                                      const Transaction& txn) const {
-            return find_compat(key, txn.handle());
+            return find_compat(key, derived().checked_read_txn(txn));
         }
 #endif
 
@@ -257,7 +257,7 @@ namespace detail {
 
         std::pair<bool, ValueT> find_compat(const KeyT& key,
                                             const Transaction& txn) const {
-            return find_compat(key, txn.handle());
+            return find_compat(key, derived().checked_read_txn(txn));
         }
 
         bool contains(const KeyT& key, MDBX_txn* txn = nullptr) const {
@@ -270,7 +270,7 @@ namespace detail {
         }
 
         bool contains(const KeyT& key, const Transaction& txn) const {
-            return contains(key, txn.handle());
+            return contains(key, derived().checked_read_txn(txn));
         }
 
         std::size_t count(MDBX_txn* txn = nullptr) const {
@@ -283,7 +283,7 @@ namespace detail {
         }
 
         std::size_t count(const Transaction& txn) const {
-            return count(txn.handle());
+            return count(derived().checked_read_txn(txn));
         }
 
         bool empty(MDBX_txn* txn = nullptr) const {
@@ -291,7 +291,7 @@ namespace detail {
         }
 
         bool empty(const Transaction& txn) const {
-            return empty(txn.handle());
+            return empty(derived().checked_read_txn(txn));
         }
 
         bool erase(const KeyT& key, MDBX_txn* txn = nullptr) {
@@ -304,7 +304,7 @@ namespace detail {
         }
 
         bool erase(const KeyT& key, const Transaction& txn) {
-            return erase(key, txn.handle());
+            return erase(key, derived().checked_write_txn(txn));
         }
 
         void clear(MDBX_txn* txn = nullptr) {
@@ -315,7 +315,7 @@ namespace detail {
         }
 
         void clear(const Transaction& txn) {
-            clear(txn.handle());
+            clear(derived().checked_write_txn(txn));
         }
 
     protected:

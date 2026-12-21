@@ -278,6 +278,9 @@ namespace mdbxc {
         /// \details Intended for incoming logical sync apply paths that must
         /// write through public table wrappers without re-publishing the same
         /// incoming change as a local raw \c ChangeOp.
+        /// Managed suppression ends at guard destruction or transaction completion,
+        /// whichever comes first. The connection must outlive the guard. With an
+        /// unmanaged handle, destroy the guard before ending the native transaction.
         class SyncCaptureSuppressionScope {
         public:
             SyncCaptureSuppressionScope(Connection& connection, MDBX_txn* txn);
@@ -294,7 +297,6 @@ namespace mdbxc {
 
         private:
             Connection* m_connection;
-            MDBX_txn* m_txn;
         };
 
         /// \brief Returns the remote sync-apply invalidation generation.
@@ -380,6 +382,7 @@ namespace mdbxc {
         void erase_manual_transaction_if_current(
             const std::thread::id& tid,
             const std::shared_ptr<Transaction>& txn);
+        void on_read_reset(const Transaction* guard) override;
 #       if __cplusplus >= 201703L
         using config_t = std::optional<Config>;
 #       else
@@ -410,8 +413,17 @@ namespace mdbxc {
         void mark_sync_capture_failed(MDBX_txn* txn) noexcept;
         bool sync_capture_failed(MDBX_txn* txn) const noexcept;
         void clear_sync_capture_failed(MDBX_txn* txn) noexcept;
-        void begin_sync_capture_suppression(MDBX_txn* txn);
-        void end_sync_capture_suppression(MDBX_txn* txn) noexcept;
+        enum class SuppressionKind { Raw, LogicalApply };
+        struct Suppression {
+            MDBX_txn* txn;
+            const void* owner;
+            SuppressionKind kind;
+            bool managed;
+        };
+        void begin_suppression(MDBX_txn* txn, const void* owner, SuppressionKind kind);
+        void end_suppression(const void* owner) noexcept;
+        void retire_suppressions(MDBX_txn* txn) noexcept;
+        bool suppressed(MDBX_txn* txn, SuppressionKind kind) const;
         bool sync_capture_suppressed(MDBX_txn* txn) const;
         void ensure_sync_capture_txn_supported(MDBX_txn* txn,
                                                const char* context) const;
@@ -453,8 +465,8 @@ namespace mdbxc {
         void ensure_logical_dbi_operation_supported(
             MDBX_txn* txn, const std::string& dbi_name,
             const char* operation) const;
-        void ensure_logical_dbi_capture_not_suppressed(
-            MDBX_txn* txn, const std::string& dbi_name);
+        template<class Visit>
+        void visit_logical_captures(Visit visit);
         class LogicalDbiApplySuppressionScope {
         public:
             LogicalDbiApplySuppressionScope(Connection& connection,
@@ -468,10 +480,7 @@ namespace mdbxc {
 
         private:
             Connection* m_connection;
-            MDBX_txn* m_txn;
         };
-        void begin_logical_dbi_apply_suppression(MDBX_txn* txn);
-        void end_logical_dbi_apply_suppression(MDBX_txn* txn) noexcept;
         bool logical_dbi_apply_suppressed(MDBX_txn* txn) const;
         struct SyncApplyObserverState;
 
@@ -538,8 +547,7 @@ namespace mdbxc {
         std::uint64_t m_sync_capture_token = 0;
         std::uint64_t m_next_sync_capture_token = 0;
         MDBX_txn* m_sync_capture_failed_txn = nullptr;
-        std::vector<MDBX_txn*> m_sync_capture_suppressed_txns;
-        std::vector<MDBX_txn*> m_logical_dbi_apply_suppressed_txns;
+        std::vector<Suppression> m_suppressions;
         mutable std::mutex m_sync_capture_failure_mutex;
         std::uint64_t m_next_sync_apply_observer_token = 0;
         std::uint64_t m_sync_apply_generation = 0;

@@ -143,6 +143,10 @@ namespace mdbxc {
                     TransactionMode mode,
                     bool handle_reserved);
 
+        /// \brief Retires a consumed writer before reporting any native error.
+        /// \param discard Drop pending capture before admitting another writer.
+        void finish_writer(bool discard) noexcept;
+
         /// \brief Releases any owned transaction without throwing.
         void release() noexcept;
 

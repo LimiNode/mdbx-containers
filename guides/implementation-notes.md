@@ -30,7 +30,7 @@ is header-only and template-heavy.
 - Successful begin (including renew) publishes a fresh nonzero ID. Repeated
   begin on an active guard does nothing. Failed registration/renew publishes
   none. Move transfers the ID and leaves the source inactive. Reset, abort,
-  commit and terminal native commit errors invalidate it. A non-consuming
+  commit and terminal native commit or abort errors invalidate it. A non-consuming
   failure (e.g. precommit rejection or thread mismatch) preserves it.
   The inactive/default ID never passes `is_active`.
 - IDs are local to one linked copy of this header-only implementation;
@@ -39,6 +39,13 @@ is header-only and template-heavy.
   or writer fences. Never drive the transaction lifecycle through the raw
   handle: native reset/renew/termination bypasses wrapper tracking. Recompile
   consumers together when changing the guard layout.
+- For ordinary table overloads use `BaseTable::checked_read_txn` or
+  `checked_write_txn` **before** forwarding to an optional raw-handle API.
+  Both share `checked_managed_txn` with `TableSequence`. A completed writer's
+  null handle would otherwise select automatic or thread-bound work, and
+  a reset reader can still have a handle. Preserve the raw path's separate
+  environment and sync checks. The bounded API has its own status-based
+  admission. See `tests/explicit_transaction_test.cpp`.
 - Automatic table operations create transactions internally.
 - Manual transactions are available through `Connection::begin()`,
   `Connection::commit()`, and `Connection::rollback()`.

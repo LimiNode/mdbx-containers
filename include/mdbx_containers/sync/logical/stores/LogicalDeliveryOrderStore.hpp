@@ -15,6 +15,7 @@
 #include <mdbx.h>
 
 
+
 namespace mdbxc {
 namespace sync {
 
@@ -198,6 +199,10 @@ namespace sync {
         }
 
         void open_existing(MDBX_txn* txn) const {
+            if (!dbi_detail::named_dbi_exists(txn, m_dbi_name)) {
+                check_mdbx(MDBX_NOTFOUND,
+                           "LogicalDeliveryOrderStore DBI is missing");
+            }
             check_mdbx(mdbx_dbi_open(txn, m_dbi_name.c_str(),
                                      static_cast<MDBX_db_flags_t>(0), &m_dbi),
                        "Failed to open LogicalDeliveryOrderStore DBI");

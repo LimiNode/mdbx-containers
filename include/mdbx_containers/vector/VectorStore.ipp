@@ -144,6 +144,7 @@ namespace mdbxc {
         txn.commit();
         m_index.clear();
         m_sync_apply_generation_seen = current_sync_apply_generation();
+        m_index_needs_rebuild = false;
     }
 
     inline void VectorStore::rebuild_index() {
@@ -166,6 +167,7 @@ namespace mdbxc {
 
         m_index = std::move(rebuilt);
         m_sync_apply_generation_seen = current_sync_apply_generation();
+        m_index_needs_rebuild = false;
     }
 
     inline std::uint64_t VectorStore::current_sync_apply_generation() const {
@@ -192,7 +194,8 @@ namespace mdbxc {
     }
 
     inline bool VectorStore::is_index_fresh() const {
-        return current_sync_apply_generation() == m_sync_apply_generation_seen;
+        return !m_index_needs_rebuild &&
+               current_sync_apply_generation() == m_sync_apply_generation_seen;
     }
 
     inline std::vector<SearchResult> VectorStore::search_locked(

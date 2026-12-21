@@ -1240,7 +1240,7 @@ void test_destructive_capture_key_index_proof_rejects_corruption() {
         MDBX_dbi by_key_dbi = 0;
         mdbxc::check_mdbx(mdbx_dbi_open(
             transaction.handle(), by_key.c_str(),
-            static_cast<MDBX_db_flags_t>(0), &by_key_dbi),
+            MDBX_DUPSORT, &by_key_dbi),
             "ordered proof corruption index open failed");
         const std::vector<std::uint8_t> index_value =
             mdbxc::sync::encode_ordered_element_id_index(ids[0]);
@@ -1726,7 +1726,7 @@ void test_destructive_schema_reopen_rejects_missing_primary() {
         engine.initialize_local_identity(make_node(0xD4u), make_node(0xD5u));
         engine.initialize_logical_adapter_schema(
             adapter, make_v2_record(primary, state, by_key, origin));
-        drop_named_dbi(connection, primary, static_cast<MDBX_db_flags_t>(0));
+        drop_named_dbi(connection, primary, MDBX_DB_ACCEDE);
         connection->disconnect();
     }
 
@@ -1748,7 +1748,7 @@ void test_destructive_schema_reopen_rejects_missing_primary() {
             connection->transaction(mdbxc::TransactionMode::WRITABLE);
         MDBX_dbi dbi = 0;
         const int rc = mdbx_dbi_open(transaction.handle(), primary.c_str(),
-                                     static_cast<MDBX_db_flags_t>(0), &dbi);
+                                     MDBX_DB_ACCEDE, &dbi);
         transaction.rollback();
         if (rc != MDBX_NOTFOUND) {
             throw std::runtime_error(

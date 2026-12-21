@@ -31,6 +31,14 @@ can dispatch that outbox through a logical-capable peer after a raw round drains
 
 ## Supported Capture Contract
 
+Within a raw batch, deleting the last key or clearing a DBI does not drop
+it. Keep the preflighted handle for the following operations. Reopening the
+empty table with creation flags can silently change the key order for a
+legacy sender that omitted `MDBX_INTEGERKEY`. The `test_sync_engine` cases
+`test_engine_legacy_delete_put` and `test_engine_legacy_clear_put` check
+the stored flags, data, cursor and replay after reopening the environment.
+This rule preserves an existing order; it cannot infer a missing schema.
+
 For supported wrappers, application CRUD code does not need per-method sync
 calls. Attach capture to the writing connection, preferably through
 `SyncCaptureScope`, then use the normal table API:
@@ -44,6 +52,48 @@ calls. Attach capture to the writing connection, preferably through
 The captured DBI name, DBI flags, physical key bytes, and value bytes must
 remain sufficient to open or validate the destination DBI and replay the
 operation without table-specific decoding.
+
+After a supported native write, failure to prepare, validate, forward or
+flush its required capture prevents a managed transaction from committing.
+Retrying commit cannot bypass the failure or flush again. Roll back or let
+the guard abort. A failed operation **before** mutation (including staging
+a mapped key before cursor deletion) does not by itself invalidate earlier
+successfully captured writes. This is a per-mutation guarantee, not a
+savepoint around an arbitrary bulk call.
+
+`test_key_value_capture_preparation` and `test_table_capture_failures`
+exercise these boundaries with real transactions, an attached accumulator,
+allocation faults and failures after recording or flushing. They check
+durable user data and capture state after reopen.
+
+| Family | Faults and controls |
+| --- | --- |
+| `KeyValueTable`, `KeyTable` | Point put/delete, bulk, reconcile, range staging vs. post-delete copy, clear. |
+| `ValueTable` | Throwing updater before write; set, insert, update, erase and clear. |
+| `SequenceTable` | Overflow before append; append, append-many, set, erase and clear. |
+| `MetadataTable` | Tagged encoding before write vs. copying the tagged value afterwards; erase. |
+| Raw `VectorStore`, versioned points | Owning transactions abort on failure. No caller commit to retry. Check all collection DBIs or revision/tombstone state and raw log. |
+| Typed logical sessions | Rollback, frame copy, outbox rejection after enqueue, pre-commit failure, inactive retry and a fresh successful delivery. Check the output-vector path where supported. Vector ids are suppressed from raw capture together with the other three DBIs. |
+| Automatic logical capture | Partial duplicate removal, binding/codec errors after mutation, raw and later journal flush failures, discard under memory pressure, and rejected unsupported operations. |
+
+`test_writer_capture_handoff` pauses discard after a simulated terminal
+commit or rollback failure while another thread acquires the native writer. With sync
+enabled, the connection delays binding that writer until raw and logical
+discard finish, even if MDBX reuses the handle address. Discard must not
+re-enter the transaction or start or wait for a writer. After reopen the
+test checks the data, decoded raw batches and logical journal tail.
+
+For a managed writer, `SyncCaptureSuppressionScope` expires at guard
+destruction or transaction completion, whichever comes first. The same
+lifetime applies to internal logical-apply suppression. A late destructor
+cannot remove a nested scope of the next writer. The connection must
+outlive guards. An unmanaged handle has no completion hook: end its scope
+before ending the native transaction. This does not enable unmanaged
+writes under capture. The handoff test reopens the data and verifies the
+exact batch after commit, rollback, guard abandonment and terminal error.
+
+These are representative failure points, not proof against arbitrary
+allocator, filesystem or process failures. Deferred tables remain local-only.
 
 `VersionedKeyValueTable` is deliberately outside that general raw contract. It
 owns one automatic write transaction per point operation, suppresses ordinary
@@ -105,7 +155,9 @@ serialization. The vector metric is local query configuration rather than
 logical schema state; applications that require identical search ranking must
 configure every replica with the same metric. A remote apply invalidates an
 already-open store's RAM index through the connection generation and it rebuilds
-lazily before the next index-dependent operation. The logical adapter remains
+lazily before the next index-dependent operation. A failed RAM rebuild during
+logical rollback also leaves the index stale: search must first rebuild it
+from durable rows rather than use rolled-back ids. The logical adapter remains
 opt-in and does not relax the writer-serialization requirement.
 
 ## Deferred Table Rules
@@ -184,6 +236,7 @@ When changing sync-facing table capture, run focused C++11 and C++17 tests:
 
 ```text
 test_sync_capture
+test_key_value_capture_preparation
 test_sync_replication
 test_sync_engine
 test_sync_randomized

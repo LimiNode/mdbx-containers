@@ -45,14 +45,16 @@ namespace mdbxc {
     }
 
     inline void VectorCollection::verify_or_persist_descriptor() {
-        if (m_descriptor_table.insert(m_descriptor)) {
+        const bool read_only = m_connection->is_read_only();
+        if (!read_only && m_descriptor_table.insert(m_descriptor)) {
             return;
         }
 
         VectorCollectionDescriptor existing;
         if (!m_descriptor_table.try_get(existing)) {
             throw std::runtime_error(
-                "Vector collection descriptor disappeared after create race");
+                read_only ? "Missing vector collection descriptor" :
+                            "Vector collection descriptor disappeared after create race");
         }
         if (existing != m_descriptor) {
             throw std::invalid_argument("Vector collection descriptor mismatch");

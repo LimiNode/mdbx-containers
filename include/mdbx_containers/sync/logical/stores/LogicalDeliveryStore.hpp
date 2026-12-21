@@ -15,7 +15,6 @@
 
 #include <mdbx.h>
 
-#include "detail/NamedDbiLookup.hpp"
 
 namespace mdbxc {
 namespace sync {
@@ -508,7 +507,7 @@ namespace sync {
 
         static bool named_dbi_exists(MDBX_txn* txn,
                                      const std::string& name) {
-            return detail::named_dbi_exists(txn, name);
+            return dbi_detail::named_dbi_exists(txn, name);
         }
 
         std::uint64_t read_watermark(MDBX_txn* txn,
