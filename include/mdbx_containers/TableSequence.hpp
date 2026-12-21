@@ -48,7 +48,8 @@ namespace mdbxc {
 
         /// \brief Returns the current sequence value in a managed transaction.
         std::uint64_t current(const Transaction& txn) const {
-            return current(txn.handle());
+            return current(BaseTable::checked_managed_txn(
+                *m_connection, txn, TransactionMode::READ_ONLY));
         }
 
         /// \brief Allocates one positive identifier in a writable transaction.
@@ -59,7 +60,8 @@ namespace mdbxc {
 
         /// \brief Allocates one positive identifier in a managed writable transaction.
         std::uint64_t next(const Transaction& txn) const {
-            return next(txn.handle());
+            return next(BaseTable::checked_managed_txn(
+                *m_connection, txn, TransactionMode::WRITABLE));
         }
 
         /// \brief Reserves a contiguous range of positive identifiers.
@@ -97,7 +99,8 @@ namespace mdbxc {
 
         /// \brief Reserves a contiguous range in a managed writable transaction.
         std::uint64_t reserve(std::uint64_t count, const Transaction& txn) const {
-            return reserve(count, txn.handle());
+            return reserve(count, BaseTable::checked_managed_txn(
+                *m_connection, txn, TransactionMode::WRITABLE));
         }
 
     private:

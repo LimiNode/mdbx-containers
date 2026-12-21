@@ -68,7 +68,7 @@ namespace mdbxc {
         /// \param value Value to store.
         /// \param txn Active transaction wrapper.
         void set(const ValueT& value, const Transaction& txn) {
-            set(value, txn.handle());
+            set(value, checked_write_txn(txn));
         }
 
         /// \brief Inserts the singleton value if absent.
@@ -88,7 +88,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return \c true if inserted, \c false if the value already exists.
         bool insert(const ValueT& value, const Transaction& txn) {
-            return insert(value, txn.handle());
+            return insert(value, checked_write_txn(txn));
         }
 
         /// \brief Retrieves the singleton value or throws if absent.
@@ -110,7 +110,7 @@ namespace mdbxc {
         /// \return Stored value.
         /// \throws std::out_of_range if the value is absent.
         ValueT get(const Transaction& txn) const {
-            return get(txn.handle());
+            return get(checked_read_txn(txn));
         }
 
         /// \brief Tries to retrieve the singleton value.
@@ -130,7 +130,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return \c true if the value exists.
         bool try_get(ValueT& out, const Transaction& txn) const {
-            return try_get(out, txn.handle());
+            return try_get(out, checked_read_txn(txn));
         }
 
 #       if __cplusplus >= 201703L
@@ -153,7 +153,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return Optional containing the value when present.
         std::optional<ValueT> find(const Transaction& txn) const {
-            return find(txn.handle());
+            return find(checked_read_txn(txn));
         }
 
 #       else
@@ -169,7 +169,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return Pair of success flag and value.
         std::pair<bool, ValueT> find(const Transaction& txn) const {
-            return find(txn.handle());
+            return find(checked_read_txn(txn));
         }
 
 #       endif
@@ -191,7 +191,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return Pair of success flag and value.
         std::pair<bool, ValueT> find_compat(const Transaction& txn) const {
-            return find_compat(txn.handle());
+            return find_compat(checked_read_txn(txn));
         }
 
         /// \brief Returns the stored value or the supplied default.
@@ -211,7 +211,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return Stored value or \p default_value.
         ValueT get_or(ValueT default_value, const Transaction& txn) const {
-            return get_or(std::move(default_value), txn.handle());
+            return get_or(std::move(default_value), checked_read_txn(txn));
         }
 
         /// \brief Updates the stored value in place.
@@ -241,7 +241,7 @@ namespace mdbxc {
         /// \return \c true if the value existed and was updated.
         template<class Fn>
         bool update(Fn&& fn, const Transaction& txn) {
-            return update(std::forward<Fn>(fn), txn.handle());
+            return update(std::forward<Fn>(fn), checked_write_txn(txn));
         }
 
         /// \brief Checks whether the singleton value exists.
@@ -259,7 +259,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return \c true if the value exists.
         bool has_value(const Transaction& txn) const {
-            return has_value(txn.handle());
+            return has_value(checked_read_txn(txn));
         }
 
         /// \brief Counts the logical singleton value.
@@ -273,7 +273,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return \c 1 when the singleton exists, otherwise \c 0.
         std::size_t count(const Transaction& txn) const {
-            return count(txn.handle());
+            return count(checked_read_txn(txn));
         }
 
         /// \brief Checks whether the singleton value is absent.
@@ -287,7 +287,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return \c true if the singleton is absent.
         bool empty(const Transaction& txn) const {
-            return empty(txn.handle());
+            return empty(checked_read_txn(txn));
         }
 
         /// \brief Erases the singleton value.
@@ -305,7 +305,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return \c true if the value was removed.
         bool erase(const Transaction& txn) {
-            return erase(txn.handle());
+            return erase(checked_write_txn(txn));
         }
 
         /// \brief Removes all physical rows from the DBI.
@@ -319,7 +319,7 @@ namespace mdbxc {
         /// \brief Removes all physical rows from the DBI.
         /// \param txn Active transaction wrapper.
         void clear(const Transaction& txn) {
-            clear(txn.handle());
+            clear(checked_write_txn(txn));
         }
 
     private:

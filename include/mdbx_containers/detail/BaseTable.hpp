@@ -162,6 +162,30 @@ namespace mdbxc {
                 return m_connection->thread_txn();
         }
 
+        /// \brief Validate an explicit guard before entering the nullable raw API.
+        /// An ended writer has a null handle (the implicit-transaction sentinel),
+        /// while a reset reader can still have a non-null handle.
+        static MDBX_txn* checked_managed_txn(const Connection& connection,
+                                             const Transaction& txn,
+                                             TransactionMode required) {
+            if (!connection.owns_active_transaction(txn)) {
+                throw std::invalid_argument(
+                    "Expected an active transaction for this connection and thread");
+            }
+            if (required == TransactionMode::WRITABLE && txn.mode() != TransactionMode::WRITABLE) {
+                throw std::invalid_argument("Expected a writable transaction");
+            }
+            return txn.handle();
+        }
+
+        MDBX_txn* checked_read_txn(const Transaction& txn) const {
+            return checked_managed_txn(*m_connection, txn, TransactionMode::READ_ONLY);
+        }
+
+        MDBX_txn* checked_write_txn(const Transaction& txn) const {
+            return checked_managed_txn(*m_connection, txn, TransactionMode::WRITABLE);
+        }
+
         /// \brief Validates a caller-supplied transaction for this table env.
         MDBX_txn* checked_external_txn(MDBX_txn* txn) const {
             MDBX_txn* checked = checked_txn_env(

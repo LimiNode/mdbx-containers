@@ -69,9 +69,16 @@ All public table classes follow the same broad shape:
 - `HashedStoreLayout::SmallValues` uses one DUPSORT DBI and stores user payload
   inside duplicate values, so respect `Config::max_dupsort_value_size`.
 - Public methods accept an optional `MDBX_txn*` where relevant.
-- `const Transaction&` overloads delegate to `.handle()`.
-- Automatic operations create a transaction, reuse a thread-bound transaction,
-  or use the caller-supplied transaction.
+- Omit an optional raw transaction (or pass `nullptr`) to reuse the current
+  thread transaction or create an automatic one. This is **not** the meaning
+  of an inactive `const Transaction&`.
+- Ordinary `const Transaction&` overloads check for an active guard on the
+  table's connection and calling thread before delegating to the raw API.
+  Reads accept readers and writers; mutations require a writer, even for
+  empty inputs. Completed, reset, moved-from or otherwise unsuitable guards
+  throw `std::invalid_argument` without invoking the operation or choosing
+  another transaction. Bounded reads keep their `ReadStatus::InvalidTransaction`
+  result. Passing `txn.handle()` explicitly discards these guard checks.
 - A supplied `MDBX_txn*` or `Transaction` must belong to the current thread.
   Do not pass transaction handles or MDBX cursors across threads.
 - A supplied `MDBX_txn*` or `Transaction` must also belong to the same MDBX
