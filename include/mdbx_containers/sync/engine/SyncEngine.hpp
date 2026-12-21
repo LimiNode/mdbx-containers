@@ -4778,13 +4778,13 @@ namespace sync {
                     if (rc != MDBX_SUCCESS && rc != MDBX_NOTFOUND) {
                         check_mdbx(rc, "SyncEngine: mdbx_del failed for DBI '" + op.dbi_name + "'");
                     }
-                    cache.erase(op.dbi_name);
+                    // Delete and clear keep the DBI alive. Reopening an empty table with
+                    // legacy flags can silently replace its preflighted integer order.
                     return;
                 }
                 case ChangeOpType::ClearTable: {
                     check_mdbx(mdbx_drop(txn, dbi, 0),
                                "SyncEngine: mdbx_drop failed for DBI '" + op.dbi_name + "'");
-                    cache.erase(op.dbi_name);
                     return;
                 }
             }

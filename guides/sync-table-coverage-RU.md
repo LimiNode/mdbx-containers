@@ -25,6 +25,16 @@ outbox через peer, поддерживающий logical delivery.
 
 ## Контракт поддержанного capture
 
+В пределах одного raw batch удаление последнего ключа или очистка DBI не
+удаляет саму таблицу. Для следующих операций сохраняйте проверенный при
+preflight handle. Повторное открытие пустой таблицы с флагами создания
+может незаметно изменить порядок ключей, если старый отправитель не передал
+`MDBX_INTEGERKEY`. Сценарии `test_engine_legacy_delete_put` и
+`test_engine_legacy_clear_put` в `test_sync_engine` проверяют сохранённые
+флаги, данные, cursor и replay после повторного открытия environment.
+Правило сохраняет существующий порядок, но не восстанавливает отсутствующую
+схему.
+
 Подключите capture к пишущему connection, предпочтительно `SyncCaptureScope`,
 и используйте обычный table API. Standalone transaction создаёт один local
 batch, явная transaction через поддержанные таблицы — один atomic batch.
