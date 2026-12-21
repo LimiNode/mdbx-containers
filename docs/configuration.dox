@@ -14,6 +14,12 @@ MDBX API calls or flags.
   [mdbx_env_set_geometry](https://libmdbx.dqdkfa.ru/group__c__settings.html#ga79065e4f3c5fb2ad37a52b59224d583e) that control the file size limits, growth step and
   page size. Use them to preallocate space or restrict database growth. See the
   MDBX manual for details: https://libmdbx.dqdkfa.ru/group__c__settings.html#ga79065e4f3c5fb2ad37a52b59224d583e
+  The wrapper passes `page_size` unchanged. The initial value `0` requests the
+  minimum page size (256 bytes with the tested providers), not automatic
+  selection. The native negative sentinel is not accepted by `Config`.
+  For a new database, select an explicit power of two from 256 to 65536
+  bytes if needed: the page size also limits key length. Reopening or copying
+  an existing database does not convert it to another page size.
 - **max_readers**: Maximum number of concurrent readers set via
   [mdbx_env_set_maxreaders](https://libmdbx.dqdkfa.ru/group__c__settings.html#gae34df9a6441a7fc275f2ffcc362e738d). Increase this if many threads or processes need
   parallel read transactions. This does not change the mdbx-containers rule that

@@ -462,8 +462,13 @@ if(MDBXC_BUILD_TESTS)
         test_sync_stress
     )
     set(MDBXC_SYNC_DISABLED_TESTS
+        inspection_no_sync_test
         header_sync_disabled_test
+        bounded_read_no_sync_test
+        transaction_no_sync_test
+        explicit_transaction_no_sync_test
         diagnostic_allocation_no_sync_test
+        key_value_bulk_retrieval_no_sync_test
     )
     set(MDBXC_STANDALONE_PUBLIC_HEADERS
         mdbx_containers/common.hpp
@@ -539,7 +544,14 @@ if(MDBXC_BUILD_TESTS)
         mdbxc_add_test_target(${test_name} ${test_file})
     endforeach()
 
+    mdbxc_add_test_target(inspection_no_sync_test tests/inspection_test.cpp)
+    mdbxc_add_test_target(transaction_no_sync_test tests/transaction_test.cpp)
+    mdbxc_add_test_target(explicit_transaction_no_sync_test tests/explicit_transaction_test.cpp)
+    target_sources(transaction_test PRIVATE tests/support/transaction_consumer.cpp)
+    target_sources(transaction_no_sync_test PRIVATE tests/support/transaction_consumer.cpp)
+    mdbxc_add_test_target(bounded_read_no_sync_test tests/bounded_read_test.cpp)
     mdbxc_add_test_target(diagnostic_allocation_no_sync_test tests/diagnostic_allocation_test.cpp)
+    mdbxc_add_test_target(key_value_bulk_retrieval_no_sync_test tests/key_value_bulk_retrieval_test.cpp)
     target_compile_definitions(diagnostic_allocation_test PRIVATE
         MDBXC_TEST_INJECT_TRANSACTION_COMMIT_FAILURE=1)
     target_compile_definitions(diagnostic_allocation_no_sync_test PRIVATE
@@ -547,6 +559,8 @@ if(MDBXC_BUILD_TESTS)
 
     # Only these regression targets expose the header-only commit-failure seam.
     # Production and all other test targets call mdbx_txn_commit directly.
+    target_compile_definitions(test_writer_capture_handoff PRIVATE
+        MDBXC_TEST_INJECT_TRANSACTION_COMMIT_FAILURE=1)
     if(TARGET test_key_ordered_multi_value_destructive_adapter)
         target_compile_definitions(
             test_key_ordered_multi_value_destructive_adapter PRIVATE
@@ -626,13 +640,20 @@ if(MDBXC_BUILD_BENCHMARKS)
         target_link_libraries(${benchmark_name} PRIVATE ${_PKG_TARGET})
         target_compile_definitions(${benchmark_name} PRIVATE MDBXC_SYNC_ENABLED=1)
         message(STATUS "Benchmark ${benchmark_name} -> ${_PKG_TARGET}")
+        if(benchmark_name STREQUAL "bounded_read_benchmark")
+            add_executable(bounded_read_no_sync_benchmark ${benchmark_file})
+            set_target_properties(bounded_read_no_sync_benchmark PROPERTIES
+                RUNTIME_OUTPUT_DIRECTORY ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/benchmarks)
+            target_compile_features(bounded_read_no_sync_benchmark PRIVATE cxx_std_11)
+            target_link_libraries(bounded_read_no_sync_benchmark PRIVATE ${_PKG_TARGET})
+        endif()
     endforeach()
 endif()
 
 # ---------------------------------------
 # Install: headers + target + CMake package
 # ---------------------------------------
-install(DIRECTORY include/ DESTINATION include)
+install(DIRECTORY include/ DESTINATION include PATTERN "AGENTS.md" EXCLUDE)
 
 install(TARGETS ${_PKG_EXPORT_TARGET}
     EXPORT mdbx_containersTargets

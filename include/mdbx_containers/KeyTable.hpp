@@ -99,7 +99,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         template<template<class...> class ContainerT>
         void load(ContainerT<KeyT>& container, const Transaction& txn) const {
-            load(container, txn.handle());
+            load(container, checked_read_txn(txn));
         }
 
         /// \brief Retrieves all keys into the requested container.
@@ -120,7 +120,7 @@ namespace mdbxc {
         /// \return Filled container.
         template<template<class...> class ContainerT = std::set>
         ContainerT<KeyT> retrieve_all(const Transaction& txn) const {
-            return retrieve_all<ContainerT>(txn.handle());
+            return retrieve_all<ContainerT>(checked_read_txn(txn));
         }
 
         /// \brief Retrieves keys within an inclusive key range.
@@ -154,7 +154,7 @@ namespace mdbxc {
         template<template<class...> class ContainerT = std::set>
         ContainerT<KeyT> range(const KeyT& from_key, const KeyT& to_key,
                                const Transaction& txn) const {
-            return range<ContainerT>(from_key, to_key, txn.handle());
+            return range<ContainerT>(from_key, to_key, checked_read_txn(txn));
         }
 
         // --- Streaming and range helpers ---
@@ -186,7 +186,7 @@ namespace mdbxc {
         template<typename CallbackT>
         bool for_each_range(const KeyT& from_key, const KeyT& to_key,
                             CallbackT callback, const Transaction& txn) const {
-            return for_each_range(from_key, to_key, callback, txn.handle());
+            return for_each_range(from_key, to_key, callback, checked_read_txn(txn));
         }
 
         /// \brief Collects keys matching a predicate within an inclusive range.
@@ -221,7 +221,7 @@ namespace mdbxc {
         template<template<class...> class ContainerT = std::vector, typename PredicateT>
         ContainerT<KeyT> filter_range(const KeyT& from_key, const KeyT& to_key,
                                       PredicateT pred, const Transaction& txn) const {
-            return filter_range<ContainerT>(from_key, to_key, pred, txn.handle());
+            return filter_range<ContainerT>(from_key, to_key, pred, checked_read_txn(txn));
         }
 
         // --- Bounds / edges ---
@@ -245,7 +245,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return \c std::optional<KeyT> with the lower-bound key, or empty if none.
         std::optional<KeyT> lower_bound(const KeyT& key, const Transaction& txn) const {
-            return lower_bound(key, txn.handle());
+            return lower_bound(key, checked_read_txn(txn));
         }
 
         /// \brief Finds the first key strictly greater than the given key.
@@ -265,7 +265,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return \c std::optional<KeyT> with the upper-bound key, or empty if none.
         std::optional<KeyT> upper_bound(const KeyT& key, const Transaction& txn) const {
-            return upper_bound(key, txn.handle());
+            return upper_bound(key, checked_read_txn(txn));
         }
 
         /// \brief Retrieves the smallest key.
@@ -283,7 +283,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return \c std::optional<KeyT> with the minimum key, or empty if the table is empty.
         std::optional<KeyT> first(const Transaction& txn) const {
-            return first(txn.handle());
+            return first(checked_read_txn(txn));
         }
 
         /// \brief Retrieves the largest key.
@@ -301,7 +301,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return \c std::optional<KeyT> with the maximum key, or empty if the table is empty.
         std::optional<KeyT> last(const Transaction& txn) const {
-            return last(txn.handle());
+            return last(checked_read_txn(txn));
         }
 
         /// \brief Retrieves the smallest key.
@@ -336,7 +336,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return Pair of success flag and key.
         std::pair<bool, KeyT> lower_bound(const KeyT& key, const Transaction& txn) const {
-            return lower_bound(key, txn.handle());
+            return lower_bound(key, checked_read_txn(txn));
         }
 
         /// \brief Finds the first key not less than the given key (C++11-compatible).
@@ -356,7 +356,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return Pair of success flag and key.
         std::pair<bool, KeyT> lower_bound_compat(const KeyT& key, const Transaction& txn) const {
-            return lower_bound_compat(key, txn.handle());
+            return lower_bound_compat(key, checked_read_txn(txn));
         }
 
         /// \brief Finds the first key strictly greater than the given key.
@@ -372,7 +372,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return Pair of success flag and key.
         std::pair<bool, KeyT> upper_bound(const KeyT& key, const Transaction& txn) const {
-            return upper_bound(key, txn.handle());
+            return upper_bound(key, checked_read_txn(txn));
         }
 
         /// \brief Finds the first key strictly greater than the given key (C++11-compatible).
@@ -392,7 +392,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return Pair of success flag and key.
         std::pair<bool, KeyT> upper_bound_compat(const KeyT& key, const Transaction& txn) const {
-            return upper_bound_compat(key, txn.handle());
+            return upper_bound_compat(key, checked_read_txn(txn));
         }
 
         /// \brief Retrieves the smallest key.
@@ -406,7 +406,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return Pair of success flag and key.
         std::pair<bool, KeyT> first(const Transaction& txn) const {
-            return first(txn.handle());
+            return first(checked_read_txn(txn));
         }
 
         /// \brief Retrieves the smallest key (C++11-compatible).
@@ -424,7 +424,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return Pair of success flag and key.
         std::pair<bool, KeyT> first_compat(const Transaction& txn) const {
-            return first_compat(txn.handle());
+            return first_compat(checked_read_txn(txn));
         }
 
         /// \brief Retrieves the largest key.
@@ -438,7 +438,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return Pair of success flag and key.
         std::pair<bool, KeyT> last(const Transaction& txn) const {
-            return last(txn.handle());
+            return last(checked_read_txn(txn));
         }
 
         /// \brief Retrieves the largest key (C++11-compatible).
@@ -456,7 +456,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return Pair of success flag and key.
         std::pair<bool, KeyT> last_compat(const Transaction& txn) const {
-            return last_compat(txn.handle());
+            return last_compat(checked_read_txn(txn));
         }
 
         /// \brief Retrieves the smallest key.
@@ -470,7 +470,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return Pair of success flag and key.
         std::pair<bool, KeyT> min_key(const Transaction& txn) const {
-            return min_key(txn.handle());
+            return min_key(checked_read_txn(txn));
         }
 
         /// \brief Retrieves the smallest key (C++11-compatible).
@@ -492,7 +492,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return Pair of success flag and key.
         std::pair<bool, KeyT> max_key(const Transaction& txn) const {
-            return max_key(txn.handle());
+            return max_key(checked_read_txn(txn));
         }
 
         /// \brief Retrieves the largest key (C++11-compatible).
@@ -530,7 +530,7 @@ namespace mdbxc {
         /// \throws MdbxException if a database error occurs.
         std::vector<KeyT> range_reverse(const KeyT& from_key, const KeyT& to_key,
                                         const Transaction& txn) const {
-            return range_reverse(from_key, to_key, txn.handle());
+            return range_reverse(from_key, to_key, checked_read_txn(txn));
         }
 
         /// \brief Retrieves up to \p limit keys within an inclusive range in reverse MDBX order.
@@ -559,7 +559,7 @@ namespace mdbxc {
         /// \throws MdbxException if a database error occurs.
         std::vector<KeyT> range_reverse(const KeyT& from_key, const KeyT& to_key,
                                         std::size_t limit, const Transaction& txn) const {
-            return range_reverse(from_key, to_key, limit, txn.handle());
+            return range_reverse(from_key, to_key, limit, checked_read_txn(txn));
         }
 
         // --- Range metadata and removal ---
@@ -587,7 +587,7 @@ namespace mdbxc {
         /// \throws MdbxException if a database error occurs.
         bool contains_range(const KeyT& from_key, const KeyT& to_key,
                             const Transaction& txn) const {
-            return contains_range(from_key, to_key, txn.handle());
+            return contains_range(from_key, to_key, checked_read_txn(txn));
         }
 
         /// \brief Counts keys within an inclusive range.
@@ -613,7 +613,7 @@ namespace mdbxc {
         /// \throws MdbxException if a database error occurs.
         std::size_t count_range(const KeyT& from_key, const KeyT& to_key,
                                 const Transaction& txn) const {
-            return count_range(from_key, to_key, txn.handle());
+            return count_range(from_key, to_key, checked_read_txn(txn));
         }
 
         /// \brief Removes all keys within an inclusive range.
@@ -639,7 +639,7 @@ namespace mdbxc {
         /// \throws MdbxException if a database error occurs.
         std::size_t erase_range(const KeyT& from_key, const KeyT& to_key,
                                 const Transaction& txn) {
-            return erase_range(from_key, to_key, txn.handle());
+            return erase_range(from_key, to_key, checked_write_txn(txn));
         }
 
         // --- Existing bulk / point API ---
@@ -663,7 +663,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         template<template<class...> class ContainerT>
         void append(const ContainerT<KeyT>& container, const Transaction& txn) {
-            append(container, txn.handle());
+            append(container, checked_write_txn(txn));
         }
 
         /// \brief Replaces table content with keys from a container.
@@ -686,7 +686,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         template<template<class...> class ContainerT>
         void reconcile(const ContainerT<KeyT>& container, const Transaction& txn) {
-            reconcile(container, txn.handle());
+            reconcile(container, checked_write_txn(txn));
         }
 
         /// \brief Inserts a key if it is absent.
@@ -708,7 +708,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return \c true if inserted, \c false if the key already exists.
         bool insert(const KeyT& key, const Transaction& txn) {
-            return insert(key, txn.handle());
+            return insert(key, checked_write_txn(txn));
         }
 
         /// \brief Checks whether a key exists.
@@ -728,7 +728,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return \c true if the key exists.
         bool contains(const KeyT& key, const Transaction& txn) const {
-            return contains(key, txn.handle());
+            return contains(key, checked_read_txn(txn));
         }
 
         /// \brief Counts stored keys.
@@ -746,7 +746,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return Number of keys in the table.
         std::size_t count(const Transaction& txn) const {
-            return count(txn.handle());
+            return count(checked_read_txn(txn));
         }
 
         /// \brief Checks whether the table has no keys.
@@ -760,7 +760,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return \c true if the table is empty.
         bool empty(const Transaction& txn) const {
-            return empty(txn.handle());
+            return empty(checked_read_txn(txn));
         }
 
         /// \brief Erases a key.
@@ -780,7 +780,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return \c true if the key was removed.
         bool erase(const KeyT& key, const Transaction& txn) {
-            return erase(key, txn.handle());
+            return erase(key, checked_write_txn(txn));
         }
 
         /// \brief Removes all keys.
@@ -794,7 +794,7 @@ namespace mdbxc {
         /// \brief Removes all keys.
         /// \param txn Active transaction wrapper.
         void clear(const Transaction& txn) {
-            clear(txn.handle());
+            clear(checked_write_txn(txn));
         }
 
     private:
@@ -1220,8 +1220,7 @@ namespace mdbxc {
             int rc = mdbx_put(txn, m_dbi, &db_key, &db_val, MDBX_NOOVERWRITE);
             if (rc == MDBX_SUCCESS) {
 #               if MDBXC_SYNC_ENABLED
-                record_op(txn, sync::ChangeOpType::Put,
-                          capture_bytes(db_key), {});
+                record_op_from_views(txn, sync::ChangeOpType::Put, db_key, {});
 #               endif
                 return true;
             }
@@ -1253,8 +1252,7 @@ namespace mdbxc {
             int rc = mdbx_del(txn, m_dbi, &db_key, nullptr);
             if (rc == MDBX_SUCCESS) {
 #               if MDBXC_SYNC_ENABLED
-                record_op(txn, sync::ChangeOpType::Delete,
-                          capture_bytes(db_key), {});
+                record_op_from_views(txn, sync::ChangeOpType::Delete, db_key, {});
 #               endif
                 return true;
             }
