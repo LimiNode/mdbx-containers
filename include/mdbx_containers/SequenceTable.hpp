@@ -74,7 +74,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return Index assigned to the value.
         uint64_t append(const ValueT& value, const Transaction& txn) {
-            return append(value, txn.handle());
+            return append(value, checked_write_txn(txn));
         }
 
         /// \brief Appends multiple values from a container.
@@ -102,7 +102,7 @@ namespace mdbxc {
         /// \return Vector of assigned indices.
         template<class ContainerT>
         std::vector<uint64_t> append_many(const ContainerT& values, const Transaction& txn) {
-            return append_many(values, txn.handle());
+            return append_many(values, checked_write_txn(txn));
         }
 
         /// \brief Retrieves the value at the given index or throws.
@@ -126,7 +126,7 @@ namespace mdbxc {
         /// \return Stored value.
         /// \throws std::out_of_range if the index is absent.
         ValueT at(uint64_t id, const Transaction& txn) const {
-            return at(id, txn.handle());
+            return at(id, checked_read_txn(txn));
         }
 
         /// \brief Tries to retrieve the value at the given index.
@@ -148,7 +148,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return \c true if the value exists.
         bool try_get(uint64_t id, ValueT& out, const Transaction& txn) const {
-            return try_get(id, out, txn.handle());
+            return try_get(id, out, checked_read_txn(txn));
         }
 
 #       if __cplusplus >= 201703L
@@ -172,7 +172,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return Optional containing the value when present.
         std::optional<ValueT> find(uint64_t id, const Transaction& txn) const {
-            return find(id, txn.handle());
+            return find(id, checked_read_txn(txn));
         }
 #       endif
 
@@ -195,7 +195,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return Pair of success flag and value.
         std::pair<bool, ValueT> find_compat(uint64_t id, const Transaction& txn) const {
-            return find_compat(id, txn.handle());
+            return find_compat(id, checked_read_txn(txn));
         }
 
         /// \brief Checks whether an index exists.
@@ -215,7 +215,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return \c true if the index exists.
         bool contains(uint64_t id, const Transaction& txn) const {
-            return contains(id, txn.handle());
+            return contains(id, checked_read_txn(txn));
         }
 
         /// \brief Inserts or replaces a value at the given index.
@@ -233,7 +233,7 @@ namespace mdbxc {
         /// \param value Value to store.
         /// \param txn Active transaction wrapper.
         void insert_or_assign(uint64_t id, const ValueT& value, const Transaction& txn) {
-            insert_or_assign(id, value, txn.handle());
+            insert_or_assign(id, value, checked_write_txn(txn));
         }
 
         /// \brief Sets a value at the given index (alias for insert_or_assign).
@@ -269,7 +269,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return \c true if the record was removed.
         bool erase(uint64_t id, const Transaction& txn) {
-            return erase(id, txn.handle());
+            return erase(id, checked_write_txn(txn));
         }
 
         /// \brief Removes all records from the table.
@@ -283,7 +283,7 @@ namespace mdbxc {
         /// \brief Removes all records from the table using an external transaction.
         /// \param txn Active transaction wrapper.
         void clear(const Transaction& txn) {
-            clear(txn.handle());
+            clear(checked_write_txn(txn));
         }
 
         /// \brief Counts stored records.
@@ -301,7 +301,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return Number of records in the table.
         std::size_t count(const Transaction& txn) const {
-            return count(txn.handle());
+            return count(checked_read_txn(txn));
         }
 
         /// \brief Checks whether the table has no records.
@@ -315,7 +315,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return \c true if the table is empty.
         bool empty(const Transaction& txn) const {
-            return empty(txn.handle());
+            return empty(checked_read_txn(txn));
         }
 
 #       if __cplusplus >= 201703L
@@ -335,7 +335,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return Optional containing the first index, or empty if the table is empty.
         std::optional<uint64_t> first_index(const Transaction& txn) const {
-            return first_index(txn.handle());
+            return first_index(checked_read_txn(txn));
         }
 
         /// \brief Returns the last (largest) index in the table.
@@ -354,7 +354,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return Optional containing the last index, or empty if the table is empty.
         std::optional<uint64_t> last_index(const Transaction& txn) const {
-            return last_index(txn.handle());
+            return last_index(checked_read_txn(txn));
         }
 #       endif
 
@@ -373,7 +373,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return Pair of success flag and index.
         std::pair<bool, uint64_t> first_index_compat(const Transaction& txn) const {
-            return first_index_compat(txn.handle());
+            return first_index_compat(checked_read_txn(txn));
         }
 
         /// \brief Returns the last (largest) index in a C++11-compatible form.
@@ -391,7 +391,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return Pair of success flag and index.
         std::pair<bool, uint64_t> last_index_compat(const Transaction& txn) const {
-            return last_index_compat(txn.handle());
+            return last_index_compat(checked_read_txn(txn));
         }
 
         /// \brief Loads all values into a vector.
@@ -408,7 +408,7 @@ namespace mdbxc {
         /// \param values Output vector.
         /// \param txn Active transaction wrapper.
         void load(std::vector<ValueT>& values, const Transaction& txn) const {
-            load(values, txn.handle());
+            load(values, checked_read_txn(txn));
         }
 
         /// \brief Retrieves all values into a fresh vector.
@@ -424,7 +424,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return Vector of values in ascending index order.
         std::vector<ValueT> retrieve_all(const Transaction& txn) const {
-            return retrieve_all(txn.handle());
+            return retrieve_all(checked_read_txn(txn));
         }
 
         /// \brief Loads all index-value pairs into a vector.
@@ -443,7 +443,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         void load_entries(std::vector<std::pair<uint64_t, ValueT>>& entries,
                           const Transaction& txn) const {
-            load_entries(entries, txn.handle());
+            load_entries(entries, checked_read_txn(txn));
         }
 
         /// \brief Retrieves all index-value pairs into a fresh vector.
@@ -459,7 +459,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return Vector of (index, value) pairs in ascending index order.
         std::vector<std::pair<uint64_t, ValueT>> retrieve_entries(const Transaction& txn) const {
-            return retrieve_entries(txn.handle());
+            return retrieve_entries(checked_read_txn(txn));
         }
 
         /// \brief Retrieves index-value pairs within an inclusive index range.
@@ -483,7 +483,7 @@ namespace mdbxc {
         /// \return Vector of (index, value) pairs in ascending index order.
         std::vector<std::pair<uint64_t, ValueT>> range(uint64_t from, uint64_t to,
                                                         const Transaction& txn) const {
-            return range(from, to, txn.handle());
+            return range(from, to, checked_read_txn(txn));
         }
 
     private:
@@ -532,12 +532,9 @@ namespace mdbxc {
                 );
             }
             check_mdbx(rc, "Failed to append value");
-            {
-#               if MDBXC_SYNC_ENABLED
-                record_op(txn, sync::ChangeOpType::Put,
-                          capture_bytes(db_key), capture_bytes(db_val));
-#               endif
-            }
+#           if MDBXC_SYNC_ENABLED
+            record_op_from_views(txn, sync::ChangeOpType::Put, db_key, db_val);
+#           endif
             return next_id;
         }
 
@@ -549,8 +546,7 @@ namespace mdbxc {
             check_mdbx(mdbx_put(txn, m_dbi, &db_key, &db_val, MDBX_UPSERT),
                        "Failed to set value");
 #           if MDBXC_SYNC_ENABLED
-            record_op(txn, sync::ChangeOpType::Put,
-                      capture_bytes(db_key), capture_bytes(db_val));
+            record_op_from_views(txn, sync::ChangeOpType::Put, db_key, db_val);
 #           endif
         }
 
@@ -582,8 +578,7 @@ namespace mdbxc {
             int rc = mdbx_del(txn, m_dbi, &db_key, nullptr);
             if (rc == MDBX_SUCCESS) {
 #               if MDBXC_SYNC_ENABLED
-                record_op(txn, sync::ChangeOpType::Delete,
-                          capture_bytes(db_key), {});
+                record_op_from_views(txn, sync::ChangeOpType::Delete, db_key, {});
 #               endif
                 return true;
             }

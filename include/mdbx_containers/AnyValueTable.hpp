@@ -95,7 +95,7 @@ namespace mdbxc {
         /// \brief Set value using external transaction.
         template <class T>
         void set(const KeyT& key, const T& value, const Transaction& txn) {
-            set(key, value, txn.handle());
+            set(key, value, checked_write_txn(txn));
         }
 
         /// \brief Insert value if key does not exist.
@@ -118,7 +118,7 @@ namespace mdbxc {
         /// \brief Insert value using external transaction.
         template <class T>
         bool insert(const KeyT& key, const T& value, const Transaction& txn) {
-            return insert<T>(key, value, txn.handle());
+            return insert<T>(key, value, checked_write_txn(txn));
         }
 
         /// \brief Update value using functor.
@@ -148,7 +148,7 @@ namespace mdbxc {
         /// \brief Update using external transaction.
         template <class T, class Fn>
         void update(const KeyT& key, Fn&& fn, bool create_if_missing, const Transaction& txn) {
-            update<T, Fn>(key, std::forward<Fn>(fn), create_if_missing, txn.handle());
+            update<T, Fn>(key, std::forward<Fn>(fn), create_if_missing, checked_write_txn(txn));
         }
 
         // --- Read ---
@@ -174,7 +174,7 @@ namespace mdbxc {
         /// \brief Retrieve using external transaction.
         template <class T>
         T get(const KeyT& key, const Transaction& txn) const {
-            return get<T>(key, txn.handle());
+            return get<T>(key, checked_read_txn(txn));
         }
 
         /// \brief Find value by key.
@@ -204,7 +204,7 @@ namespace mdbxc {
         /// \brief Find using external transaction.
         template <class T>
         std::optional<T> find(const KeyT& key, const Transaction& txn) const {
-            return find<T>(key, txn.handle());
+            return find<T>(key, checked_read_txn(txn));
         }
 
         /// \brief Get value or default if missing.
@@ -227,7 +227,7 @@ namespace mdbxc {
         /// \return Stored value or \p default_value when the key is absent.
         template <class T>
         T get_or(const KeyT& key, T default_value, const Transaction& txn) const {
-            return get_or<T>(key, std::move(default_value), txn.handle());
+            return get_or<T>(key, std::move(default_value), checked_read_txn(txn));
         }
 #       else
         /// \brief Find value by key returning C++11-compatible result.
@@ -259,7 +259,7 @@ namespace mdbxc {
         /// \return Pair of success flag and retrieved value.
         template <class T>
         std::pair<bool, T> find_compat(const KeyT& key, const Transaction& txn) const {
-            return find_compat<T>(key, txn.handle());
+            return find_compat<T>(key, checked_read_txn(txn));
         }
 
         /// \brief Get value or default if missing (C++11 mode).
@@ -285,7 +285,7 @@ namespace mdbxc {
         /// \return Stored value or \p default_value when the key is absent.
         template <class T>
         T get_or(const KeyT& key, T default_value, const Transaction& txn) const {
-            return get_or<T>(key, std::move(default_value), txn.handle());
+            return get_or<T>(key, std::move(default_value), checked_read_txn(txn));
         }
 #       endif
 
@@ -310,7 +310,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return \c true if key is present, otherwise \c false.
         bool contains(const KeyT& key, const Transaction& txn) const {
-            return contains(key, txn.handle());
+            return contains(key, checked_read_txn(txn));
         }
 
         /// \brief Erase key from table.
@@ -330,7 +330,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return \c true if key was removed, otherwise \c false.
         bool erase(const KeyT& key, const Transaction& txn) {
-            return erase(key, txn.handle());
+            return erase(key, checked_write_txn(txn));
         }
 
         /// \brief List all keys stored in table.
@@ -349,7 +349,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return Vector containing every key stored in the table.
         std::vector<KeyT> keys(const Transaction& txn) const {
-            return keys(txn.handle());
+            return keys(checked_read_txn(txn));
         }
 
         /// \brief Enable or disable type-tag checking.

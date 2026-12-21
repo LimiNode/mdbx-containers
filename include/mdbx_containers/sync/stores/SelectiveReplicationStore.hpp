@@ -73,14 +73,8 @@ namespace sync {
         bool open_existing(MDBX_txn* txn) {
             txn = checked_txn(txn, "SelectiveReplicationStore::open_existing");
             if (m_open) return true;
-            MDBX_dbi main_dbi = 0;
-            check_mdbx(mdbx_dbi_open(txn, nullptr,
-                                     static_cast<MDBX_db_flags_t>(0), &main_dbi),
-                       "Failed to open main DBI for selective scope lookup");
-            const bool has_scopes =
-                named_dbi_exists(txn, main_dbi, m_scopes_dbi_name);
-            const bool has_dbi_index =
-                named_dbi_exists(txn, main_dbi, m_dbis_dbi_name);
+            const bool has_scopes = dbi_detail::named_dbi_exists(txn, m_scopes_dbi_name);
+            const bool has_dbi_index = dbi_detail::named_dbi_exists(txn, m_dbis_dbi_name);
             if (!has_scopes && !has_dbi_index) return false;
             if (!has_scopes || !has_dbi_index) {
                 throw std::runtime_error(
@@ -100,6 +94,13 @@ namespace sync {
         void reset_open() { m_open = false; }
 
         bool is_open() const { return m_open; }
+
+        /// \brief Validates a descriptor before any transaction or DBI lookup.
+        /// \param descriptor Proposed immutable replication scope.
+        static void validate_descriptor_for_registration(
+                const SelectiveReplicationDescriptor& descriptor) {
+            validate_descriptor(descriptor);
+        }
 
         void register_or_verify(MDBX_txn* txn,
                                 const SelectiveReplicationDescriptor& descriptor) {
@@ -177,36 +178,13 @@ namespace sync {
             static const char dbis_dbi_name[] =
                 "_mdbxc_selective_scope_dbis";
 
-            MDBX_dbi main_dbi = 0;
-            check_mdbx(mdbx_dbi_open(
-                           txn, nullptr, static_cast<MDBX_db_flags_t>(0),
-                           &main_dbi),
-                       "Failed to open main DBI for selective scope lookup");
-            MDBX_val registry_name = {
-                const_cast<char*>(dbis_dbi_name),
-                sizeof(dbis_dbi_name) - 1u
-            };
-            MDBX_val registry_value;
-            const int registry_rc = mdbx_get(
-                txn, main_dbi, &registry_name, &registry_value);
-            if (registry_rc == MDBX_NOTFOUND) {
-                MDBX_val descriptor_name = {
-                    const_cast<char*>(scopes_dbi_name),
-                    sizeof(scopes_dbi_name) - 1u
-                };
-                const int descriptor_rc = mdbx_get(
-                    txn, main_dbi, &descriptor_name, &registry_value);
-                if (descriptor_rc != MDBX_NOTFOUND) {
-                    check_mdbx(
-                        descriptor_rc,
-                        "Failed to find selective scope descriptor store");
+            if (!dbi_detail::catalog_contains(txn, dbis_dbi_name)) {
+                if (dbi_detail::catalog_contains(txn, scopes_dbi_name)) {
                     throw std::runtime_error(
                         "selective scope descriptors exist without DBI index");
                 }
                 return false;
             }
-            check_mdbx(registry_rc,
-                       "Failed to find selective scope DBI index");
 
             MDBX_dbi bindings_dbi = 0;
             const int open_rc = mdbx_dbi_open(
@@ -242,16 +220,6 @@ namespace sync {
             }
         }
 
-        static bool named_dbi_exists(MDBX_txn* txn, MDBX_dbi main_dbi,
-                                     const std::string& name) {
-            MDBX_val key = string_value(name);
-            MDBX_val value;
-            const int rc = mdbx_get(txn, main_dbi, &key, &value);
-            if (rc == MDBX_NOTFOUND) return false;
-            check_mdbx(rc, "Failed to read selective scope store marker");
-            return true;
-        }
-
         static void validate_descriptor(
                 const SelectiveReplicationDescriptor& descriptor) {
             if (descriptor.scope_id.empty()) {
@@ -279,6 +247,7 @@ namespace sync {
             for (std::size_t i = 0; i < descriptor.manifest.size(); ++i) {
                 const std::string& dbi_name = descriptor.manifest[i].dbi_name();
                 if (dbi_name.empty() ||
+                    dbi_name.find('\0') != std::string::npos ||
                     ::mdbxc::is_reserved_dbi_name(dbi_name)) {
                     throw std::invalid_argument(
                         "selective replication manifest contains invalid DBI name");
@@ -511,10 +480,10 @@ namespace sync {
         bool open_existing(MDBX_txn* txn) {
             txn = checked_txn(txn, "ScopedChangeLogStore::open_existing");
             if (m_open) return true;
+            if (!dbi_detail::named_dbi_exists(txn, m_dbi_name)) return false;
             const int rc = mdbx_dbi_open(txn, m_dbi_name.c_str(),
                                          static_cast<MDBX_db_flags_t>(0),
                                          &m_dbi);
-            if (rc == MDBX_NOTFOUND) return false;
             check_mdbx(rc, "Failed to open existing scoped changelog DBI");
             m_open = true;
             return true;
@@ -617,10 +586,10 @@ namespace sync {
         bool open_existing(MDBX_txn* txn) {
             txn = checked_txn(txn, "ScopedProgressStore::open_existing");
             if (m_open) return true;
+            if (!dbi_detail::named_dbi_exists(txn, m_dbi_name)) return false;
             const int rc = mdbx_dbi_open(txn, m_dbi_name.c_str(),
                                          static_cast<MDBX_db_flags_t>(0),
                                          &m_dbi);
-            if (rc == MDBX_NOTFOUND) return false;
             check_mdbx(rc, "Failed to open existing scoped progress DBI");
             m_open = true;
             return true;
