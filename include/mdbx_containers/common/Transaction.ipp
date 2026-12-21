@@ -1,7 +1,33 @@
 namespace mdbxc {
 
+    namespace detail {
+        // One counter per linked implementation, shared across TUs, guards
+        // and environments. It orders no user data. Never wrap into reuse.
+        inline TransactionActivationId next_transaction_activation() {
+            static std::atomic<std::uint64_t> last(0);
+            std::uint64_t current = last.load(std::memory_order_relaxed);
+            do {
+                if (current == UINT64_MAX) {
+                    throw std::overflow_error("Transaction activation IDs exhausted");
+                }
+            } while (!last.compare_exchange_weak(current, current + 1, std::memory_order_relaxed));
+            return static_cast<TransactionActivationId>(current + 1);
+        }
+    } // namespace detail
+
 #if defined(MDBXC_TEST_INJECT_TRANSACTION_COMMIT_FAILURE)
     namespace detail {
+
+        inline int& injected_transaction_abort_result_for_test() {
+            static int result = MDBX_SUCCESS;
+            return result;
+        }
+
+        // Report a terminal failure only after a real abort consumed the handle.
+        inline void fail_next_transaction_abort_for_test(int result) {
+            assert(result != MDBX_SUCCESS && result != MDBX_THREAD_MISMATCH);
+            injected_transaction_abort_result_for_test() = result;
+        }
 
         inline int& injected_transaction_commit_result_for_test() {
             static int result = MDBX_SUCCESS;
@@ -77,13 +103,13 @@ namespace mdbxc {
         TransactionTracker* registry = m_registry;
         MDBX_txn* txn = m_txn;
         const TransactionMode mode = m_mode;
-        const bool was_started = m_started;
+        const bool was_started = m_activation != TransactionActivationId::Inactive;
         const bool handle_registered = m_handle_registered;
 
         m_registry = nullptr;
         m_env = nullptr;
         m_txn = nullptr;
-        m_started = false;
+        m_activation = TransactionActivationId::Inactive;
         m_handle_registered = false;
 
 #       if MDBXC_SYNC_ENABLED
@@ -113,21 +139,26 @@ namespace mdbxc {
         m_env = other.m_env;
         m_txn = other.m_txn;
         m_mode = other.m_mode;
-        m_started = other.m_started;
+        m_activation = other.m_activation;
         m_handle_registered = other.m_handle_registered;
 
         other.m_registry = nullptr;
         other.m_env = nullptr;
         other.m_txn = nullptr;
-        other.m_started = false;
+        other.m_activation = TransactionActivationId::Inactive;
         other.m_handle_registered = false;
     }
 
     inline void Transaction::begin() {
-        if (m_started) return;
+        if (m_activation != TransactionActivationId::Inactive) return;
         bool new_handle = false;
         bool registered_handle = false;
         const bool reserved_handle = m_handle_registered && m_txn == nullptr;
+#       if MDBXC_SYNC_ENABLED
+        if (!reserved_handle && m_registry->current_thread_has_txn()) {
+            throw std::logic_error("A transaction is already active on this thread");
+        }
+#       endif
         try {
             if (m_txn && m_mode == TransactionMode::READ_ONLY) {
                 check_mdbx(mdbx_txn_renew(m_txn),
@@ -146,8 +177,9 @@ namespace mdbxc {
                 m_handle_registered = true;
                 registered_handle = true;
             }
-            m_registry->bind_txn(m_txn);
-            m_started = true;
+            const auto activation = detail::next_transaction_activation();
+            m_registry->bind_txn(m_txn, m_mode == TransactionMode::WRITABLE);
+            m_activation = activation;
         } catch (...) {
             if (new_handle && m_txn) {
                 mdbx_txn_abort(m_txn);
@@ -163,22 +195,48 @@ namespace mdbxc {
         }
     }
 
+    inline void Transaction::finish_writer(bool discard) noexcept {
+        // A terminal result consumes the handle even on error. Keep its slot
+        // reserved through discard, but never expose the old activation again.
+        MDBX_txn* txn = m_txn;
+        m_txn = nullptr;
+        m_activation = TransactionActivationId::Inactive;
+        m_handle_registered = false;
+
+#       if MDBXC_SYNC_ENABLED
+        if (discard) {
+            m_registry->retire_writer(txn);
+            m_registry->on_discard(txn);
+        }
+#       else
+        (void)discard;
+#       endif
+        safe_unbind_txn(m_registry, txn);
+        safe_unregister_txn_handle(m_registry);
+    }
+
     inline void Transaction::commit() {
-        if (!m_txn || !m_started) throw MdbxException("No active transaction to commit.");
+        detail::reject_mapped_read_reentry();
+        if (m_activation == TransactionActivationId::Inactive) throw MdbxException("No active transaction to commit.");
 
         switch (m_mode) {
         case TransactionMode::READ_ONLY:
         {
             MDBX_txn* txn = m_txn;
             check_mdbx(mdbx_txn_reset(txn), "Failed to reset read-only transaction");
-            m_started = false;
+            m_activation = TransactionActivationId::Inactive;
             safe_unbind_txn(m_registry, txn);
+            m_registry->on_read_reset(this);
             break;
         }
         case TransactionMode::WRITABLE:
         {
             MDBX_txn* txn = m_txn;
 
+            // A foreign caller must not flush or retire the owner's capture.
+            if (m_registry->thread_txn() != txn) {
+                check_mdbx(MDBX_THREAD_MISMATCH, "Failed to commit writable transaction");
+            }
 #           if MDBXC_SYNC_ENABLED
             // Pre-commit hook for changelog capture.
             // Runs inside the write transaction, before mdbx_txn_commit. 
@@ -210,28 +268,7 @@ namespace mdbxc {
                 check_mdbx(rc, "Failed to commit writable transaction");
             }
 
-#           if MDBXC_SYNC_ENABLED
-            if (rc != MDBX_SUCCESS) {
-                // A terminal native commit error aborts the transaction.
-                // Notify capture sinks before dropping the consumed handle so
-                // txn-pointer keyed pending state cannot leak into reuse.
-                m_registry->on_discard(txn);
-            }
-#           endif
-
-            // MDBX_SUCCESS or any other error: the native handle is already
-            // terminated (or we threw above for THREAD_MISMATCH). Null the
-            // wrapper state before tracker cleanup so that a tracker throw
-            // does not cause a double-abort in the destructor.
-            TransactionTracker* registry = m_registry;
-
-            m_txn = nullptr;
-            m_started = false;
-
-            safe_unbind_txn(registry, txn);
-            safe_unregister_txn_handle(registry);
-            m_handle_registered = false;
-
+            finish_writer(rc != MDBX_SUCCESS);
             check_mdbx(rc, "Failed to commit writable transaction");
             break;
         }
@@ -239,7 +276,8 @@ namespace mdbxc {
     }
 
     inline void Transaction::rollback() {
-        if (!m_txn || !m_started) throw MdbxException("No active transaction to rollback.");
+        detail::reject_mapped_read_reentry();
+        if (m_activation == TransactionActivationId::Inactive) throw MdbxException("No active transaction to rollback.");
 
         switch (m_mode) {
         case TransactionMode::READ_ONLY:
@@ -249,31 +287,31 @@ namespace mdbxc {
 
             check_mdbx(rc, "Failed to reset read-only transaction");
 
-            m_started = false;
+            m_activation = TransactionActivationId::Inactive;
             safe_unbind_txn(m_registry, txn);
+            m_registry->on_read_reset(this);
             break;
         }
         case TransactionMode::WRITABLE:
         {
             MDBX_txn* txn = m_txn;
 
-#           if MDBXC_SYNC_ENABLED
-            m_registry->on_discard(txn);
+            if (m_registry->thread_txn() != txn) {
+                check_mdbx(MDBX_THREAD_MISMATCH, "Failed to abort writable transaction");
+            }
+            int rc = mdbx_txn_abort(txn);
+#           if defined(MDBXC_TEST_INJECT_TRANSACTION_COMMIT_FAILURE)
+            if (rc == MDBX_SUCCESS) {
+                int& injected = detail::injected_transaction_abort_result_for_test();
+                rc = injected;
+                injected = MDBX_SUCCESS;
+            }
 #           endif
-            const int rc = mdbx_txn_abort(txn);
 
+            if (rc != MDBX_THREAD_MISMATCH) {
+                finish_writer(true);
+            }
             check_mdbx(rc, "Failed to abort writable transaction");
-
-            // Only MDBX_SUCCESS reaches this point; the native handle is terminated.
-            TransactionTracker* registry = m_registry;
-
-            m_txn = nullptr;
-            m_started = false;
-
-            safe_unbind_txn(registry, txn);
-            safe_unregister_txn_handle(registry);
-            m_handle_registered = false;
-
             break;
         }
         };
@@ -281,6 +319,20 @@ namespace mdbxc {
 
     inline MDBX_txn* Transaction::handle() const noexcept {
         return m_txn;
+    }
+
+    inline bool Transaction::is_active_on_this_thread() const {
+        if (m_activation == TransactionActivationId::Inactive || !m_txn ||
+            !m_registry || m_registry->thread_txn() != m_txn) {
+            return false;
+        }
+        const auto flags = mdbx_txn_flags(m_txn);
+        return flags != MDBX_TXN_INVALID && !(flags & MDBX_TXN_BLOCKED) &&
+               ((flags & MDBX_TXN_RDONLY) != 0) == (m_mode == TransactionMode::READ_ONLY);
+    }
+
+    inline std::uint64_t Transaction::snapshot_id() const {
+        return is_active_on_this_thread() ? mdbx_txn_id(m_txn) : 0;
     }
 
 } // namespace mdbxc

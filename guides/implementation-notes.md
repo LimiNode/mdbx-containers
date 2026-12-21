@@ -16,6 +16,36 @@ is header-only and template-heavy.
 - `Connection` owns the MDBX environment and privately inherits
   `TransactionTracker`.
 - `Transaction` is an RAII guard around `MDBX_txn`.
+- A borrowed reader can retain `auto id = txn.activation_id();` and check
+  `txn.is_active(id)` **before** using state cached for that activation.
+  Pair it with `connection.owns_active_transaction(txn)` and the required
+  `txn.mode()`. The former checks this connection's tracker, calling thread
+  and usable native state. `txn.is_active_on_this_thread()` alone does not
+  check the expected connection. Neither probe extends lifetime or allows
+  concurrent use. `txn.snapshot_id()` returns the native transaction number
+  (zero if unusable here), not a guard or environment identity. A non-null
+  handle is not proof: read reset retains the handle and renew can even
+  return the same snapshot number. Closing a guard does not extend the
+  lifetime of anything borrowed from it.
+- Successful begin (including renew) publishes a fresh nonzero ID. Repeated
+  begin on an active guard does nothing. Failed registration/renew publishes
+  none. Move transfers the ID and leaves the source inactive. Reset, abort,
+  commit and terminal native commit or abort errors invalidate it. A non-consuming
+  failure (e.g. precommit rejection or thread mismatch) preserves it.
+  The inactive/default ID never passes `is_active`.
+- IDs are local to one linked copy of this header-only implementation;
+  neither compare across dynamic modules/processes nor persist them. They
+  are not synchronization identities, authorization tokens, snapshot versions
+  or writer fences. Never drive the transaction lifecycle through the raw
+  handle: native reset/renew/termination bypasses wrapper tracking. Recompile
+  consumers together when changing the guard layout.
+- For ordinary table overloads use `BaseTable::checked_read_txn` or
+  `checked_write_txn` **before** forwarding to an optional raw-handle API.
+  Both share `checked_managed_txn` with `TableSequence`. A completed writer's
+  null handle would otherwise select automatic or thread-bound work, and
+  a reset reader can still have a handle. Preserve the raw path's separate
+  environment and sync checks. The bounded API has its own status-based
+  admission. See `tests/explicit_transaction_test.cpp`.
 - Automatic table operations create transactions internally.
 - Manual transactions are available through `Connection::begin()`,
   `Connection::commit()`, and `Connection::rollback()`.
@@ -110,6 +140,49 @@ An `MDBX_val` returned from a serialization call is valid only while the
 associated scratch storage remains unchanged.
 
 ## Named Tables
+
+Use `Connection::inspect_table(name, txn, expected_flags)` to check an
+application DBI *without* opening, rebinding, creating or closing a named
+handle. Pass an active guard on the owning thread. There is no implicit
+transaction, including on writable connections. The catalog scan stops at
+the exact table name; it can traverse the whole catalog for a missing name.
+This is a setup/diagnostic operation, not a hot-path lookup. Unnamed
+application rows do not count as named tables.
+
+Persistent flags must match exactly, including for empty tables. Statistics
+apply only to `TableStatus::FlagsMatch`. This status does **not** prove
+key or data comparator identity: an already-bound table can have a custom
+comparator and still use default flags. Do not treat flag equality or sample
+comparisons as proof of bytewise ordering. A failed explicit comparator
+open can invalidate an existing environment-level handle on libmdbx 0.14,
+so inspection does not attempt one. Missing, flags mismatch, invalid request
+and storage error are distinct outcomes. `MDBX_CREATE`, `MDBX_DB_ACCEDE`,
+embedded NULs, empty and reserved names are not inputs.
+
+`inspect_environment(txn)` reports effective geometry, current environment
+and transaction sync modes, physical limits for ordinary tables and the
+DUPSORT value ceiling. `Config` is the request, not the result;
+`max_dupsort_value_size()` remains a separate application-side cap.
+`catalog_entries` includes non-DBI records in the unnamed table. When
+that conservative count is insufficient, `named_table_count(txn)` scans
+the catalog explicitly. Neither is an allocation guarantee or a count of
+free process-local DBI handles.
+
+```cpp
+auto guard = conn->transaction(mdbxc::TransactionMode::READ_ONLY);
+const auto env = conn->inspect_environment(guard);
+const auto orders = conn->inspect_table("orders", guard, MDBX_INTEGERKEY);
+if (orders.status == mdbxc::TableStatus::FlagsMatch && !env.write_map) {
+    // Apply the application's own policy to orders.entries, env.upper, etc.
+}
+guard.commit();
+```
+
+Keep schema creation separate: a native create probe on an existing empty
+table may replace its flags. Inspect before deciding whether creation is
+permitted. Neither inspection method is a write primitive; no create, drop,
+sync metadata mutation or environment configuration change is performed.
+Exclusive environment open is a separate lifecycle policy, not a per-key lock.
 
 Each table opens a named MDBX DBI inside the shared environment. The DBI name is
 the table constructor argument, for example:

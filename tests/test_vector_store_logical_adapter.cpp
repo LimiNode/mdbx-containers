@@ -58,7 +58,7 @@ static void drop_named_dbi(const std::shared_ptr<mdbxc::Connection>& connection,
         connection->transaction(mdbxc::TransactionMode::WRITABLE);
     MDBX_dbi dbi = 0;
     mdbxc::check_mdbx(mdbx_dbi_open(
-        transaction.handle(), name.c_str(), static_cast<MDBX_db_flags_t>(0), &dbi),
+        transaction.handle(), name.c_str(), MDBX_DB_ACCEDE, &dbi),
                       "VectorStore test DBI open failed");
     mdbxc::check_mdbx(mdbx_drop(transaction.handle(), dbi, true),
                       "VectorStore test DBI drop failed");
@@ -71,7 +71,7 @@ static bool named_dbi_exists(const std::shared_ptr<mdbxc::Connection>& connectio
         connection->transaction(mdbxc::TransactionMode::READ_ONLY);
     MDBX_dbi dbi = 0;
     const int rc = mdbx_dbi_open(
-        transaction.handle(), name.c_str(), static_cast<MDBX_db_flags_t>(0), &dbi);
+        transaction.handle(), name.c_str(), MDBX_DB_ACCEDE, &dbi);
     transaction.rollback();
     if (rc == MDBX_NOTFOUND) return false;
     mdbxc::check_mdbx(rc, "VectorStore test DBI existence check failed");

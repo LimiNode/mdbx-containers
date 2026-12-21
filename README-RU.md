@@ -4,7 +4,7 @@
   <img src="docs/logo-1280x640.png" alt="MDBX Containers logo" width="640">
 </p>
 
-[![MIT License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE) ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-blue) ![C++ Standard](https://img.shields.io/badge/C++-11--17-orange) [![CI Windows](https://img.shields.io/github/actions/workflow/status/NewYaroslav/mdbx-containers/ci.yml?branch=main&label=Windows&logo=windows)](https://github.com/NewYaroslav/mdbx-containers/actions/workflows/ci.yml) [![CI Linux](https://img.shields.io/github/actions/workflow/status/NewYaroslav/mdbx-containers/ci.yml?branch=main&label=Linux&logo=linux)](https://github.com/NewYaroslav/mdbx-containers/actions/workflows/ci.yml) [![CI macOS](https://img.shields.io/github/actions/workflow/status/NewYaroslav/mdbx-containers/ci.yml?branch=main&label=macOS&logo=apple)](https://github.com/NewYaroslav/mdbx-containers/actions/workflows/ci.yml)
+[![MIT License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE) ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-blue) ![C++ Standard](https://img.shields.io/badge/C++-11--17-orange) [![CI Windows](https://img.shields.io/github/actions/workflow/status/NewYaroslav/mdbx-containers/ci.yml?branch=main&label=Windows&logo=windows)](https://github.com/LimiNode/mdbx-containers/actions/workflows/ci.yml) [![CI Linux](https://img.shields.io/github/actions/workflow/status/NewYaroslav/mdbx-containers/ci.yml?branch=main&label=Linux&logo=linux)](https://github.com/LimiNode/mdbx-containers/actions/workflows/ci.yml) [![CI macOS](https://img.shields.io/github/actions/workflow/status/NewYaroslav/mdbx-containers/ci.yml?branch=main&label=macOS&logo=apple)](https://github.com/LimiNode/mdbx-containers/actions/workflows/ci.yml)
 
 [Английская версия](README.md)
 
@@ -480,6 +480,14 @@ table.insert_or_assign(10, "ten", txn);
 schema.set(1, txn);
 txn.commit();
 ```
+
+Передавайте сам объект транзакции, а не `txn.handle()`. Обычные методы таблиц
+с `const Transaction&` требуют активной транзакции этого соединения и потока,
+а для изменений — права записи. Если транзакция не подходит, они выбрасывают
+`std::invalid_argument`, не выбирая другую транзакцию. Для чтения с бюджетом
+возвращается `ReadStatus::InvalidTransaction`. Успешный `begin()` после
+фиксации или отката создаёт новую активацию и не восстанавливает ранее
+заимствованные данные.
 
 ### Закрытие connection
 
