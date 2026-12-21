@@ -66,7 +66,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         void set_string(const std::string& key, const std::string& value,
                         const Transaction& txn) {
-            set_string(key, value, txn.handle());
+            set_string(key, value, checked_write_txn(txn));
         }
 
         /// \brief Stores an unsigned 32-bit metadata value.
@@ -84,7 +84,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         void set_uint32(const std::string& key, std::uint32_t value,
                         const Transaction& txn) {
-            set_uint32(key, value, txn.handle());
+            set_uint32(key, value, checked_write_txn(txn));
         }
 
         /// \brief Stores an unsigned 64-bit metadata value.
@@ -102,7 +102,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         void set_uint64(const std::string& key, std::uint64_t value,
                         const Transaction& txn) {
-            set_uint64(key, value, txn.handle());
+            set_uint64(key, value, checked_write_txn(txn));
         }
 
         /// \brief Stores a signed 64-bit metadata value.
@@ -120,7 +120,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         void set_int64(const std::string& key, std::int64_t value,
                        const Transaction& txn) {
-            set_int64(key, value, txn.handle());
+            set_int64(key, value, checked_write_txn(txn));
         }
 
         /// \brief Stores a double metadata value.
@@ -138,7 +138,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         void set_double(const std::string& key, double value,
                         const Transaction& txn) {
-            set_double(key, value, txn.handle());
+            set_double(key, value, checked_write_txn(txn));
         }
 
         /// \brief Stores a boolean metadata value.
@@ -156,7 +156,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         void set_bool(const std::string& key, bool value,
                       const Transaction& txn) {
-            set_bool(key, value, txn.handle());
+            set_bool(key, value, checked_write_txn(txn));
         }
 
         /// \brief Returns a stored string metadata value.
@@ -178,7 +178,7 @@ namespace mdbxc {
         /// \throws std::invalid_argument if the stored value has another type.
         std::string get_string(const std::string& key,
                                const Transaction& txn) const {
-            return get_string(key, txn.handle());
+            return get_string(key, checked_read_txn(txn));
         }
 
         /// \brief Returns a stored unsigned 32-bit metadata value.
@@ -200,7 +200,7 @@ namespace mdbxc {
         /// \throws std::invalid_argument if the stored value has another type.
         std::uint32_t get_uint32(const std::string& key,
                                  const Transaction& txn) const {
-            return get_uint32(key, txn.handle());
+            return get_uint32(key, checked_read_txn(txn));
         }
 
         /// \brief Returns a stored unsigned 64-bit metadata value.
@@ -222,7 +222,7 @@ namespace mdbxc {
         /// \throws std::invalid_argument if the stored value has another type.
         std::uint64_t get_uint64(const std::string& key,
                                  const Transaction& txn) const {
-            return get_uint64(key, txn.handle());
+            return get_uint64(key, checked_read_txn(txn));
         }
 
         /// \brief Returns a stored signed 64-bit metadata value.
@@ -244,7 +244,7 @@ namespace mdbxc {
         /// \throws std::invalid_argument if the stored value has another type.
         std::int64_t get_int64(const std::string& key,
                                const Transaction& txn) const {
-            return get_int64(key, txn.handle());
+            return get_int64(key, checked_read_txn(txn));
         }
 
         /// \brief Returns a stored double metadata value.
@@ -266,7 +266,7 @@ namespace mdbxc {
         /// \throws std::invalid_argument if the stored value has another type.
         double get_double(const std::string& key,
                           const Transaction& txn) const {
-            return get_double(key, txn.handle());
+            return get_double(key, checked_read_txn(txn));
         }
 
         /// \brief Returns a stored boolean metadata value.
@@ -288,7 +288,7 @@ namespace mdbxc {
         /// \throws std::invalid_argument if the stored value has another type.
         bool get_bool(const std::string& key,
                       const Transaction& txn) const {
-            return get_bool(key, txn.handle());
+            return get_bool(key, checked_read_txn(txn));
         }
 
         /// \brief Returns a string metadata value or a fallback when the key is absent.
@@ -313,7 +313,7 @@ namespace mdbxc {
         std::string get_string_or(const std::string& key,
                                   std::string fallback,
                                   const Transaction& txn) const {
-            return get_string_or(key, std::move(fallback), txn.handle());
+            return get_string_or(key, std::move(fallback), checked_read_txn(txn));
         }
 
         /// \brief Returns an unsigned 32-bit metadata value or a fallback when absent.
@@ -335,7 +335,7 @@ namespace mdbxc {
         /// \throws std::invalid_argument if the stored value has another type.
         std::uint32_t get_uint32_or(const std::string& key, std::uint32_t fallback,
                                     const Transaction& txn) const {
-            return get_uint32_or(key, fallback, txn.handle());
+            return get_uint32_or(key, fallback, checked_read_txn(txn));
         }
 
         /// \brief Returns an unsigned 64-bit metadata value or a fallback when absent.
@@ -357,7 +357,7 @@ namespace mdbxc {
         /// \throws std::invalid_argument if the stored value has another type.
         std::uint64_t get_uint64_or(const std::string& key, std::uint64_t fallback,
                                     const Transaction& txn) const {
-            return get_uint64_or(key, fallback, txn.handle());
+            return get_uint64_or(key, fallback, checked_read_txn(txn));
         }
 
         /// \brief Returns a signed 64-bit metadata value or a fallback when absent.
@@ -379,7 +379,7 @@ namespace mdbxc {
         /// \throws std::invalid_argument if the stored value has another type.
         std::int64_t get_int64_or(const std::string& key, std::int64_t fallback,
                                   const Transaction& txn) const {
-            return get_int64_or(key, fallback, txn.handle());
+            return get_int64_or(key, fallback, checked_read_txn(txn));
         }
 
         /// \brief Returns a double metadata value or a fallback when the key is absent.
@@ -401,7 +401,7 @@ namespace mdbxc {
         /// \throws std::invalid_argument if the stored value has another type.
         double get_double_or(const std::string& key, double fallback,
                              const Transaction& txn) const {
-            return get_double_or(key, fallback, txn.handle());
+            return get_double_or(key, fallback, checked_read_txn(txn));
         }
 
         /// \brief Returns a boolean metadata value or a fallback when the key is absent.
@@ -423,7 +423,7 @@ namespace mdbxc {
         /// \throws std::invalid_argument if the stored value has another type.
         bool get_bool_or(const std::string& key, bool fallback,
                          const Transaction& txn) const {
-            return get_bool_or(key, fallback, txn.handle());
+            return get_bool_or(key, fallback, checked_read_txn(txn));
         }
 
         /// \brief Stores the collection schema version under the fixed key.
@@ -439,7 +439,7 @@ namespace mdbxc {
         /// \param value Schema version to store.
         /// \param txn Active transaction wrapper.
         void set_schema_version(std::uint32_t value, const Transaction& txn) {
-            set_schema_version(value, txn.handle());
+            set_schema_version(value, checked_write_txn(txn));
         }
 
         /// \brief Returns the schema version or throws if it has not been set.
@@ -457,7 +457,7 @@ namespace mdbxc {
         /// \throws std::out_of_range if no schema version has been stored.
         /// \throws std::invalid_argument if the stored value has another type.
         std::uint32_t schema_version(const Transaction& txn) const {
-            return schema_version(txn.handle());
+            return schema_version(checked_read_txn(txn));
         }
 
         /// \brief Returns the schema version or a caller-supplied fallback.
@@ -477,7 +477,7 @@ namespace mdbxc {
         /// \throws std::invalid_argument if the stored value has another type.
         std::uint32_t schema_version_or(std::uint32_t fallback,
                                         const Transaction& txn) const {
-            return schema_version_or(fallback, txn.handle());
+            return schema_version_or(fallback, checked_read_txn(txn));
         }
 
         /// \brief Removes a metadata key.
@@ -497,7 +497,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return True when a stored value was removed.
         bool erase(const std::string& key, const Transaction& txn) {
-            return erase(key, txn.handle());
+            return erase(key, checked_write_txn(txn));
         }
 
     private:

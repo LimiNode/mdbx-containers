@@ -440,6 +440,13 @@ schema.set(1, txn);
 txn.commit();
 ```
 
+Pass the guard itself, not `txn.handle()`. Ordinary table overloads taking
+`const Transaction&` require an active transaction on this connection and
+thread, writable for mutations. They throw `std::invalid_argument` for an
+invalid guard instead of selecting another transaction. Bounded reads report
+`ReadStatus::InvalidTransaction`. A successful `begin()` starts a new
+activation after commit or rollback; it does not revive borrowed data.
+
 ### Closing a connection
 
 Use `disconnect()` for a clean lifecycle where all transactions and cursors are
