@@ -33,6 +33,39 @@ namespace mdbxc {
     class TableSequence;
     class VectorStore;
 
+    /// Effective physical properties at inspection time, not the requested Config.
+    struct EnvironmentInfo {
+        std::uint64_t lower, current, upper, growth, shrink;
+        std::uint32_t page_size;
+        unsigned flags;
+        bool read_only, write_map, relaxed_sync, transaction_relaxed_sync;
+        std::uint32_t max_dbs;
+        std::uint64_t catalog_entries; ///< Conservative: includes unnamed-table application rows.
+        std::size_t max_key_bytes, max_value_bytes, max_dupsort_value_bytes;
+        /// Unnamed table's ms_mod_txnid, including named descriptors; zero gives no evidence.
+        /// Use a reader or a fresh writer before mutation. Not a commit count or snapshot ID.
+        std::uint64_t catalog_last_modification;
+    };
+
+    enum class TableStatus {
+        Missing,       ///< No named table with these exact name bytes in the snapshot.
+        Incompatible,  ///< The persistent flags do not match.
+        FlagsMatch     ///< Flags match; key and data comparator identities are unverified.
+    };
+
+    /// Physical statistics for a named table whose persistent flags match.
+    struct TableInfo {
+        TableStatus status = TableStatus::Missing;
+        std::uint32_t flags = 0; ///< Actual persistent flags if the table exists.
+        std::uint64_t entries = 0;
+        std::uint64_t branch_pages = 0;
+        std::uint64_t leaf_pages = 0;
+        std::uint64_t overflow_pages = 0;
+        std::uint32_t depth = 0;
+        /// Named table's ms_mod_txnid on FlagsMatch; zero gives no evidence.
+        /// Use a reader or a fresh writer before mutation. Not a commit count or snapshot ID.
+        std::uint64_t last_modification = 0;
+    };
     namespace sync {
         class ISyncCaptureSink;
         class ILogicalDbiCapture;
@@ -164,6 +197,10 @@ namespace mdbxc {
         /// \warning The returned transaction belongs to the calling thread.
         /// Do not use or destroy it from another thread.
         Transaction transaction(TransactionMode mode = TransactionMode::WRITABLE);
+
+        /// \brief Check guard ownership, active state and calling thread without opening a transaction.
+        /// \details Does not pin a guard. For a cached binding also compare its activation ID.
+        bool owns_active_transaction(const Transaction& txn) const;
         
         /// \brief Begins a manual transaction (must be committed or rolled back later).
         /// \param mode The transaction mode (default: WRITABLE).
@@ -191,6 +228,26 @@ namespace mdbxc {
         /// \brief Returns the configured proactive DUPSORT duplicate value limit.
         /// \return Maximum duplicate value size, or a non-positive value when disabled.
         int64_t max_dupsort_value_size() const;
+
+        /// \brief Physical limits, geometry, effective flags and catalog size.
+        /// Uses the supplied active guard only. No table enumeration.
+        EnvironmentInfo inspect_environment(const Transaction& txn) const;
+
+        /// \brief Count persisted named tables, not client rows or open handle slots.
+        /// Explicitly scans the catalog. For a conservative O(1) bound use catalog_entries.
+        std::uint64_t named_table_count(const Transaction& txn) const;
+
+        /// \brief Inspect the caller's catalog without opening a named DBI.
+        /// \param name Exact application DBI name, not a path or a key alias.
+        /// \param txn Active local guard on the calling thread.
+        /// \param expected Exact persistent flags, not open or create flags.
+        /// \return Table status and flags; statistics are valid only on FlagsMatch.
+        /// \throws std::invalid_argument for an invalid guard, name, or flag mask.
+        /// \throws MdbxException on storage failure.
+        /// \note Scans the catalog and stops at the matching name. Comparator identity
+        /// is not inspected. This is a setup/diagnostic operation, not a hot-path lookup.
+        TableInfo inspect_table(const std::string& name, const Transaction& txn,
+                                MDBX_db_flags_t expected = MDBX_DB_DEFAULTS) const;
 
 #       if MDBXC_SYNC_ENABLED
         /// \brief Attaches a non-owning \c ISyncCaptureSink.
@@ -221,6 +278,9 @@ namespace mdbxc {
         /// \details Intended for incoming logical sync apply paths that must
         /// write through public table wrappers without re-publishing the same
         /// incoming change as a local raw \c ChangeOp.
+        /// Managed suppression ends at guard destruction or transaction completion,
+        /// whichever comes first. The connection must outlive the guard. With an
+        /// unmanaged handle, destroy the guard before ending the native transaction.
         class SyncCaptureSuppressionScope {
         public:
             SyncCaptureSuppressionScope(Connection& connection, MDBX_txn* txn);
@@ -237,7 +297,6 @@ namespace mdbxc {
 
         private:
             Connection* m_connection;
-            MDBX_txn* m_txn;
         };
 
         /// \brief Returns the remote sync-apply invalidation generation.
@@ -323,6 +382,7 @@ namespace mdbxc {
         void erase_manual_transaction_if_current(
             const std::thread::id& tid,
             const std::shared_ptr<Transaction>& txn);
+        void on_read_reset(const Transaction* guard) override;
 #       if __cplusplus >= 201703L
         using config_t = std::optional<Config>;
 #       else
@@ -353,8 +413,17 @@ namespace mdbxc {
         void mark_sync_capture_failed(MDBX_txn* txn) noexcept;
         bool sync_capture_failed(MDBX_txn* txn) const noexcept;
         void clear_sync_capture_failed(MDBX_txn* txn) noexcept;
-        void begin_sync_capture_suppression(MDBX_txn* txn);
-        void end_sync_capture_suppression(MDBX_txn* txn) noexcept;
+        enum class SuppressionKind { Raw, LogicalApply };
+        struct Suppression {
+            MDBX_txn* txn;
+            const void* owner;
+            SuppressionKind kind;
+            bool managed;
+        };
+        void begin_suppression(MDBX_txn* txn, const void* owner, SuppressionKind kind);
+        void end_suppression(const void* owner) noexcept;
+        void retire_suppressions(MDBX_txn* txn) noexcept;
+        bool suppressed(MDBX_txn* txn, SuppressionKind kind) const;
         bool sync_capture_suppressed(MDBX_txn* txn) const;
         void ensure_sync_capture_txn_supported(MDBX_txn* txn,
                                                const char* context) const;
@@ -396,8 +465,8 @@ namespace mdbxc {
         void ensure_logical_dbi_operation_supported(
             MDBX_txn* txn, const std::string& dbi_name,
             const char* operation) const;
-        void ensure_logical_dbi_capture_not_suppressed(
-            MDBX_txn* txn, const std::string& dbi_name);
+        template<class Visit>
+        void visit_logical_captures(Visit visit);
         class LogicalDbiApplySuppressionScope {
         public:
             LogicalDbiApplySuppressionScope(Connection& connection,
@@ -411,10 +480,7 @@ namespace mdbxc {
 
         private:
             Connection* m_connection;
-            MDBX_txn* m_txn;
         };
-        void begin_logical_dbi_apply_suppression(MDBX_txn* txn);
-        void end_logical_dbi_apply_suppression(MDBX_txn* txn) noexcept;
         bool logical_dbi_apply_suppressed(MDBX_txn* txn) const;
         struct SyncApplyObserverState;
 
@@ -481,8 +547,7 @@ namespace mdbxc {
         std::uint64_t m_sync_capture_token = 0;
         std::uint64_t m_next_sync_capture_token = 0;
         MDBX_txn* m_sync_capture_failed_txn = nullptr;
-        std::vector<MDBX_txn*> m_sync_capture_suppressed_txns;
-        std::vector<MDBX_txn*> m_logical_dbi_apply_suppressed_txns;
+        std::vector<Suppression> m_suppressions;
         mutable std::mutex m_sync_capture_failure_mutex;
         std::uint64_t m_next_sync_apply_observer_token = 0;
         std::uint64_t m_sync_apply_generation = 0;

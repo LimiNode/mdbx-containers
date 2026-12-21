@@ -109,7 +109,7 @@ namespace mdbxc {
         /// \param container Output vector.
         /// \param txn Active transaction wrapper.
         void load(std::vector<value_type>& container, const Transaction& txn) const {
-            load(container, txn.handle());
+            load(container, checked_read_txn(txn));
         }
 
         /// \brief Retrieves all key-value pairs into a vector.
@@ -125,7 +125,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return Vector containing all pairs in key order and current per-key append order.
         std::vector<value_type> retrieve_all_vector(const Transaction& txn) const {
-            return retrieve_all_vector(txn.handle());
+            return retrieve_all_vector(checked_read_txn(txn));
         }
 
         /// \brief Convenience wrapper around \ref retrieve_all_vector().
@@ -154,7 +154,7 @@ namespace mdbxc {
         /// \return Vector containing matching pairs in key order and current per-key append order.
         std::vector<value_type> range_vector(const KeyT& from_key, const KeyT& to_key,
                                              const Transaction& txn) const {
-            return range_vector(from_key, to_key, txn.handle());
+            return range_vector(from_key, to_key, checked_read_txn(txn));
         }
 
         /// \brief Appends one value under a key.
@@ -172,7 +172,7 @@ namespace mdbxc {
         /// \param value Value to append.
         /// \param txn Active transaction wrapper.
         void append(const KeyT& key, const ValueT& value, const Transaction& txn) {
-            append(key, value, txn.handle());
+            append(key, value, checked_write_txn(txn));
         }
 
         /// \brief Alias for \ref append().
@@ -182,7 +182,7 @@ namespace mdbxc {
 
         /// \brief Alias for \ref append().
         void insert(const KeyT& key, const ValueT& value, const Transaction& txn) {
-            append(key, value, txn.handle());
+            append(key, value, checked_write_txn(txn));
         }
 
         /// \brief Appends pairs from a vector in vector iteration order.
@@ -198,7 +198,7 @@ namespace mdbxc {
         /// \param container Source pairs.
         /// \param txn Active transaction wrapper.
         void append(const std::vector<value_type>& container, const Transaction& txn) {
-            append(container, txn.handle());
+            append(container, checked_write_txn(txn));
         }
 
         /// \brief Replaces all table content with pairs from a vector.
@@ -218,7 +218,7 @@ namespace mdbxc {
         /// \param container Source pairs in the desired stored order.
         /// \param txn Active transaction wrapper.
         void replace_with(const std::vector<value_type>& container, const Transaction& txn) {
-            replace_with(container, txn.handle());
+            replace_with(container, checked_write_txn(txn));
         }
 
         /// \brief Finds all values for a key.
@@ -238,7 +238,7 @@ namespace mdbxc {
         /// \param txn Active transaction wrapper.
         /// \return Values stored for the key in current append order.
         std::vector<ValueT> find(const KeyT& key, const Transaction& txn) const {
-            return find(key, txn.handle());
+            return find(key, checked_read_txn(txn));
         }
 
         /// \brief Checks whether a key exists.
@@ -252,7 +252,7 @@ namespace mdbxc {
 
         /// \brief Checks whether a key exists.
         bool contains(const KeyT& key, const Transaction& txn) const {
-            return contains(key, txn.handle());
+            return contains(key, checked_read_txn(txn));
         }
 
         /// \brief Checks whether a key-value pair exists.
@@ -262,7 +262,7 @@ namespace mdbxc {
 
         /// \brief Checks whether a key-value pair exists.
         bool contains(const KeyT& key, const ValueT& value, const Transaction& txn) const {
-            return contains(key, value, txn.handle());
+            return contains(key, value, checked_read_txn(txn));
         }
 
         /// \brief Counts all stored pairs.
@@ -276,7 +276,7 @@ namespace mdbxc {
 
         /// \brief Counts all stored pairs.
         std::size_t count(const Transaction& txn) const {
-            return count(txn.handle());
+            return count(checked_read_txn(txn));
         }
 
         /// \brief Counts values stored for a key.
@@ -290,7 +290,7 @@ namespace mdbxc {
 
         /// \brief Counts values stored for a key.
         std::size_t count(const KeyT& key, const Transaction& txn) const {
-            return count(key, txn.handle());
+            return count(key, checked_read_txn(txn));
         }
 
         /// \brief Counts exact value matches under a key.
@@ -304,7 +304,7 @@ namespace mdbxc {
 
         /// \brief Counts exact value matches under a key.
         std::size_t count(const KeyT& key, const ValueT& value, const Transaction& txn) const {
-            return count(key, value, txn.handle());
+            return count(key, value, checked_read_txn(txn));
         }
 
         /// \brief Checks whether the table has no pairs.
@@ -314,7 +314,7 @@ namespace mdbxc {
 
         /// \brief Checks whether the table has no pairs.
         bool empty(const Transaction& txn) const {
-            return empty(txn.handle());
+            return empty(checked_read_txn(txn));
         }
 
         /// \brief Erases all values for a key.
@@ -333,7 +333,7 @@ namespace mdbxc {
         /// \brief Erases all values for a key.
         /// \return \c true if the key existed.
         bool erase(const KeyT& key, const Transaction& txn) {
-            return erase(key, txn.handle());
+            return erase(key, checked_write_txn(txn));
         }
 
         /// \brief Erases all exact value matches under a key.
@@ -352,7 +352,7 @@ namespace mdbxc {
         /// \brief Erases all exact value matches under a key.
         /// \return Number of removed values.
         std::size_t erase(const KeyT& key, const ValueT& value, const Transaction& txn) {
-            return erase(key, value, txn.handle());
+            return erase(key, value, checked_write_txn(txn));
         }
 
         /// \brief Erases the value at a zero-based position within one key.
@@ -373,7 +373,7 @@ namespace mdbxc {
 
         /// \brief Erases the value at a zero-based position within one key.
         bool erase_at(const KeyT& key, std::size_t index, const Transaction& txn) {
-            return erase_at(key, index, txn.handle());
+            return erase_at(key, index, checked_write_txn(txn));
         }
 
         /// \brief Removes all pairs.
@@ -388,7 +388,7 @@ namespace mdbxc {
 
         /// \brief Removes all pairs.
         void clear(const Transaction& txn) {
-            clear(txn.handle());
+            clear(checked_write_txn(txn));
         }
 
     private:
