@@ -168,6 +168,23 @@ that conservative count is insufficient, `named_table_count(txn)` scans
 the catalog explicitly. Neither is an allocation guarantee or a count of
 free process-local DBI handles.
 
+`EnvironmentInfo::catalog_last_modification` is the unnamed table's
+`MDBX_stat::ms_mod_txnid`, from the same stat as `catalog_entries`. It
+includes updates to named descriptors and ordinary unnamed rows, not
+every possible environment change. No catalog walk is added.
+`TableInfo::last_modification` is the corresponding named table value
+only on `FlagsMatch`; other statuses leave it zero. No new named handle
+is opened. The existing named-table scan is still a diagnostic operation.
+
+Read these values in a pinned reader or before the first mutation in a
+fresh writer. After local writes they are raw provider statistics, not
+a prediction of the committed state. Zero means no usable evidence; do
+not substitute the transaction ID. Modification IDs are not necessarily
+consecutive or equal to the reader's snapshot or the writer's ID. They
+do not establish comparator identity, writer ownership, completeness or
+continuity across a restore. Check the environment incarnation separately.
+Rebuild all consumers together when changing these public result layouts.
+
 ```cpp
 auto guard = conn->transaction(mdbxc::TransactionMode::READ_ONLY);
 const auto env = conn->inspect_environment(guard);
