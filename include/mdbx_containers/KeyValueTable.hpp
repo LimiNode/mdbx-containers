@@ -10,6 +10,7 @@
 
 #include "common.hpp"
 #include "detail/result_containers.hpp"
+#include <initializer_list>
 #include <map>
 #include <set>
 
@@ -1457,6 +1458,8 @@ namespace mdbxc {
             clear(checked_write_txn(txn));
         }
 
+#include "detail/KeyValueAccess.ipp"
+
     private:
         static MappedBytes mapped_bytes(const MDBX_val& value) noexcept {
             return MappedBytes{static_cast<const unsigned char*>(value.iov_base), value.iov_len};
@@ -1501,10 +1504,16 @@ namespace mdbxc {
                 budget.refuse();
                 return ReadStatus::LimitExceeded;
             }
+            return point(m_dbi, k, budget, txn, activation, action);
+        }
+
+        template<class Action>
+        static ReadStatus point(MDBX_dbi dbi, MDBX_val k, ReadBudget& budget, const Transaction& txn,
+                                TransactionActivationId activation, Action&& action) {
             if (!budget.probe()) return ReadStatus::LimitExceeded;
             MDBX_val value;
             // A comparator can match a differently encoded stored key.
-            const int rc = mdbx_get_ex(txn.handle(), m_dbi, &k, &value, nullptr);
+            const int rc = mdbx_get_ex(txn.handle(), dbi, &k, &value, nullptr);
             if (rc == MDBX_NOTFOUND) return ReadStatus::NotFound;
             check_mdbx(rc, "Failed bounded point read");
             if (!budget.admit(k.iov_len, value.iov_len)) return ReadStatus::LimitExceeded;
@@ -1532,22 +1541,32 @@ namespace mdbxc {
                 return ReadStatus::LimitExceeded;
             }
             if (to && mdbx_cmp(txn.handle(), m_dbi, &first, &last) > 0) return ReadStatus::Complete;
+            return scan(m_dbi, first, to ? MDBX_SET_RANGE : MDBX_FIRST, false, to ? nullptr : &first,
+                        to ? &last : nullptr, !to, budget, visitor, txn, activation);
+        }
+
+        // Generic prefix filtering charges nonmatches; a proven bytewise range stops before admission.
+        template<class Visitor>
+        static ReadStatus scan(MDBX_dbi dbi, MDBX_val k, MDBX_cursor_op op, bool reverse,
+                               const MDBX_val* prefix, const MDBX_val* last, bool filter,
+                               ReadBudget& budget, Visitor& visitor, const Transaction& txn,
+                               TransactionActivationId activation) {
             CursorGuard cursor;
-            check_mdbx(mdbx_cursor_open(txn.handle(), m_dbi, cursor.out()), "Failed bounded cursor open");
-            MDBX_val k = first, v;
-            auto op = to ? MDBX_SET_RANGE : MDBX_FIRST;
+            check_mdbx(mdbx_cursor_open(txn.handle(), dbi, cursor.out()), "Failed bounded cursor open");
+            MDBX_val v{};
             for (;;) {
                 if (!budget.probe()) return ReadStatus::LimitExceeded;
                 const int rc = mdbx_cursor_get(cursor.get(), &k, &v, op);
                 if (rc == MDBX_NOTFOUND) return ReadStatus::Complete;
                 check_mdbx(rc, "Failed bounded cursor read");
-                if (to) {
-                    if (mdbx_cmp(txn.handle(), m_dbi, &k, &last) > 0) return ReadStatus::Complete;
-                }
-                if (!budget.admit(k.iov_len, v.iov_len)) return ReadStatus::LimitExceeded;
-                op = MDBX_NEXT;
-                if (!to && first.iov_len && (k.iov_len < first.iov_len ||
-                    std::memcmp(k.iov_base, first.iov_base, first.iov_len) != 0)) continue;
+                if (last && mdbx_cmp(txn.handle(), dbi, &k, last) > 0) return ReadStatus::Complete;
+                if (filter && !budget.admit(k.iov_len, v.iov_len)) return ReadStatus::LimitExceeded;
+                const bool miss = prefix && prefix->iov_len && (k.iov_len < prefix->iov_len ||
+                    std::memcmp(k.iov_base, prefix->iov_base, prefix->iov_len) != 0);
+                if (miss && !filter) return ReadStatus::Complete;
+                if (!filter && !budget.admit(k.iov_len, v.iov_len)) return ReadStatus::LimitExceeded;
+                op = reverse ? MDBX_PREV : MDBX_NEXT;
+                if (miss) continue;
                 const bool more = visitor(mapped_bytes(k), mapped_bytes(v));
                 if (!txn.is_active(activation)) return ReadStatus::InvalidTransaction;
                 if (!more) return ReadStatus::Stopped;
@@ -2083,8 +2102,12 @@ namespace mdbxc {
         /// \return The number of key-value pairs in the database.
         /// \throws MdbxException if a database error occurs.
         std::size_t db_count(MDBX_txn* txn_handle) const {
+            return static_cast<std::size_t>(count_entries(m_dbi, txn_handle));
+        }
+
+        static std::uint64_t count_entries(MDBX_dbi dbi, MDBX_txn* txn_handle) {
             MDBX_stat stat;
-            check_mdbx(mdbx_dbi_stat(txn_handle, m_dbi, &stat, sizeof(stat)), "Failed to query database statistics");
+            check_mdbx(mdbx_dbi_stat(txn_handle, dbi, &stat, sizeof(stat)), "Failed to query database statistics");
             return stat.ms_entries;
         }
 
@@ -2276,19 +2299,7 @@ namespace mdbxc {
             SerializeScratch sc_value;
             MDBX_val db_key = serialize_key<Options::safe_integer_key>(key, sc_key);
             MDBX_val db_val = serialize_value(value, sc_value);
-            int rc = mdbx_put(txn_handle, m_dbi, &db_key, &db_val, MDBX_NOOVERWRITE);
-
-            if (rc == MDBX_SUCCESS) {
-#               if MDBXC_SYNC_ENABLED
-                record_op_from_views(txn_handle, sync::ChangeOpType::Put, db_key, db_val);
-#               endif
-                return true;
-            }
-            if (rc == MDBX_KEYEXIST)
-                return false;
-
-            check_mdbx(rc, "Failed to insert key-value pair");
-            return false;
+            return put_entry(*this, db_key, db_val, MDBX_NOOVERWRITE, txn_handle);
         }
 
         /// \brief Inserts or replaces the key-value pair.
@@ -2301,13 +2312,7 @@ namespace mdbxc {
             SerializeScratch sc_value;
             MDBX_val db_key = serialize_key<Options::safe_integer_key>(key, sc_key);
             MDBX_val db_val = serialize_value(value, sc_value);
-            check_mdbx(
-                mdbx_put(txn_handle, m_dbi, &db_key, &db_val, MDBX_UPSERT),  // or 0
-                "Failed to insert or assign key-value pair"
-            );
-#           if MDBXC_SYNC_ENABLED
-            record_op_from_views(txn_handle, sync::ChangeOpType::Put, db_key, db_val);
-#           endif
+            put_entry(*this, db_key, db_val, MDBX_UPSERT, txn_handle);
         }
 
         template<typename Fn>
@@ -2352,16 +2357,7 @@ namespace mdbxc {
         bool db_erase(const KeyT& key, MDBX_txn* txn_handle) {
             SerializeScratch sc_key;
             MDBX_val db_key = serialize_key<Options::safe_integer_key>(key, sc_key);
-            const int rc = mdbx_del(txn_handle, m_dbi, &db_key, nullptr);
-            if (rc == MDBX_SUCCESS) {
-#               if MDBXC_SYNC_ENABLED
-                record_op_from_views(txn_handle, sync::ChangeOpType::Delete, db_key, {});
-#               endif
-                return true;
-            }
-            if (rc == MDBX_NOTFOUND) return false;
-            check_mdbx(rc, "Failed to erase key");
-            return false;
+            return erase_entry(*this, db_key, txn_handle);
         }
 
         /// \brief Clears all key-value pairs from the database.

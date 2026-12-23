@@ -99,6 +99,78 @@ All public table classes follow the same broad shape:
 - Keep C++11 support. Guard `std::optional`, `std::filesystem`, structured
   bindings, and other C++17 features.
 
+### Sharing a committed table
+
+A shared Connection does not generally imply a shareable table wrapper.
+There is one narrow exception to the per-thread wrapper recommendation:
+workers may concurrently call the following operations on the same fixed
+instance, subject to **all** conditions below.
+
+- `KeyValueTable<std::string, std::string>` opened via `open_existing`:
+  read `at`, `contains`, `count`, `with_bytes`, `scan_prefix` (either
+  direction), and explicit `scan_from` (forward or reverse); write `insert`,
+  `insert_bytes`, `insert_or_assign`, and `store_bytes`.
+- `KeyTable<std::uint64_t>` using built-in integer order: read `contains`,
+  `count`, and `for_each_range`; write `insert`.
+- For an ordinary `KeyValueTable<std::string, std::string>` opened with
+  the default constructor flags and built-in order, the qualified subset
+  is `find` with an explicit reader or writer and `insert_or_assign` with
+  an explicit writer. This does not certify the order of an unknown DBI.
+
+Complete initialization and commit before publishing the wrappers to
+workers. Keep the environment, DBI bindings, built-in ordering and codecs
+fixed until all calls and transactions have finished. Do not concurrently
+move, reassign, close, drop, reconfigure or destroy these objects. After
+disconnect/reconnect construct new wrappers even if the Connection object
+has not changed. The previous DBI number is not a reusable identity.
+
+For B2a schema initialization, create the tables and their small seed rows
+with one caller-owned writer. Commit only after all tables are ready. The
+initializer verifies seed bytes before returning, without returning a
+provisional DBI. Open committed tables with a separate reader; a failure in
+this second step does not undo the committed schema. Retry with open-existing
+rather than treating a failed attach as proof that no profile exists.
+
+Do not treat typed inspection as proof of the comparator or key width.
+Strict open checks built-in comparator provenance and checks the physical
+width of a populated INTEGERKEY table. The width of an empty table is a
+schema agreement between callers, not stored evidence. In this candidate
+Agent Memory profiles use only bytewise string keys. Enable tracking before
+opening application DBIs that need strict provenance.
+
+The connection retains only non-owning evidence of a built-in order for
+strict opens and, optionally, ordinary managed opens that will later be
+used by strict callers. Native MDBX owns allocation, visibility and
+rollback of DBIs. A catalog miss in the caller's snapshot is still a miss.
+The metadata publication hook promotes or removes comparator evidence
+after the native outcome; a new reader seeing a just-committed name waits
+only for that evidence, not for other reading or writing operations.
+Do not try to establish order by reopening a live unknown comparator
+with an explicit comparator argument: supported providers differ in how
+they handle a rejected comparator change. Physical schema provenance
+across environment reopen is the application's responsibility; a live
+built-in comparator alone does not audit old rows or prove their encoding.
+
+Release compatibility: additions to aggregate `Config`, `TableInfo` and
+`EnvironmentInfo` change the number of structured-binding names required
+by consumers. `inspect_table_for<KeyT>` retains the ordinary untyped
+`inspect_table` signature without an overloaded-name ambiguity.
+
+Use a separate active managed transaction on each calling thread on the
+same connection (read-only for reads, writable for changes); automatic
+`at` is also covered on an idle caller thread. Reads can overlap. MDBX
+admits one writer per environment. For a common snapshot or an atomic update
+use one explicit transaction, not a series of independent calls.
+
+Keep all mutable arguments, outputs, read budgets, cursors and callback
+state private to each call. Callbacks run synchronously: do not reenter,
+change the transaction or retain borrowed data. Custom comparators, codecs,
+hashers and arbitrary hooks require separate guarantees. If using sync
+capture, keep one standard `ThreadLocalChangeAccumulator` attached to just
+this connection for the entire workload. Attach or detach only while idle.
+This is not a concurrency guarantee for sync engine operations, other
+methods, other specializations, or wrappers owning mutable indexes.
+
 ### Composite Keys
 
 `CompositeKey<P1, ..., PN>` is a typed key for an MDBX table whose ordering

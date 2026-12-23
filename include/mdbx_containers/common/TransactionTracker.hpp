@@ -7,6 +7,7 @@
 
 #include <condition_variable>
 #include <cstddef>
+#include <cstdint>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
@@ -92,7 +93,19 @@ namespace mdbxc {
         // must not stay alive solely through the connection after direct reset.
         virtual void on_read_reset(const Transaction*) {}
 
+        /// \brief Publish or discard local binding provenance after native table creation.
+        virtual void on_bindings_finished(std::uint64_t, bool) noexcept {}
+
 #       if MDBXC_SYNC_ENABLED
+        // Only the owning thread can borrow this slot, until unbind_txn().
+        // A managed writer can reach sync through a bare MDBX_txn* even
+        // after its Transaction guard has moved.
+        struct WriterBindings {
+            std::uint64_t activation = 0;
+            bool pending = false;
+        };
+        bool managed_binding_owner(MDBX_txn* txn, WriterBindings*& writer);
+
         /// \brief Pre-commit hook for sync capture.
         /// \details Called by \c Transaction::commit before \c mdbx_txn_commit
         /// for write transactions. Default is no-op; \c Connection overrides.
@@ -120,6 +133,7 @@ namespace mdbxc {
         // One managed writer per Connection. Native commit can release this
         // address before the old writer's capture discard has completed.
         MDBX_txn* m_bound_writer = nullptr;
+        WriterBindings m_writer_bindings;
 #       endif
         mutable std::mutex m_mutex;  ///< Protects access to m_thread_txns.
         mutable std::condition_variable m_txn_cv; ///< Notifies waiters when transactions end.

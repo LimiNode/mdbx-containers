@@ -336,6 +336,137 @@ namespace mdbxc {
         return result;
     }
 
+    inline TableOpenStatus Connection::bind_table(const std::string& name, const Transaction& txn,
+                                                  MDBX_db_flags_t flags, bool strict, MDBX_dbi& dbi) {
+        bool* pending = txn.mode() == TransactionMode::WRITABLE ? &txn.pending_writer_bindings() : nullptr;
+        return bind_table(name, txn.handle(), static_cast<std::uint64_t>(txn.activation_id()),
+                          pending, flags, strict, dbi);
+    }
+
+    inline TableOpenStatus Connection::bind_table(const std::string& name, MDBX_txn* txn,
+                                                  std::uint64_t activation, bool* pending,
+                                                  MDBX_db_flags_t flags, bool strict, MDBX_dbi& dbi) {
+        if (name.empty() || name.find('\0') != std::string::npos) {
+            throw std::invalid_argument("Invalid tracked DBI name");
+        }
+        // Serialize first managed bind, never probe a live comparator with a
+        // native open. Repeated binds only need a snapshot-local point probe.
+        std::unique_lock<std::mutex> lock(m_binding_mutex);
+        const bool create = (flags & MDBX_CREATE) != 0;
+        const auto expected = static_cast<MDBX_db_flags_t>(flags & ~MDBX_CREATE);
+        const bool present = dbi_detail::catalog_contains(txn, name.data(), name.size());
+        if (strict && create && present) return TableOpenStatus::AlreadyExists;
+        if (strict && !create && !present) return TableOpenStatus::NotFound;
+        auto known = m_bindings.find(name);
+        // A newly committed table can be visible between native commit
+        // and publication of its local provenance. Never wait on a miss:
+        // an older snapshot cannot see an uncommitted creation.
+        while (present && known != m_bindings.end() && known->second.creator &&
+               known->second.creator != activation) {
+            m_binding_cv.wait(lock);
+            known = m_bindings.find(name);
+        }
+        if (present && known != m_bindings.end()) {
+            if (expected != known->second.flags) {
+                if (strict) return TableOpenStatus::FlagsMismatch;
+                throw MdbxException("Tracked table flags mismatch", MDBX_INCOMPATIBLE);
+            }
+            // Opening by name imports the proven handle into older snapshots.
+            check_mdbx(mdbx_dbi_open(txn, name.c_str(), expected, &dbi),
+                       "Bind tracked table");
+            if (known->second.dbi != dbi) {
+                m_bindings.erase(known);
+                if (strict) return TableOpenStatus::UnverifiedComparator;
+            }
+            return TableOpenStatus::Opened;
+        }
+
+        if (present) {
+            const auto info = dbi_detail::lookup_named_dbi(txn, name);
+            if (!info.found) {
+                if (strict) return TableOpenStatus::NotFound;
+                throw MdbxException("Application row occupies DBI name", MDBX_INCOMPATIBLE);
+            }
+            if (info.flags != expected) {
+                if (strict) return TableOpenStatus::FlagsMismatch;
+                throw MdbxException("Tracked table flags mismatch", MDBX_INCOMPATIBLE);
+            }
+            if (info.handle) {
+                // Ordinary wrappers may use an existing custom comparator,
+                // but cannot promote it to a built-in order.
+                if (strict) return TableOpenStatus::UnverifiedComparator;
+                check_mdbx(mdbx_dbi_open(txn, name.c_str(), expected, &dbi),
+                           "Bind unverified table");
+                return TableOpenStatus::Opened;
+            }
+        } else if (!create) {
+            throw MdbxException("Missing tracked table", MDBX_NOTFOUND);
+        } else if (!pending || !activation) {
+            throw std::logic_error("Tracked table creation requires a managed writer");
+        }
+
+        // Allocate before native creation. No throwing work follows creation.
+        Binding& binding = m_bindings[name];
+        const int rc = mdbx_dbi_open(txn, name.c_str(), flags, &dbi);
+        if (rc != MDBX_SUCCESS) {
+            m_bindings.erase(name);
+            check_mdbx(rc, "Open managed table");
+        }
+        if (present) {
+            // Catalog enumeration can omit live slots not yet imported into
+            // this transaction. A zero handle alone is not proof. Only a
+            // fresh local bind establishes the built-in comparator.
+            unsigned actual = 0, state = 0;
+            const int flags_rc = mdbx_dbi_flags_ex(txn, dbi, &actual, &state);
+            if (flags_rc != MDBX_SUCCESS || !(state & MDBX_DBI_FRESH) || actual != expected) {
+                m_bindings.erase(name);
+                check_mdbx(flags_rc, "Check managed table binding");
+                return strict ? TableOpenStatus::UnverifiedComparator : TableOpenStatus::Opened;
+            }
+        }
+        binding.dbi = dbi;
+        binding.flags = expected;
+        binding.creator = present ? 0 : activation;
+        if (!present) *pending = true;
+        return TableOpenStatus::Opened;
+    }
+
+#if MDBXC_SYNC_ENABLED
+    inline int Connection::open_sync_user_dbi(MDBX_txn* txn, const std::string& name,
+                                               MDBX_db_flags_t flags, MDBX_dbi& dbi) {
+        // A caller-owned native transaction has no managed completion hook.
+        // Preserve native apply, but never certify its comparator.
+        WriterBindings* writer = nullptr;
+        if (!m_config->track_table_bindings || !managed_binding_owner(txn, writer)) {
+            return mdbx_dbi_open(txn, name.c_str(), flags, &dbi);
+        }
+        try {
+            bind_table(name, txn, writer ? writer->activation : 0, writer ? &writer->pending : nullptr,
+                       flags, false, dbi);
+        } catch (const MdbxException& error) {
+            // Sync preflight translates these two native codes to conflicts.
+            if (error.error_code() != MDBX_INCOMPATIBLE && error.error_code() != MDBX_EINVAL) throw;
+            return error.error_code();
+        }
+        return MDBX_SUCCESS;
+    }
+#endif
+
+    inline void Connection::on_bindings_finished(std::uint64_t creator, bool committed) noexcept {
+        std::lock_guard<std::mutex> lock(m_binding_mutex);
+        for (auto it = m_bindings.begin(); it != m_bindings.end();) {
+            if (it->second.creator == creator) {
+                if (!committed) {
+                    it = m_bindings.erase(it);
+                    continue;
+                }
+                it->second.creator = 0;
+            }
+            ++it;
+        }
+        m_binding_cv.notify_all();
+    }
+
 #   if MDBXC_SYNC_ENABLED
     inline void Connection::attach_sync_capture(sync::ISyncCaptureSink* sink) {
         std::lock_guard<std::mutex> locker(m_mdbx_mutex);
@@ -1145,6 +1276,7 @@ namespace mdbxc {
             }
             if (rc == MDBX_SUCCESS) {
                 m_env = nullptr;
+                m_bindings.clear();
                 m_shutdown_requested = false;
 #           if MDBXC_SYNC_ENABLED
                 m_suppressions.clear();

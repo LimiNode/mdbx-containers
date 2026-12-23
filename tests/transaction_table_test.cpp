@@ -1,0 +1,382 @@
+#include "test_assert.hpp"
+#include <mdbx_containers/KeyValueTable.hpp>
+#include <mdbx_containers/TableSequence.hpp>
+using ByteKV = mdbxc::KeyValueTable<std::string, std::string>;
+using UIntKV = mdbxc::KeyValueTable<std::uint64_t, std::string>;
+
+#include <atomic>
+#include <cstdint>
+#include <exception>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+
+using namespace mdbxc;
+using Table = KeyValueTable<std::string, std::string>;
+
+MappedBytes bytes(const std::string& value) {
+    return MappedBytes{reinterpret_cast<const unsigned char*>(value.data()), value.size()};
+}
+
+std::string copy(MappedBytes value) {
+    return value.size ? std::string(reinterpret_cast<const char*>(value.data), value.size) : std::string();
+}
+
+template<class Fn>
+void invalid(Fn run) {
+    bool refused = false;
+    try { run(); } catch (const std::invalid_argument&) { refused = true; }
+    MDBXC_TEST_ASSERT(refused);
+}
+
+template<class Fn>
+void expect_code(int code, Fn run) {
+    bool refused = false;
+    try { run(); } catch (const MdbxException& error) { refused = error.error_code() == code; }
+    MDBXC_TEST_ASSERT(refused);
+}
+
+void publication(const std::shared_ptr<Connection>& conn) {
+    Table side(conn, "sequence");
+    TableSequence counter(side);
+    for (const auto& name : {std::string(), std::string("a\0b", 3), std::string("_mdbxc_reserved")}) {
+        auto write = conn->transaction();
+        invalid([&conn, &name, &write] { ByteKV::create_only(conn, name, write); });
+        MDBXC_TEST_ASSERT(!write.is_active_on_this_thread());
+        write.rollback();
+    }
+    const std::string names[] = {"rows", "index", "meta"};
+    for (unsigned n = 0; n <= 4; ++n) {
+        auto write = conn->transaction();
+        for (unsigned i = 0; i != n && i != 3; ++i) {
+            if (n == 4 && i == 2) ByteKV::create_only(conn, names[i], write, {{"profile", "v1"}});
+            else ByteKV::create_only(conn, names[i], write);
+        }
+        invalid([&conn, &names, &write] { ByteKV::open_existing(conn, names[0], write); });
+        write.rollback();
+        auto read = conn->transaction(TransactionMode::READ_ONLY);
+        for (const auto& name : names)
+            expect_code(MDBX_NOTFOUND, [&conn, &name, &read] { ByteKV::open_existing(conn, name, read); });
+    }
+    {
+        auto failed = conn->transaction();
+        ByteKV::create_only(conn, "rows", failed);
+        expect_code(MDBX_KEYEXIST, [&conn, &failed] {
+            ByteKV::create_only(conn, "index", failed, {{"a", "1"}, {"a", "2"}});
+        });
+        MDBXC_TEST_ASSERT(!failed.is_active_on_this_thread());
+        bool refused = false;
+        try { failed.commit(); } catch (const MdbxException&) { refused = true; }
+        MDBXC_TEST_ASSERT(refused);
+    }
+    auto txn = conn->transaction();
+    ByteKV::create_only(conn, "rows", txn);
+    ByteKV::create_only(conn, "index", txn, {{"a", "old"}});
+    ByteKV::create_only(conn, "meta", txn, {{"profile", "v1"}});
+    auto moved = std::move(txn);
+    moved.commit();
+    auto read = conn->transaction(TransactionMode::READ_ONLY);
+    auto rows = ByteKV::open_existing(conn, "rows", read);
+    auto index = ByteKV::open_existing(conn, "index", read);
+    MDBXC_TEST_ASSERT(ByteKV::open_existing(conn, "meta", read).at("profile", read) == "v1");
+    MDBXC_TEST_ASSERT(index.at("a", read) == "old" && rows.count(read) == 0);
+    read.commit();
+    invalid([&conn, &read] { ByteKV::open_existing(conn, "rows", read); });
+    moved.begin();
+    expect_code(MDBX_KEYEXIST, [&conn, &moved] { ByteKV::create_only(conn, "rows", moved); });
+    moved.rollback();
+    moved.begin();
+    MDBXC_TEST_ASSERT(!index.insert_bytes(bytes("a"), bytes("lost"), moved));
+    MDBXC_TEST_ASSERT(!index.erase("missing", moved));
+    MDBXC_TEST_ASSERT(index.store_bytes(bytes("a"), bytes("new"), moved));
+    MDBXC_TEST_ASSERT(index.at("a", moved) == "new");
+    for (unsigned i = 0; i != 1024; ++i) {
+        MDBXC_TEST_ASSERT(rows.insert_bytes(bytes("a:" + std::to_string(i)), bytes("filler"), moved));
+    }
+    const std::string binary("\0\xff", 2);
+    MDBXC_TEST_ASSERT(rows.insert_bytes(bytes("p:1"), bytes(binary), moved));
+    MDBXC_TEST_ASSERT(rows.store_bytes(bytes("p:2"), MappedBytes{}, moved));
+    MDBXC_TEST_ASSERT(rows.insert_bytes(bytes("p:3"), bytes("gone"), moved));
+    MDBXC_TEST_ASSERT(rows.erase("p:3", moved));
+    MDBXC_TEST_ASSERT(rows.store_bytes(bytes("z"), bytes("z"), moved));
+    MDBXC_TEST_ASSERT(rows.insert_bytes(bytes("\xff\xff"), bytes("last"), moved));
+    MDBXC_TEST_ASSERT(rows.insert_bytes(bytes("\xff\xff\xff"), bytes("last+1"), moved));
+    moved.commit();
+    ReadBudget budget(ReadLimits{});
+    const auto visit = [](MappedBytes) { return true; };
+    MDBXC_TEST_ASSERT(rows.with_bytes(bytes("z"), budget, visit, moved) == ReadStatus::InvalidTransaction);
+    moved.begin();
+    ReadBudget fresh(ReadLimits{});
+    MDBXC_TEST_ASSERT(rows.with_bytes(bytes("z"), fresh, visit, moved) == ReadStatus::Complete);
+    const auto activation = moved.activation_id();
+    const auto inspect = [&rows, &moved, &budget, &visit, &binary, &conn, &counter](MappedBytes value) {
+        int refused = 0;
+        try { rows.erase("p:1", moved); } catch (const std::logic_error&) { ++refused; }
+        try { moved.commit(); } catch (const std::logic_error&) { ++refused; }
+        try { moved.rollback(); } catch (const std::logic_error&) { ++refused; }
+        try { moved.mark_uncommittable(); } catch (const std::logic_error&) { ++refused; }
+        try { counter.next(moved); } catch (const std::logic_error&) { ++refused; }
+        MDBXC_TEST_ASSERT(rows.with_bytes(bytes("z"), budget, visit, moved) == ReadStatus::InvalidTransaction);
+        invalid([&conn, &moved] { ByteKV::open_existing(conn, "rows", moved); });
+        MDBXC_TEST_ASSERT(rows.with_bytes(bytes("z"), budget, visit, moved) == ReadStatus::InvalidTransaction);
+        MDBXC_TEST_ASSERT(refused == 5 && copy(value) == binary);
+        return false;
+    };
+    MDBXC_TEST_ASSERT(rows.with_bytes(bytes("p:1"), budget, inspect, moved) == ReadStatus::Stopped);
+    MDBXC_TEST_ASSERT(moved.is_active(activation) && budget.usage().probes == 1);
+    moved.rollback();
+}
+
+void seek(const std::shared_ptr<Connection>& conn) {
+    auto txn = conn->transaction(TransactionMode::READ_ONLY);
+    bool refused = false;
+    try { txn.mark_uncommittable(); } catch (const std::logic_error&) { refused = true; }
+    MDBXC_TEST_ASSERT(refused && txn.is_active_on_this_thread());
+    invalid([&conn, &txn] { ByteKV::create_only(conn, "absent", txn); });
+    auto rows = ByteKV::open_existing(conn, "rows", txn);
+    ReadLimits limits;
+    limits.max_probes = 3;
+    limits.max_bytes = 8;
+    limits.max_records = 2;
+    limits.max_key_bytes = 3;
+    limits.max_value_bytes = 2;
+    for (const bool reverse : {false, true}) {
+        ReadBudget budget(limits);
+        std::string keys;
+        const auto append = [&keys](MappedBytes key, MappedBytes) { keys += copy(key); return true; };
+        MDBXC_TEST_ASSERT(rows.scan_prefix(bytes("p:"), budget, append, txn, reverse) == ReadStatus::Complete);
+        MDBXC_TEST_ASSERT(keys == (reverse ? "p:2p:1" : "p:1p:2"));
+        MDBXC_TEST_ASSERT(budget.usage().bytes == 8 && budget.usage().probes == 3);
+        MDBXC_TEST_ASSERT(rows.scan_prefix(bytes("p:"), budget, append, txn) == ReadStatus::LimitExceeded);
+    }
+    ReadBudget budget(ReadLimits{});
+    std::string keys;
+    const auto stop = [&keys](MappedBytes key, MappedBytes) { keys = copy(key); return false; };
+    MDBXC_TEST_ASSERT(rows.scan_from(bytes("p:2"), budget, stop, txn, true) == ReadStatus::Stopped);
+    MDBXC_TEST_ASSERT(keys == "p:2");
+    MDBXC_TEST_ASSERT(rows.scan_from(bytes("p:2"), budget, stop, txn, true, true) == ReadStatus::Stopped);
+    MDBXC_TEST_ASSERT(keys == "p:1");
+    MDBXC_TEST_ASSERT(rows.scan_from(bytes("p:1"), budget, stop, txn, false, true) == ReadStatus::Stopped);
+    MDBXC_TEST_ASSERT(keys == "p:2");
+    MDBXC_TEST_ASSERT(rows.scan_from(bytes("p:3"), budget, stop, txn, true) == ReadStatus::Stopped);
+    MDBXC_TEST_ASSERT(keys == "p:2");
+    MDBXC_TEST_ASSERT(rows.scan_from(bytes("p:3"), budget, stop, txn) == ReadStatus::Stopped);
+    MDBXC_TEST_ASSERT(keys == "z");
+    MDBXC_TEST_ASSERT(rows.scan_prefix(bytes("\xff\xff"), budget, stop, txn, true) == ReadStatus::Stopped);
+    MDBXC_TEST_ASSERT(keys == "\xff\xff\xff");
+    MDBXC_TEST_ASSERT(rows.scan_prefix(bytes("never"), budget, stop, txn) == ReadStatus::Complete);
+    unsigned calls = 0;
+    const auto visit = [&calls](MappedBytes) { ++calls; return true; };
+    MDBXC_TEST_ASSERT(rows.with_bytes(bytes("absent"), budget, visit, txn) == ReadStatus::NotFound);
+    limits.max_bytes = 4;
+    ReadBudget too_small(limits);
+    MDBXC_TEST_ASSERT(rows.with_bytes(bytes("p:1"), too_small, visit, txn) == ReadStatus::LimitExceeded);
+    MDBXC_TEST_ASSERT(too_small.exhausted() && calls == 0 && too_small.usage().bytes == 0);
+    limits.max_bytes = 5;
+    ReadBudget exact(limits);
+    MDBXC_TEST_ASSERT(rows.with_bytes(bytes("p:1"), exact, visit, txn) == ReadStatus::Complete);
+    MDBXC_TEST_ASSERT(rows.with_bytes(bytes("p:2"), exact, visit, txn) == ReadStatus::LimitExceeded);
+    MDBXC_TEST_ASSERT(exact.usage().bytes == 5 && calls == 1);
+    txn.commit();
+    MDBXC_TEST_ASSERT(rows.with_bytes(bytes("z"), budget, visit, txn) == ReadStatus::InvalidTransaction);
+    txn.begin();
+    MDBXC_TEST_ASSERT(rows.with_bytes(bytes("z"), budget, visit, txn) == ReadStatus::Complete);
+}
+
+int reverse_order(const MDBX_val* left, const MDBX_val* right) noexcept {
+    return mdbx_get_keycmp(MDBX_DB_DEFAULTS)(right, left);
+}
+
+void custom_after_failed_create(const std::shared_ptr<Connection>& conn, const std::string& name, int method) {
+    {
+        auto write = conn->transaction();
+        ByteKV::create_only(conn, name, write);
+        if (method == 0) write.rollback();
+        if (method == 1) {
+            write.mark_uncommittable();
+            MDBXC_TEST_ASSERT(!write.is_active_on_this_thread() && write.handle());
+            bool failed = false;
+            try { write.commit(); } catch (const MdbxException&) { failed = true; }
+            MDBXC_TEST_ASSERT(failed && !write.is_active_on_this_thread());
+        }
+        // method 2 discards the guard.
+    }
+    auto write = conn->transaction();
+    MDBXC_TEST_ASSERT(conn->inspect_table(name, write).status == TableStatus::Missing);
+    MDBX_dbi dbi;
+#   ifdef _MSC_VER
+#       pragma warning(push)
+#       pragma warning(disable: 4996)
+#   elif defined(__GNUC__)
+#       pragma GCC diagnostic push
+#       pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#   endif
+    check_mdbx(mdbx_dbi_open_ex(write.handle(), name.c_str(), MDBX_CREATE, &dbi, reverse_order, nullptr),
+               "Open native custom-order table");
+#   ifdef _MSC_VER
+#       pragma warning(pop)
+#   elif defined(__GNUC__)
+#       pragma GCC diagnostic pop
+#   endif
+    invalid([&conn, &name, &write] { ByteKV::open_existing(conn, name, write); });
+    write.commit();
+    Table ordinary(conn, name, MDBX_DB_DEFAULTS);
+    ordinary.insert("a", "1");
+    ordinary.insert("b", "2");
+    auto read = conn->transaction(TransactionMode::READ_ONLY);
+    MDBXC_TEST_ASSERT(conn->inspect_table(name, read).status == TableStatus::FlagsMatch);
+    expect_code(MDBX_INCOMPATIBLE, [&conn, &name, &read] { ByteKV::open_existing(conn, name, read); });
+    for (const bool reverse : {false, true}) {
+        ReadBudget budget(ReadLimits{});
+        std::string keys;
+        const auto append = [&keys](MappedBytes k, MappedBytes) { keys += copy(k); return true; };
+        MDBXC_TEST_ASSERT(ordinary.scan_prefix(bytes("a"), budget, append, read, reverse) == ReadStatus::Complete);
+        MDBXC_TEST_ASSERT(keys == "a" && budget.usage().probes == 3);
+    }
+    MDBXC_TEST_ASSERT(ordinary.at("a", read) == "1");
+    char a = 'a', b = 'b';
+    MDBX_val ka{&a, 1}, kb{&b, 1};
+    MDBXC_TEST_ASSERT(mdbx_cmp(read.handle(), dbi, &ka, &kb) > 0);
+}
+
+void aliases(const std::shared_ptr<Connection>& conn) {
+    auto read = conn->transaction(TransactionMode::READ_ONLY);
+    auto rows = ByteKV::open_existing(conn, "rows", read);
+    read.commit();
+    conn->begin();
+    auto stale = conn->current_txn();
+    const auto old_id = stale->activation_id();
+    stale->commit();
+    MDBXC_TEST_ASSERT(!conn->current_txn());
+    conn->begin();
+    const auto current = conn->current_txn();
+    MDBXC_TEST_ASSERT(current && current != stale && !current->is_active(old_id));
+    bool refused = false;
+    try { stale->begin(); } catch (const std::exception&) { refused = true; }
+    MDBXC_TEST_ASSERT(refused && conn->current_txn() == current);
+    ReadBudget budget(ReadLimits{});
+    const auto visit = [](MappedBytes) { return true; };
+    MDBXC_TEST_ASSERT(rows.with_bytes(bytes("z"), budget, visit, *stale) == ReadStatus::InvalidTransaction);
+    MDBXC_TEST_ASSERT(rows.with_bytes(bytes("z"), budget, visit, *current) == ReadStatus::Complete);
+    stale.reset();
+    MDBXC_TEST_ASSERT(conn->current_txn() == current && current->is_active_on_this_thread());
+    conn->rollback();
+    MDBXC_TEST_ASSERT(!conn->current_txn());
+}
+
+void provenance(const std::shared_ptr<Connection>& conn) {
+    Table wrapper(conn, "typed");
+    KeyValueTable<std::uint64_t, std::string> ints(conn, "numbers");
+    KeyValueTable<std::uint32_t, std::string> narrow(conn, "narrow");
+    wrapper.insert("key", "value");
+    ints.insert(42, "forty-two");
+    narrow.insert(42, "small");
+    auto read = conn->transaction(TransactionMode::READ_ONLY);
+    const auto count = conn->named_table_count(read);
+    const auto info = conn->inspect_table_for<std::uint64_t>("numbers", read);
+    MDBXC_TEST_ASSERT(info.status == TableStatus::FlagsMatch && info.entries == 1);
+    MDBXC_TEST_ASSERT(conn->inspect_table_for<std::string>("numbers", read).status == TableStatus::Incompatible);
+    MDBXC_TEST_ASSERT(conn->inspect_table_for<std::string>("typed", read).status == TableStatus::FlagsMatch);
+    MDBXC_TEST_ASSERT(conn->inspect_table_for<std::uint64_t>("absent", read).status == TableStatus::Missing);
+    // Narrow integer tables match the catalog flags but not a strict 64-bit binding.
+    MDBXC_TEST_ASSERT(conn->inspect_table_for<std::uint64_t>("narrow", read).status == TableStatus::FlagsMatch);
+    MDBXC_TEST_ASSERT(conn->named_table_count(read) == count);
+    MDBXC_TEST_ASSERT(ByteKV::open_existing(conn, "typed", read).count(read) == 1);
+    expect_code(MDBX_INCOMPATIBLE, [&conn, &read] { ByteKV::open_existing(conn, "numbers", read); });
+    expect_code(MDBX_INCOMPATIBLE, [&conn, &read] { UIntKV::open_existing(conn, "narrow", read); });
+    auto numbers = UIntKV::open_existing(conn, "numbers", read);
+    ReadBudget budget(ReadLimits{});
+    std::string seen;
+    const auto visit = [&seen](MappedBytes v) { seen = copy(v); };
+    MDBXC_TEST_ASSERT(numbers.with_value_view(42, budget, visit, read) == ReadStatus::Complete);
+    MDBXC_TEST_ASSERT(seen == "forty-two" && budget.usage().bytes == sizeof(std::uint64_t) + 9);
+    MDBXC_TEST_ASSERT(numbers.with_value_view(43, budget, visit, read) == ReadStatus::NotFound);
+}
+
+void committed_profile(const std::shared_ptr<Connection>& conn) {
+    auto old = conn->transaction(TransactionMode::READ_ONLY);
+    std::exception_ptr writer_error;
+    std::thread writer([&conn, &writer_error] {
+        try {
+            auto txn = conn->transaction();
+            ByteKV::create_only(conn, "fresh_profile", txn, {{"marker", "v1"}});
+            ByteKV::create_only(conn, "fresh_rows", txn);
+            txn.commit();
+        } catch (...) {
+            writer_error = std::current_exception();
+        }
+    });
+    writer.join();
+    if (writer_error) std::rethrow_exception(writer_error);
+    expect_code(MDBX_NOTFOUND, [&conn, &old] { ByteKV::open_existing(conn, "fresh_profile", old); });
+    expect_code(MDBX_NOTFOUND, [&conn, &old] { ByteKV::open_existing(conn, "fresh_rows", old); });
+    old.commit();
+    old.begin();
+    MDBXC_TEST_ASSERT(ByteKV::open_existing(conn, "fresh_profile", old).at("marker", old) == "v1");
+    MDBXC_TEST_ASSERT(ByteKV::open_existing(conn, "fresh_rows", old).count(old) == 0);
+    old.commit();
+}
+
+void simultaneous_open(const Config& config) {
+    auto conn = Connection::create(config);
+    std::atomic<int> ready(0);
+    std::exception_ptr errors[2];
+    const auto action = [&conn, &ready, &errors](unsigned i) {
+        try {
+            auto txn = conn->transaction(TransactionMode::READ_ONLY);
+            ++ready;
+            while (ready.load() < 2) std::this_thread::yield();
+            auto rows = ByteKV::open_existing(conn, "typed", txn);
+            MDBXC_TEST_ASSERT(rows.count(txn) == 1);
+        } catch (...) {
+            errors[i] = std::current_exception();
+            ready.store(2);
+        }
+    };
+    std::thread a(action, 0), b(action, 1);
+    a.join();
+    b.join();
+    for (const auto& error : errors) if (error) std::rethrow_exception(error);
+}
+
+} // namespace
+
+int main() {
+    using mdbxc::MdbxException;
+    using mdbxc::StorageFailure;
+    for (int code : {MDBX_MAP_FULL, MDBX_TXN_FULL, MDBX_DBS_FULL})
+        MDBXC_TEST_ASSERT(MdbxException("capacity", code).failure() == StorageFailure::Capacity);
+    for (int code : {MDBX_CORRUPTED, MDBX_PAGE_NOTFOUND, MDBX_INVALID})
+        MDBXC_TEST_ASSERT(MdbxException("corrupt", code).failure() == StorageFailure::Corrupt);
+    for (int code : {MDBX_INCOMPATIBLE, MDBX_VERSION_MISMATCH})
+        MDBXC_TEST_ASSERT(MdbxException("schema", code).failure() == StorageFailure::Incompatible);
+    MDBXC_TEST_ASSERT(MdbxException("other").failure() == StorageFailure::Other);
+    mdbxc::Config config;
+    config.pathname = "data/transaction-table.mdbx";
+    config.max_dbs = 16;
+    config.track_table_bindings = true;
+    {
+        const auto conn = mdbxc::Connection::create(config);
+        publication(conn);
+        seek(conn);
+        aliases(conn);
+        provenance(conn);
+        committed_profile(conn);
+        custom_after_failed_create(conn, "rolled-back", 0);
+        custom_after_failed_create(conn, "failed", 1);
+        custom_after_failed_create(conn, "discarded", 2);
+    }
+    config.read_only = true;
+    seek(mdbxc::Connection::create(config));
+    simultaneous_open(config);
+    config.track_table_bindings = false;
+    auto conn = mdbxc::Connection::create(config);
+    Table ordinary(conn, "typed");
+    auto read = conn->transaction(mdbxc::TransactionMode::READ_ONLY);
+    expect_code(MDBX_INCOMPATIBLE, [&conn, &read] { ByteKV::open_existing(conn, "typed", read); });
+    MDBXC_TEST_ASSERT(ordinary.at("key", read) == "value");
+}

@@ -3094,10 +3094,8 @@ namespace sync {
                         entry.dbi_name);
                 }
                 MDBX_dbi dbi = 0;
-                int rc = mdbx_dbi_open(txn.handle(), entry.dbi_name.c_str(),
-                                       existing.flags, &dbi);
-                check_mdbx(rc, "full snapshot failed to open DBI '" +
-                            entry.dbi_name + "'");
+                int rc = m_conn->open_sync_user_dbi(txn.handle(), entry.dbi_name, existing.flags, dbi);
+                check_mdbx(rc, "full snapshot failed to open DBI '" + entry.dbi_name + "'");
 
                 append_full_snapshot_operation(*session, materialization_budget,
                     entry.dbi_name, actual_flags, ChangeOpType::ClearTable,
@@ -4213,11 +4211,11 @@ namespace sync {
             return true;
         }
 
-        static bool open_existing_user_dbi(MDBX_txn* txn,
-                                           const std::string& name,
-                                           std::uint32_t dbi_flags,
-                                           MDBX_dbi& dbi,
-                                           int& error_code) {
+        bool open_existing_user_dbi(MDBX_txn* txn,
+                                    const std::string& name,
+                                    std::uint32_t dbi_flags,
+                                    MDBX_dbi& dbi,
+                                    int& error_code) const {
             error_code = MDBX_SUCCESS;
             const std::uint32_t open_dbi_flags = persistent_dbi_flags(dbi_flags);
             const auto existing = dbi_detail::lookup_named_dbi(txn, name);
@@ -4234,7 +4232,7 @@ namespace sync {
                 error_code = MDBX_INCOMPATIBLE;
                 return false;
             }
-            const int rc = mdbx_dbi_open(txn, name.c_str(), existing.flags, &dbi);
+            const int rc = m_conn->open_sync_user_dbi(txn, name, existing.flags, dbi);
             if (rc == MDBX_INCOMPATIBLE || rc == MDBX_EINVAL) {
                 dbi = 0;
                 error_code = rc;
@@ -4258,10 +4256,10 @@ namespace sync {
             return info.found && info.stat.ms_entries != 0u;
         }
 
-        static bool preflight_batch_user_dbis(MDBX_txn* txn,
-                                              const std::vector<BatchDbiFlags>& dbis,
-                                              std::unordered_map<std::string, MDBX_dbi>& cache,
-                                              ApplyOutcome* outcome) {
+        bool preflight_batch_user_dbis(MDBX_txn* txn,
+                                       const std::vector<BatchDbiFlags>& dbis,
+                                       std::unordered_map<std::string, MDBX_dbi>& cache,
+                                       ApplyOutcome* outcome) const {
             for (std::vector<BatchDbiFlags>::const_iterator it = dbis.begin();
                  it != dbis.end(); ++it) {
                 MDBX_dbi dbi = 0;
@@ -4638,10 +4636,10 @@ namespace sync {
             return cur;
         }
 
-        static MDBX_dbi resolve_user_dbi(MDBX_txn* txn,
-                                         const std::string& name,
-                                         std::uint32_t dbi_flags,
-                                         std::unordered_map<std::string, MDBX_dbi>& cache) {
+        MDBX_dbi resolve_user_dbi(MDBX_txn* txn,
+                                  const std::string& name,
+                                  std::uint32_t dbi_flags,
+                                  std::unordered_map<std::string, MDBX_dbi>& cache) const {
             auto it = cache.find(name);
             if (it != cache.end() && it->second != 0) {
                 return it->second;
@@ -4650,7 +4648,7 @@ namespace sync {
             const std::uint32_t open_dbi_flags = persistent_dbi_flags(dbi_flags);
             const MDBX_db_flags_t open_flags = static_cast<MDBX_db_flags_t>(
                 open_dbi_flags | static_cast<std::uint32_t>(MDBX_CREATE));
-            int rc = mdbx_dbi_open(txn, name.c_str(), open_flags, &dbi);
+            int rc = m_conn->open_sync_user_dbi(txn, name, open_flags, dbi);
             if (rc == MDBX_INCOMPATIBLE &&
                 (open_dbi_flags & static_cast<std::uint32_t>(MDBX_INTEGERKEY)) == 0) {
                 // Compatibility path for batches produced before dbi_flags
@@ -4659,20 +4657,20 @@ namespace sync {
                 const MDBX_db_flags_t integer_flags = static_cast<MDBX_db_flags_t>(
                     static_cast<std::uint32_t>(open_flags) |
                     static_cast<std::uint32_t>(MDBX_INTEGERKEY));
-                rc = mdbx_dbi_open(txn, name.c_str(), integer_flags, &dbi);
+                rc = m_conn->open_sync_user_dbi(txn, name, integer_flags, dbi);
             }
             check_mdbx(rc, "SyncEngine: failed to open user DBI '" + name + "'");
             cache[name] = dbi;
             return dbi;
         }
 
-        static void apply_lww_one_op(
+        void apply_lww_one_op(
                 MDBX_txn* txn,
                 const ChangeOp& op,
                 const NodeId& origin,
                 std::uint64_t sequence,
                 std::unordered_map<std::string, MDBX_dbi>& cache,
-                IdentityIndexStore& identity_index) {
+                IdentityIndexStore& identity_index) const {
             IdentityIndexValue current;
             if (identity_index.get(txn, op.dbi_name, op.storage_key, current)) {
                 if (op.revision_key < current.revision_key) return;
@@ -4754,9 +4752,9 @@ namespace sync {
             return true;
         }
 
-        static void apply_one_op(MDBX_txn* txn,
-                                 const ChangeOp& op,
-                                 std::unordered_map<std::string, MDBX_dbi>& cache) {
+        void apply_one_op(MDBX_txn* txn,
+                          const ChangeOp& op,
+                          std::unordered_map<std::string, MDBX_dbi>& cache) const {
             MDBX_dbi dbi = resolve_user_dbi(txn, op.dbi_name, op.dbi_flags, cache);
             switch (op.op_type) {
                 case ChangeOpType::Put: {

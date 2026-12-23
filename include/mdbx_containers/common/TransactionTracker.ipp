@@ -71,6 +71,14 @@ namespace mdbxc {
     }
 
 #if MDBXC_SYNC_ENABLED
+    inline bool TransactionTracker::managed_binding_owner(MDBX_txn* txn, WriterBindings*& writer) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        const auto it = m_thread_txns.find(std::this_thread::get_id());
+        if (!txn || it == m_thread_txns.end() || it->second != txn) return false;
+        writer = m_bound_writer == txn ? &m_writer_bindings : nullptr;
+        return true;
+    }
+
     inline void TransactionTracker::retire_writer(MDBX_txn* txn) noexcept {
         std::lock_guard<std::mutex> lock(m_mutex);
         auto it = m_thread_txns.find(std::this_thread::get_id());
@@ -90,7 +98,10 @@ namespace mdbxc {
                 bool matches = it->second == expected_txn;
 #               if MDBXC_SYNC_ENABLED
                 if (!it->second) matches = m_bound_writer == expected_txn;
-                if (matches && m_bound_writer == expected_txn) m_bound_writer = nullptr;
+                if (matches && m_bound_writer == expected_txn) {
+                    m_writer_bindings = WriterBindings{};
+                    m_bound_writer = nullptr;
+                }
 #               endif
                 if (!matches) return;
                 m_thread_txns.erase(it);

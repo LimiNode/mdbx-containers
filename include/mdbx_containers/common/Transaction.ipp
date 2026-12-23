@@ -100,6 +100,7 @@ namespace mdbxc {
     }
 
     inline void Transaction::release() noexcept {
+        finish_bindings(false);
         TransactionTracker* registry = m_registry;
         MDBX_txn* txn = m_txn;
         const TransactionMode mode = m_mode;
@@ -140,6 +141,10 @@ namespace mdbxc {
         m_txn = other.m_txn;
         m_mode = other.m_mode;
         m_activation = other.m_activation;
+#       if !MDBXC_SYNC_ENABLED
+        m_pending_bindings = other.m_pending_bindings;
+        other.m_pending_bindings = false;
+#       endif
         m_handle_registered = other.m_handle_registered;
 
         other.m_registry = nullptr;
@@ -179,6 +184,11 @@ namespace mdbxc {
             }
             const auto activation = detail::next_transaction_activation();
             m_registry->bind_txn(m_txn, m_mode == TransactionMode::WRITABLE);
+#           if MDBXC_SYNC_ENABLED
+            if (m_mode == TransactionMode::WRITABLE) {
+                m_registry->m_writer_bindings.activation = static_cast<std::uint64_t>(activation);
+            }
+#           endif
             m_activation = activation;
         } catch (...) {
             if (new_handle && m_txn) {
@@ -198,6 +208,7 @@ namespace mdbxc {
     inline void Transaction::finish_writer(bool discard) noexcept {
         // A terminal result consumes the handle even on error. Keep its slot
         // reserved through discard, but never expose the old activation again.
+        finish_bindings(!discard);
         MDBX_txn* txn = m_txn;
         m_txn = nullptr;
         m_activation = TransactionActivationId::Inactive;
@@ -213,6 +224,14 @@ namespace mdbxc {
 #       endif
         safe_unbind_txn(m_registry, txn);
         safe_unregister_txn_handle(m_registry);
+    }
+
+    inline void Transaction::mark_uncommittable() {
+        detail::reject_mapped_read_reentry();
+        if (m_mode != TransactionMode::WRITABLE || !is_active_on_this_thread()) {
+            throw std::logic_error("An active local writer is required");
+        }
+        check_mdbx(mdbx_txn_break(m_txn), "Mark writable transaction abort-only");
     }
 
     inline void Transaction::commit() {
