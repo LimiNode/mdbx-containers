@@ -180,6 +180,7 @@
             if (name.empty() || name.find('\0') != std::string::npos || is_reserved_dbi_name(name))
                 throw std::invalid_argument("Invalid application table name");
             m_connection = std::move(conn);
+            m_generation = m_connection->environment_generation();
             m_name = name;
             checked_external_txn(txn.handle());
             const auto flags = get_mdbx_flags<KeyT>();

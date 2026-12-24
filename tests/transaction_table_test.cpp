@@ -25,6 +25,7 @@ struct Publication {
     bool observed_wait = false;
 };
 thread_local Publication* checkpoint = nullptr;
+thread_local bool report_close_error = false;
 const auto timeout = std::chrono::seconds(10);
 
 } // namespace
@@ -44,6 +45,11 @@ void before_binding_wait_for_test() noexcept {
     if (!checkpoint) return;
     checkpoint->reader_waiting.set_value();
     checkpoint = nullptr; // A spurious wakeup must not signal twice.
+}
+
+int after_environment_close_for_test() noexcept {
+    // The real handle has been released, as on a final flush failure.
+    return report_close_error ? MDBX_EIO : MDBX_SUCCESS;
 }
 
 } // namespace detail
@@ -455,6 +461,98 @@ void accede(Config config) {
     }
 }
 
+void reconnect_reordered(Config config) {
+    config.pathname = "data/reordered.mdbx";
+    auto conn = Connection::create(config);
+    Table a(conn, "A"), b(conn, "B");
+    a.insert("id", "A");
+    b.insert("id", "B");
+    auto completed = conn->transaction();
+    completed.commit();
+    auto moved = std::move(completed);
+    bool moved_from_refused = false;
+    try { completed.begin(); } catch (const std::logic_error&) { moved_from_refused = true; }
+    MDBXC_TEST_ASSERT(moved_from_refused && !completed.handle());
+    moved.begin();
+    moved.rollback();
+    conn->begin();
+    auto manual = conn->current_txn();
+    conn->commit();
+    TableSequence ids(a);
+    auto strict = [conn] {
+        auto read = conn->transaction(TransactionMode::READ_ONLY);
+        return Table::open_existing(conn, "A", read);
+    }();
+    conn->connect(); // An idempotent connect must not invalidate live tables.
+    {
+        auto read = conn->transaction(TransactionMode::READ_ONLY);
+        expect_code(MDBX_BUSY, [&conn] { conn->disconnect(); });
+        MDBXC_TEST_ASSERT(strict.at("id", read) == "A" && ids.current(read) == 0);
+    }
+
+    conn->disconnect();
+    MDBXC_TEST_ASSERT(!a.is_connected() && !strict.is_connected());
+    invalid([&moved] { moved.begin(); });
+    a.connect(); // Reopens the connection, not this table's DBI.
+    MDBXC_TEST_ASSERT(conn->is_connected() && !a.is_connected());
+    invalid([&moved] { moved.begin(); });
+    invalid([&manual] { manual->begin(); });
+    Table fresh_b(conn, "B", MDBX_DB_DEFAULTS), fresh_a(conn, "A", MDBX_DB_DEFAULTS);
+    MDBXC_TEST_ASSERT(fresh_a.is_connected() && !a.is_connected() && !strict.is_connected());
+    invalid([&a] { a.at("id"); });
+    invalid([&b] { b.erase("id"); });
+    invalid([&a] { a.begin(); });
+    invalid([&a] { a.disconnect(); });
+    bool called = false;
+    invalid([&strict, &called] { strict.execute_in_transaction([&called] { called = true; }); });
+    ReadBudget budget(ReadLimits{});
+    std::string out;
+    MDBXC_TEST_ASSERT(strict.find_bounded("id", out, budget) == ReadStatus::InvalidTransaction);
+    MDBXC_TEST_ASSERT(!called && out.empty() && budget.usage().probes == 0);
+    {
+        auto write = conn->transaction();
+        invalid([&strict, &write] { strict.at("id", write); });
+        invalid([&a, &write] { a.insert_or_assign("id", "wrong", write.handle()); });
+        invalid([&strict, &write] { strict.store_bytes(bytes("id"), bytes("wrong"), write); });
+        invalid([&ids, &write] { ids.next(write.handle()); });
+        const auto visit = [&called](MappedBytes) { called = true; return true; };
+        MDBXC_TEST_ASSERT(strict.with_bytes(bytes("id"), budget, visit, write) == ReadStatus::InvalidTransaction);
+        MDBXC_TEST_ASSERT(!called && budget.usage().probes == 0);
+        MDBXC_TEST_ASSERT(TableSequence(fresh_b).current(write) == 0);
+        write.commit();
+    }
+    conn->begin();
+    invalid([&a] { a.clear(); });
+    invalid([&a] { a.commit(); });
+    invalid([&a] { a.rollback(); });
+    conn->commit();
+    MDBXC_TEST_ASSERT(fresh_a.at("id") == "A" && fresh_b.at("id") == "B");
+
+    conn->shutdown();
+    config.read_only = true;
+    conn->connect(config);
+    auto read = conn->transaction(TransactionMode::READ_ONLY);
+    invalid([&fresh_b, &read] { fresh_b.at("id", read); });
+    invalid([&a, &read] { a.at("id", read); });
+    MDBXC_TEST_ASSERT(Table::open_existing(conn, "A", read).at("id", read) == "A");
+}
+
+void terminal_close_error(const Config& config) {
+    auto conn = Connection::create(config);
+    Table stale(conn, "typed", MDBX_DB_DEFAULTS);
+    auto writer = conn->transaction();
+    writer.commit();
+    report_close_error = true;
+    expect_code(MDBX_EIO, [&conn] { conn->disconnect(); });
+    report_close_error = false;
+    MDBXC_TEST_ASSERT(!conn->is_connected() && !stale.is_connected());
+    conn->connect();
+    Table fresh(conn, "typed", MDBX_DB_DEFAULTS);
+    invalid([&writer] { writer.begin(); });
+    invalid([&stale] { stale.at("key"); });
+    MDBXC_TEST_ASSERT(fresh.at("key") == "value");
+}
+
 void reconnect_without_tracking(const Config& config) {
     auto conn = Connection::create(config);
     {
@@ -528,6 +626,8 @@ int main() {
         custom_after_failed_create(conn, "terminal", CreateEnd::CommitFailure);
     }
     accede(config);
+    terminal_close_error(config);
+    reconnect_reordered(config);
     config.read_only = true;
     seek(mdbxc::Connection::create(config));
     simultaneous_open(config);

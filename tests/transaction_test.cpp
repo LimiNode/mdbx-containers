@@ -361,6 +361,9 @@ int main() {
         shutdown_cfg.relative_to_exe = false;
 
         auto shutdown_conn = mdbxc::Connection::create(shutdown_cfg);
+        mdbxc::KeyValueTable<int, int> table(shutdown_conn, "shutdown");
+        auto restart = shutdown_conn->transaction();
+        restart.rollback();
 
         std::mutex sync_mutex;
         std::condition_variable sync_cv;
@@ -369,7 +372,7 @@ int main() {
         bool worker_done = false;
 
         std::thread worker(
-            [shutdown_conn, &sync_mutex, &sync_cv,
+            [shutdown_conn, &table, &sync_mutex, &sync_cv,
              &worker_started, &worker_finish, &worker_done]() {
                 shutdown_conn->begin(mdbxc::TransactionMode::WRITABLE);
                 {
@@ -385,6 +388,8 @@ int main() {
                     });
                 }
 
+                // A timed-out shutdown still permits the admitted transaction.
+                MDBXC_TEST_ASSERT(table.empty());
                 shutdown_conn->rollback();
                 {
                     std::lock_guard<std::mutex> lock(sync_mutex);
@@ -402,7 +407,7 @@ int main() {
 
         bool closed = shutdown_conn->shutdown_for(std::chrono::milliseconds(50));
         MDBXC_TEST_ASSERT(!closed);
-        MDBXC_TEST_ASSERT(shutdown_conn->is_connected());
+        MDBXC_TEST_ASSERT(shutdown_conn->is_connected() && table.is_connected());
 
         bool new_txn_blocked = false;
         try {
@@ -427,12 +432,20 @@ int main() {
         }
         worker.join();
 
+        // The worker has left, but shutdown has not yet been retried.
+        bool restart_blocked = false;
+        try {
+            restart.begin();
+        } catch (const std::logic_error&) {
+            restart_blocked = true;
+        }
+        MDBXC_TEST_ASSERT(restart_blocked && !restart.handle());
         closed = shutdown_conn->shutdown_for(std::chrono::seconds(2));
         MDBXC_TEST_ASSERT(closed);
         MDBXC_TEST_ASSERT(!shutdown_conn->is_connected());
 
         shutdown_conn->connect();
-        MDBXC_TEST_ASSERT(shutdown_conn->is_connected());
+        MDBXC_TEST_ASSERT(shutdown_conn->is_connected() && !table.is_connected());
         shutdown_conn->shutdown();
         MDBXC_TEST_ASSERT(!shutdown_conn->is_connected());
     }

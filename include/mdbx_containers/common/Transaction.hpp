@@ -56,6 +56,9 @@ namespace mdbxc {
         /// the MDBX environment.
         ///
         /// Already active guards retain their current activation.
+        /// A completed managed writer can restart only on its original open environment.
+        /// \throws std::invalid_argument on a managed writer from a closed environment.
+        /// \throws std::logic_error on a moved-from guard or a writer restart during shutdown.
         /// \throws MdbxException if native begin or renew fails.
         /// \throws std::overflow_error on local activation ID exhaustion.
         /// \warning The started MDBX transaction is owned by the calling thread.
@@ -161,11 +164,12 @@ namespace mdbxc {
             m_registry->on_bindings_finished(static_cast<std::uint64_t>(m_activation), committed);
         }
         bool            m_handle_registered = false; ///< Tracker owns a live or opening handle slot.
+        std::uint64_t   m_generation = 0; ///< Original managed environment; zero for raw trackers.
 
         Transaction(TransactionTracker* registry,
                     MDBX_env* env,
                     TransactionMode mode,
-                    bool handle_reserved);
+                    std::uint64_t generation);
 
         /// \brief Retires a consumed writer before reporting any native error.
         /// \param discard Drop pending capture before admitting another writer.

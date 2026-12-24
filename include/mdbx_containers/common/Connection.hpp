@@ -5,6 +5,7 @@
 /// \file Connection.hpp
 /// \brief Manages an MDBX database connection using a provided configuration.
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -158,6 +159,8 @@ namespace mdbxc {
         /// \brief Disconnects from the MDBX environment and releases resources.
         /// \throws MdbxException if closing the environment fails.
         /// \throws MdbxException with MDBX_BUSY if any transaction handle is open.
+        /// \note Only MDBX_BUSY preserves the environment. Even a final flush
+        /// error retires its tables, sequences and completed writer guards.
         /// \warning Lifecycle-only. Call after all concurrent table activity,
         /// transactions, and MDBX cursors have ended. This method does not wait
         /// for worker threads and does not abort transactions owned by another
@@ -410,6 +413,20 @@ namespace mdbxc {
                                    bool* pending, MDBX_db_flags_t flags, bool strict, MDBX_dbi& dbi);
         void on_bindings_finished(std::uint64_t creator, bool committed) noexcept override;
 
+        // A DBI number (even the environment address) can be reused after close.
+        // Shutdown can retire the generation before automatic transaction admission.
+        std::atomic<std::uint64_t> m_environment_generation{1};
+        std::uint64_t environment_generation() const noexcept {
+            return m_environment_generation.load(std::memory_order_relaxed);
+        }
+        void require_table_generation(std::uint64_t generation) const {
+            if (generation != environment_generation()) {
+                throw std::invalid_argument("Stale table binding; reopen the table after disconnect");
+            }
+        }
+        void reserve_writer_restart(std::uint64_t generation) override;
+        MDBX_env* reserve_transaction(std::uint64_t generation = 0);
+
         MDBX_env *m_env = nullptr;          ///< Pointer to the MDBX environment handle.
         mutable std::mutex m_mdbx_mutex;    ///< Protects lifecycle state and manual transaction map.
         std::unordered_map<std::thread::id, std::shared_ptr<Transaction>> m_transactions;
@@ -429,9 +446,8 @@ namespace mdbxc {
         /// \brief Initializes the MDBX environment.
         void initialize();
         
-        /// \brief Safely closes the environment and aborts tracked transactions if needed.
-        /// \param use_throw If true, throw on error; otherwise suppress exceptions.
-        void cleanup(bool use_throw = true);
+        /// \brief Close under the lifecycle lock. Only MDBX_BUSY retains the handle.
+        int cleanup();
 
         /// \brief Marks the connection as shutting down.
         /// \return true if the connection is open and needs waiting/closing.

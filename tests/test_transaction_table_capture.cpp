@@ -80,6 +80,22 @@ void exercise() {
         txn.commit();
     }
     const auto conn = Connection::create(cfg);
+    ByteKV stale(conn, "bytes", MDBX_DB_DEFAULTS);
+    conn->disconnect();
+    conn->connect();
+    {
+        sync::ThreadLocalChangeAccumulator sink(conn);
+        sync::SyncCaptureScope capture(conn, sink);
+        auto txn = conn->transaction();
+        bool refused = false;
+        try {
+            stale.store_bytes(bytes(key), bytes("wrong"), txn);
+        } catch (const std::invalid_argument&) {
+            refused = true;
+        }
+        MDBXC_TEST_ASSERT(refused);
+        txn.commit(); // No mutation and no fourth batch, even on commit.
+    }
     sync::ChangeLogStore log(conn->env_handle());
     {
         auto txn = conn->transaction();

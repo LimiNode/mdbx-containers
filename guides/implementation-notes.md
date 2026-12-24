@@ -73,6 +73,15 @@ is header-only and template-heavy.
 - `Connection::disconnect()` is strict: close only when no transaction handles
   remain. It must not abort/reset transactions owned by another thread; return
   a clear `MDBX_BUSY` failure instead.
+- Per `mdbx_env_close_ex()`, only `MDBX_BUSY` retains the environment.
+  Even a final flush error retires the connection-local generation before
+  the error is reported. The generation is not a DBI number, comparator
+  proof or transaction activation. Checking it requires no DBI reopen or
+  new mutex on a table operation. It does not synchronize concurrent reconnect.
+- A completed managed writer has no live handle. Its next `begin()` must
+  check the generation and reserve a slot under the same lifecycle lock as
+  `Connection::transaction()` before calling MDBX. A reset reader keeps its
+  reservation. The owning connection must outlive all uses of its guards.
 - Do not call `shutdown()`/`shutdown_for()` from a thread that currently owns an
   active or reset transaction handle; that would wait on itself.
 - `Connection::m_mdbx_mutex` protects connection lifecycle/config state and the
