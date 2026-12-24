@@ -79,6 +79,12 @@ namespace mdbxc {
         /// \warning Must be called on the owning thread.
         void rollback();
 
+        /// \brief Mark the active local writer abort-only after an application failure.
+        /// \details Retains the handle and locks until rollback or destruction.
+        /// A broken transaction cannot be used for reads, writes or a successful commit.
+        /// \throws std::logic_error for a reader, inactive/foreign guard, or mapped read.
+        void mark_uncommittable();
+
         /// \brief Returns the internal MDBX transaction handle.
         /// \return Raw pointer (also retained across read reset), or nullptr.
         /// \warning Keep on the owning thread. Never reset, renew or end it directly.
@@ -136,6 +142,24 @@ namespace mdbxc {
         MDBX_txn*       m_txn = nullptr;            ///< MDBX transaction handle.
         TransactionMode m_mode = TransactionMode::WRITABLE; ///< Current transaction mode.
         TransactionActivationId m_activation = TransactionActivationId::Inactive;
+#       if !MDBXC_SYNC_ENABLED
+        mutable bool m_pending_bindings = false;
+#       endif
+        // Sync can also bind by native handle. Share the existing writer
+        // slot until commit/discard; without sync the guard owns this bit.
+        bool& pending_writer_bindings() const noexcept {
+#           if MDBXC_SYNC_ENABLED
+            return m_registry->m_writer_bindings.pending;
+#           else
+            return m_pending_bindings;
+#           endif
+        }
+        void finish_bindings(bool committed) noexcept {
+            if (m_mode != TransactionMode::WRITABLE || m_activation == TransactionActivationId::Inactive ||
+                !pending_writer_bindings()) return;
+            pending_writer_bindings() = false;
+            m_registry->on_bindings_finished(static_cast<std::uint64_t>(m_activation), committed);
+        }
         bool            m_handle_registered = false; ///< Tracker owns a live or opening handle slot.
 
         Transaction(TransactionTracker* registry,

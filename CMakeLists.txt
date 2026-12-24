@@ -462,6 +462,7 @@ if(MDBXC_BUILD_TESTS)
         test_sync_stress
     )
     set(MDBXC_SYNC_DISABLED_TESTS
+        transaction_table_no_sync_test
         inspection_no_sync_test
         header_sync_disabled_test
         bounded_read_no_sync_test
@@ -545,6 +546,7 @@ if(MDBXC_BUILD_TESTS)
     endforeach()
 
     mdbxc_add_test_target(inspection_no_sync_test tests/inspection_test.cpp)
+    mdbxc_add_test_target(transaction_table_no_sync_test tests/transaction_table_test.cpp)
     mdbxc_add_test_target(transaction_no_sync_test tests/transaction_test.cpp)
     mdbxc_add_test_target(explicit_transaction_no_sync_test tests/explicit_transaction_test.cpp)
     target_sources(transaction_test PRIVATE tests/support/transaction_consumer.cpp)
@@ -559,6 +561,12 @@ if(MDBXC_BUILD_TESTS)
 
     # Only these regression targets expose the header-only commit-failure seam.
     # Production and all other test targets call mdbx_txn_commit directly.
+    foreach(target IN ITEMS transaction_table_test transaction_table_no_sync_test)
+        target_compile_definitions(${target} PRIVATE
+            MDBXC_TEST_INJECT_TRANSACTION_COMMIT_FAILURE=1
+            MDBXC_TEST_BINDING_CHECKPOINTS=1)
+        set_tests_properties(${target} PROPERTIES TIMEOUT 60)
+    endforeach()
     target_compile_definitions(test_writer_capture_handoff PRIVATE
         MDBXC_TEST_INJECT_TRANSACTION_COMMIT_FAILURE=1)
     if(TARGET test_key_ordered_multi_value_destructive_adapter)

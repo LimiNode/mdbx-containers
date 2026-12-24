@@ -26,10 +26,10 @@ namespace mdbxc {
     /// In read-only connections, opens an existing DBI in a read-only
     /// transaction and ignores `MDBX_CREATE`.
     ///
-    /// \thread_safety Not thread-safe for simultaneous operations on the same
-    /// instance. For multi-threaded code, prefer separate table wrapper
-    /// instances per worker thread over the same shared Connection, or protect
-    /// one shared wrapper instance with an external mutex.
+    /// \thread_safety Do not share a wrapper for simultaneous operations
+    /// unless its class and operations are qualified in the table API guide.
+    /// Otherwise use per-thread wrappers over one Connection or external
+    /// synchronization. Never reuse wrappers across disconnect/reconnect.
     ///
     /// \note The DBI handle may be used by separate thread-owned transactions
     /// through separate wrapper instances while the shared Connection lifecycle
@@ -64,10 +64,12 @@ namespace mdbxc {
             auto txn = m_connection->transaction(
                 read_only ? TransactionMode::READ_ONLY : TransactionMode::WRITABLE
             );
-            check_mdbx(
-                mdbx_dbi_open(txn.handle(), m_name.c_str(), open_flags, &m_dbi),
-                "Failed to open table"
-            );
+            if (m_connection->m_config->track_table_bindings) {
+                m_connection->bind_table(m_name, txn, open_flags, false, m_dbi);
+            } else {
+                check_mdbx(mdbx_dbi_open(txn.handle(), m_name.c_str(), open_flags, &m_dbi),
+                           "Failed to open table");
+            }
             unsigned dbi_flags = 0;
             check_mdbx(
                 mdbx_dbi_flags(txn.handle(), m_dbi, &dbi_flags),
@@ -152,6 +154,11 @@ namespace mdbxc {
         std::shared_ptr<Connection> connection() const {
             return m_connection;
         }
+
+    private:
+        template<class, class, class> friend class KeyValueTable;
+        /// Internal construction during strict schema initialization.
+        BaseTable() = default;
 
     protected:
         using CursorGuard = detail::MdbxCursorGuard;

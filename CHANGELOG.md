@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+- Tables: `KeyValueTable::create_only` creates named maps and small initial
+  rows in one caller-owned writer. After commit, use `open_existing` with a
+  reader and reuse the map. Raw incremental replication captures seed
+  writes, not empty DBI creation or the source's `TableSequence` counter.
+- C++17 source compatibility: `Config::track_table_bindings` adds a 17th
+  field to `Config`. Enable it before an ordinary or managed sync first
+  open if a strict open must follow. The separate inspection changes in
+  #350 added `TableInfo::last_modification` (7 to 8 fields) and
+  `EnvironmentInfo::catalog_last_modification` (16 to 17). Update positional
+  structured bindings or prefer named fields. Rebuild consumers together.
+
 - Sync: add a raw-only `FullSnapshotCodec` export/import boundary with immutable
   source-tail, replacement-scope, manifest-version, and continuation fields.
   `PullRequest`/`PullResponse` now carry explicit snapshot session state and

@@ -23,6 +23,35 @@ outbox через peer, поддерживающий logical delivery.
 | `KeyOrderedMultiValueTable<K, V>` | Automatic schema-v1 + limited ordered adapters | Нет raw `ChangeOp`. Schema-v1 capture: append/insert; schema-v2: `AppendElement`, `EraseElement`. | Один назначенный ordered origin. Schema-v1 журналирует обычный append/insert и отвергает destructive calls; schema-v2 хранит element id/tombstone и поддерживает bounded destructive capture. | `test_key_value_logical_adapter`, `test_key_ordered_multi_value_destructive_state`, `test_key_ordered_multi_value_destructive_adapter` |
 | `HashedKeyValueStore<K,V,H,Layout>` | Отложен | Нет `ChangeOp`. | Отложена identity mapping logical key и hash index. | negative `test_sync_capture` |
 
+## Атомарное создание таблиц и raw-репликация
+
+При фиксации транзакции записи новые имена DBI и начальные строки
+`KeyValueTable::create_only` публикуются вместе **на исходном узле**.
+Если подключён захват raw-операций:
+
+- Каждая начальная строка добавляет `Put` в пакет транзакции. При откате
+  не публикуется ничего. Создание только пустых DBI не формирует пакет и
+  не расходует номер последовательности источника.
+- При инкрементальном применении получатель может создать DBI для
+  захваченной операции с её физическими флагами. Поэтому строка версии
+  схемы может прийти **без** обязательных пустых DBI. Создайте их локально
+  или инициализируйте свежую реплику через
+  [`CompleteUserDatabase`](../docs/sync-recovery-RU.md): в состав снимка
+  входят и пустые именованные пользовательские DBI с их флагами.
+- До начала обслуживания запросов проверьте вместе обязательные имена,
+  флаги, кодеки и схему. Одного маркера готовности недостаточно. Raw sync
+  не устанавливает пользовательские компараторы, не воспроизводит удаление
+  и повторное создание таблиц и не выполняет миграции. `ClearTable` удаляет
+  записи, а не DBI.
+- Ни один из этих путей не переносит счётчик `TableSequence` источника.
+  Этот локальный счётчик DBI не связан с реплицируемыми записями
+  `SequenceTable` или нумерацией пакетов источника. Учитывайте существующие
+  идентификаторы до выдачи новых на восстановленном узле.
+
+`test_sync_table_bindings` сравнивает инкрементальный и полный импорт
+из одной базы. Если управляемый sync первым открывает DBI, см. также
+[строгое открытие](table-api-guide.md#atomic-setup-and-strict-reopen).
+
 ## Контракт поддержанного capture
 
 В пределах одного raw batch удаление последнего ключа или очистка DBI не
@@ -36,8 +65,9 @@ preflight handle. Повторное открытие пустой таблиц�
 схему.
 
 Подключите capture к пишущему connection, предпочтительно `SyncCaptureScope`,
-и используйте обычный table API. Standalone transaction создаёт один local
-batch, явная transaction через поддержанные таблицы — один atomic batch.
+и используйте обычный table API. Одиночная захваченная запись создаёт один
+локальный пакет, а записи в нескольких поддерживаемых таблицах в общей
+транзакции — один атомарный пакет.
 Read/scan/search не захватываются; remote apply фиксирует одну page в одной MDBX
 transaction. Captured DBI name/flags и physical key/value bytes должны быть
 достаточны для открытия или проверки destination DBI без table-specific decode.
@@ -171,6 +201,7 @@ coverage; это не заявление о real storage-I/O fault injection.
 ## Проверка
 
 При table capture запускайте в C++11/C++17 `test_sync_capture`,
+`test_sync_table_bindings`, `test_transaction_table_capture`,
 `test_key_value_capture_preparation`, `test_sync_replication`, `test_sync_engine`,
 `test_sync_randomized`; для
 transport/worker изменений добавляйте `test_http_transport`,

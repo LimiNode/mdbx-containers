@@ -154,6 +154,119 @@ All public table classes follow the same broad shape:
 - Keep C++11 support. Guard `std::optional`, `std::filesystem`, structured
   bindings, and other C++17 features.
 
+### Atomic setup and strict reopen
+
+Use `KeyValueTable::create_only` when **new names and initial rows** must
+appear together. Ordinary constructors use independent transactions. For
+example, given an open writable `conn` and two new names:
+
+```cpp
+using Rows = mdbxc::KeyValueTable<std::string, std::string>;
+auto setup = conn->transaction(mdbxc::TransactionMode::WRITABLE);
+Rows::create_only(conn, "records", setup);
+Rows::create_only(conn, "schema", setup, {{"version", "v1"}});
+setup.commit();
+
+auto reader = conn->transaction(mdbxc::TransactionMode::READ_ONLY);
+auto rows = Rows::open_existing(conn, "records", reader);
+auto schema = Rows::open_existing(conn, "schema", reader);
+if (schema.at("version", reader) != "v1")
+    throw std::runtime_error("Unsupported schema");
+reader.commit();
+// Reuse rows and schema with new transactions.
+```
+
+- **Create:** check any other preconditions in the same writer. No
+  provisional wrapper escapes. A duplicate name or seed key fails the
+  setup; roll back the whole writer or let the guard abort. For small
+  deterministic seeds, readback compares final bytes with a second
+  serialization before commit. This checks what was stored in this
+  transaction, not codec semantics or durability. Ordinary puts do not
+  pay for this check.
+- **Attach:** on reopen run only the reader step. If another creator won
+  the race, end the failed writer first. Verify all required tables and
+  application metadata in one snapshot before serving requests. An attach
+  failure cannot undo an earlier commit and is not permission to recreate.
+- **Scope:** these are map-specific factories, not `BaseTable` methods.
+  The example uses an application map, not the tagged `MetadataTable`
+  format. Already-open tables, including `MetadataTable`, can share a
+  writer for updates without these factories. For replicas, see the
+  [raw setup boundary](sync-table-coverage.md#atomic-setup-and-raw-replication).
+
+### Comparator evidence and compatibility
+
+`inspect_table_for<KeyT>` checks persistent flags, not the comparator or
+key width. Strict open requires evidence of the built-in order and checks
+the width of a populated `INTEGERKEY` table. An empty table has no width
+to inspect. All users must agree on the key type and codec.
+
+- **Strict first:** `create_only` and `open_existing` track their own
+  bindings even with the default `Config::track_table_bindings = false`.
+- **Ordinary or managed sync first:** set `track_table_bindings = true`
+  before connecting if strict opens will follow. The flag records
+  provenance at first bind; it cannot certify an unknown live comparator.
+  Do not try to change a live comparator to prove its identity.
+
+MDBX owns DBI lifetime and rollback. The connection keeps non-owning
+evidence until disconnect, not a persistent schema. A reader whose
+snapshot lacks the name gets a miss. A reader seeing a just-committed
+name waits for local publication of that evidence. Ordinary CRUD on
+bound tables does not take the binding lock. After reconnect, validate
+the application schema and build new wrappers.
+
+**C++17 compatibility:** appending `track_table_bindings` changes the
+structured-binding count of `Config` from 16 to 17. Prefer named fields.
+The earlier modification-ID additions to `TableInfo` and `EnvironmentInfo`
+are separate changes. Rebuild consumers together.
+
+### Sharing a committed table
+
+A shared connection does not imply a shareable table wrapper. Concurrent
+use of one instance requires **both** the conditions below and a listed
+operation on the exact table type.
+
+#### Required conditions
+
+Complete initialization and commit before publishing the wrappers to
+workers. Keep the environment, DBI bindings, built-in ordering and codecs
+fixed until all calls and transactions have finished. Do not concurrently
+move, reassign, close, drop, reconfigure or destroy these objects. After
+disconnect/reconnect construct new wrappers even if the Connection object
+has not changed. The previous DBI number is not a reusable identity.
+
+Use a separate active managed transaction on each calling thread on the
+same connection (read-only for reads, writable for changes); automatic
+`at` is also covered on an idle caller thread. Reads can overlap. MDBX
+admits one writer per environment. For a common snapshot or an atomic update
+use one explicit transaction, not a series of independent calls.
+
+Keep all mutable arguments, outputs, read budgets, cursors and callback
+state private to each call. Callbacks run synchronously: do not reenter,
+change the transaction or retain borrowed data. Custom comparators, codecs,
+hashers and arbitrary hooks require separate guarantees. If using sync
+capture, keep one standard `ThreadLocalChangeAccumulator` attached to just
+this connection for the entire workload. Attach or detach only while idle.
+This is not a concurrency guarantee for sync engine operations, other
+methods, other specializations, or wrappers owning mutable indexes.
+
+#### Qualified operations
+
+- `KeyValueTable<std::string, std::string>` opened via `open_existing`:
+  read `at`, `contains`, `count`, `with_bytes`, `scan_prefix` (either
+  direction), and explicit `scan_from` (forward or reverse); write `insert`,
+  `insert_bytes`, `insert_or_assign`, and `store_bytes`.
+- `KeyTable<std::uint64_t>` using built-in integer order: read `contains`,
+  `count`, and `for_each_range`; write `insert`.
+- For an ordinary `KeyValueTable<std::string, std::string>` opened with
+  the default constructor flags and built-in order, the qualified subset
+  is `find` with an explicit reader or writer and `insert_or_assign` with
+  an explicit writer. This does not certify the order of an unknown DBI.
+
+For other combinations use per-thread wrappers on the shared connection
+or external synchronization. `transaction_table_test` and its no-sync
+variant exercise an overlapping scan and commit, old and renewed snapshots,
+strict opens during publication and reconnection without stale evidence.
+
 ### Composite Keys
 
 `CompositeKey<P1, ..., PN>` is a typed key for an MDBX table whose ordering

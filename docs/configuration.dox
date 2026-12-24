@@ -2,9 +2,8 @@
 \tableofcontents
 
 This page describes each option of the \ref mdbxc::Config class and how it
-affects the resulting MDBX environment. These settings are passed to
-\ref mdbxc::Connection when opening the database and translate directly to
-MDBX API calls or flags.
+affects the environment or the wrapper. Pass these settings to
+\ref mdbxc::Connection before opening the database.
 
 - **pathname**: Location of the database files. If `relative_to_exe` is true
   and the path is relative, it is resolved against the directory of the running
@@ -26,6 +25,11 @@ MDBX API calls or flags.
   each `Transaction`/`MDBX_txn*` belongs to one thread.
 - **max_dbs**: Upper bound for the number of named sub-databases configured via
   [mdbx_env_set_maxdbs](https://libmdbx.dqdkfa.ru/group__c__settings.html#gaa6a52dc5b2242d407f0382ac5d57e689). Set this to the total tables you expect.
+- **track_table_bindings**: Enable before connecting when an ordinary table
+  wrapper or managed sync first opens a DBI that will later need
+  `KeyValueTable::open_existing`. Strict first opens record their own evidence
+  even with the default `false`. This connection-local check neither owns
+  DBI handles nor persists a comparator or codec on disk.
 - **max_dupsort_value_size**: Proactive limit for values written as
   `MDBX_DUPSORT` duplicate values. The default is `-1`, which disables the
   proactive check and lets MDBX report any storage-size error. Set a positive

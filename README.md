@@ -40,6 +40,11 @@
 - Thread-bound automatic and manual transaction reuse.
 - Use one shared `Connection` per MDBX environment, with at most one active
   transaction per thread.
+- To commit new `KeyValueTable` names and initial rows together, use
+  [`create_only` and then `open_existing`](guides/table-api-guide.md#atomic-setup-and-strict-reopen).
+- A fixed, committed map or set may be shared only for the
+  [qualified operations and conditions](guides/table-api-guide.md#sharing-a-committed-table).
+  Otherwise prefer per-thread wrappers or external synchronization.
 - Do not share `Transaction`, raw `MDBX_txn*`, or MDBX cursors across threads.
 - Caller-supplied `Transaction` / raw `MDBX_txn*` handles must also belong to
   the same MDBX environment as the table or sync engine that receives them.

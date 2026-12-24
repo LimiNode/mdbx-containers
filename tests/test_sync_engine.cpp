@@ -2366,10 +2366,16 @@ void test_engine_push_gap_rolls_back() {
         }
     }
 
-    // After rejected push, table 't' should still be empty (rollback worked)
+    // The batch used one-byte keys and bytewise order. An integer wrapper
+    // requests INTEGERKEY and widens uint8_t keys, so it cannot check this DBI.
     {
-        KeyValueTable<std::uint8_t, std::uint8_t> t(conn, "t");
-        if (kv_has(conn, t, static_cast<std::uint8_t>(3))) {
+        KeyValueTable<std::string, std::string> t(conn, "t", MDBX_DB_DEFAULTS);
+        auto read = conn->transaction(TransactionMode::READ_ONLY);
+        std::string value;
+        if (t.count(read) != 1 || !t.try_get("\x01", value, read) || value != "\xFF") {
+            throw std::runtime_error("seq=1 must survive a rejected push");
+        }
+        if (t.try_get("\x03", value, read)) {
             throw std::runtime_error("seq=3 must not be persisted on rejected push");
         }
     }

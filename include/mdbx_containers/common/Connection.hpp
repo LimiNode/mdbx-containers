@@ -53,6 +53,10 @@ namespace mdbxc {
         FlagsMatch     ///< Flags match; key and data comparator identities are unverified.
     };
 
+    enum class TableOpenStatus {
+        Opened, NotFound, AlreadyExists, FlagsMismatch, UnverifiedComparator
+    };
+
     /// Physical statistics for a named table whose persistent flags match.
     struct TableInfo {
         TableStatus status = TableStatus::Missing;
@@ -256,6 +260,13 @@ namespace mdbxc {
         TableInfo inspect_table(const std::string& name, const Transaction& txn,
                                 MDBX_db_flags_t expected = MDBX_DB_DEFAULTS) const;
 
+        /// Same flags-only inspection without native constants. A match does
+        /// not establish the integer width or comparator identity.
+        template<class KeyT>
+        TableInfo inspect_table_for(const std::string& name, const Transaction& txn) const {
+            return inspect_table(name, txn, get_mdbx_flags<KeyT>());
+        }
+
 #       if MDBXC_SYNC_ENABLED
         /// \brief Attaches a non-owning \c ISyncCaptureSink.
         /// \details Pass \c nullptr to disable change capture. The pointer is
@@ -380,6 +391,24 @@ namespace mdbxc {
     private:
         friend class BaseTable;
         friend class Transaction;
+        template<class, class, class> friend class KeyValueTable;
+
+        // Non-owning evidence of the built-in comparator, not a DBI registry
+        // that creates, closes or extends the lifetime of native handles.
+        // The creator identifies proof awaiting a native writer outcome.
+        struct Binding {
+            MDBX_dbi dbi = 0;
+            MDBX_db_flags_t flags = MDBX_DB_DEFAULTS;
+            std::uint64_t creator = 0;
+        };
+        std::mutex m_binding_mutex;
+        std::condition_variable m_binding_cv;
+        std::unordered_map<std::string, Binding> m_bindings;
+        TableOpenStatus bind_table(const std::string& name, const Transaction& txn,
+                                   MDBX_db_flags_t flags, bool strict, MDBX_dbi& dbi);
+        TableOpenStatus bind_table(const std::string& name, MDBX_txn* txn, std::uint64_t activation,
+                                   bool* pending, MDBX_db_flags_t flags, bool strict, MDBX_dbi& dbi);
+        void on_bindings_finished(std::uint64_t creator, bool committed) noexcept override;
 
         MDBX_env *m_env = nullptr;          ///< Pointer to the MDBX environment handle.
         mutable std::mutex m_mdbx_mutex;    ///< Protects lifecycle state and manual transaction map.
@@ -524,6 +553,7 @@ namespace mdbxc {
         friend class sync::SyncEngine;
         friend class sync::VectorStoreLogicalAdapter;
         friend class VectorStore;
+        int open_sync_user_dbi(MDBX_txn* txn, const std::string& name, MDBX_db_flags_t flags, MDBX_dbi& dbi);
 #           if __cplusplus >= 201703L
         using SyncApplyMutex = std::shared_mutex;
         using SyncApplyReadGuard = std::shared_lock<SyncApplyMutex>;

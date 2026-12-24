@@ -70,6 +70,7 @@ namespace mdbxc {
         /// \return The first identifier in the reserved range.
         /// \throws std::overflow_error if the requested range exceeds uint64_t.
         std::uint64_t reserve(std::uint64_t count, MDBX_txn* txn) const {
+            detail::reject_mapped_read_reentry();
             if (count == 0u) {
                 throw std::invalid_argument(
                     "TableSequence::reserve count must be non-zero");
