@@ -361,7 +361,10 @@ namespace mdbxc {
         // native open. Repeated binds only need a snapshot-local point probe.
         std::unique_lock<std::mutex> lock(m_binding_mutex);
         const bool create = (flags & MDBX_CREATE) != 0;
-        const auto expected = static_cast<MDBX_db_flags_t>(flags & ~MDBX_CREATE);
+        // Standalone ACCEDE adopts the existing format; it is not a
+        // persistent flag or evidence of the comparator used by a live DBI.
+        const bool accede = !strict && flags == MDBX_DB_ACCEDE;
+        auto expected = static_cast<MDBX_db_flags_t>(flags & ~MDBX_CREATE);
         const bool present = dbi_detail::catalog_contains(txn, name.data(), name.size());
         if (strict && create && present) return TableOpenStatus::AlreadyExists;
         if (strict && !create && !present) return TableOpenStatus::NotFound;
@@ -378,7 +381,8 @@ namespace mdbxc {
             known = m_bindings.find(name);
         }
         if (present && known != m_bindings.end()) {
-            if (expected != known->second.flags) {
+            if (accede) expected = known->second.flags;
+            else if (expected != known->second.flags) {
                 if (strict) return TableOpenStatus::FlagsMismatch;
                 throw MdbxException("Tracked table flags mismatch", MDBX_INCOMPATIBLE);
             }
@@ -398,7 +402,8 @@ namespace mdbxc {
                 if (strict) return TableOpenStatus::NotFound;
                 throw MdbxException("Application row occupies DBI name", MDBX_INCOMPATIBLE);
             }
-            if (info.flags != expected) {
+            if (accede) expected = info.flags;
+            else if (info.flags != expected) {
                 if (strict) return TableOpenStatus::FlagsMismatch;
                 throw MdbxException("Tracked table flags mismatch", MDBX_INCOMPATIBLE);
             }

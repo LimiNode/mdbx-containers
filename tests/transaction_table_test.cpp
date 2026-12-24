@@ -1,4 +1,5 @@
 #include "test_assert.hpp"
+#include <mdbx_containers/KeyOrderedMultiValueTable.hpp>
 #include <mdbx_containers/KeyTable.hpp>
 #include <mdbx_containers/KeyValueTable.hpp>
 #include <mdbx_containers/TableSequence.hpp>
@@ -266,8 +267,9 @@ void custom_after_failed_create(const std::shared_ptr<Connection>& conn, const s
 #   endif
     invalid([&conn, &name, &write] { ByteKV::open_existing(conn, name, write); });
     write.commit();
+    Table via_accede(conn, name, MDBX_DB_ACCEDE);
     Table ordinary(conn, name, MDBX_DB_DEFAULTS);
-    ordinary.insert("a", "1");
+    via_accede.insert("a", "1");
     ordinary.insert("b", "2");
     auto read = conn->transaction(TransactionMode::READ_ONLY);
     MDBXC_TEST_ASSERT(conn->inspect_table(name, read).status == TableStatus::FlagsMatch);
@@ -422,6 +424,37 @@ void shared_wrapper(const std::shared_ptr<Connection>& conn) {
     MDBXC_TEST_ASSERT(keys.size() == 2 && keys[0] == 1 && keys[1] == 2);
 }
 
+void accede(Config config) {
+    using Ordered = KeyOrderedMultiValueTable<std::uint32_t, std::string>;
+    const std::vector<std::string> expected{"first", "second"};
+    {
+        auto conn = Connection::create(config);
+        Ordered ordered(conn, "ordered");
+        for (const auto& value : expected) ordered.append(5, value);
+        MDBXC_TEST_ASSERT(Ordered(conn, "ordered", MDBX_DB_ACCEDE).find(5) == expected);
+    }
+    for (bool read_only : {false, true}) {
+        config.read_only = read_only;
+        auto conn = Connection::create(config);
+        Ordered ordered(conn, "ordered", MDBX_DB_ACCEDE);
+        MDBXC_TEST_ASSERT(ordered.find(5) == expected);
+        MDBXC_TEST_ASSERT(Ordered(conn, "ordered", MDBX_DB_DEFAULTS).find(5) == expected);
+        expect_code(MDBX_NOTFOUND, [&conn] { Ordered missing(conn, "absent", MDBX_DB_ACCEDE); });
+        invalid([&conn] {
+            KeyOrderedMultiValueTable<std::uint64_t, std::string> wide(conn, "ordered", MDBX_DB_ACCEDE);
+        });
+        Table ordinary(conn, "typed", MDBX_DB_ACCEDE);
+        invalid([&conn] {
+            KeyOrderedMultiValueTable<std::string, std::string> plain(conn, "typed", MDBX_DB_ACCEDE);
+        });
+        auto read = conn->transaction(TransactionMode::READ_ONLY);
+        MDBXC_TEST_ASSERT(ordinary.at("key", read) == "value");
+        MDBXC_TEST_ASSERT(ByteKV::open_existing(conn, "typed", read).at("key", read) == "value");
+        expect_code(MDBX_INCOMPATIBLE, [&conn, &read] { ByteKV::open_existing(conn, "ordered", read); });
+        invalid([&conn, &read] { conn->inspect_table("ordered", read, MDBX_DB_ACCEDE); });
+    }
+}
+
 void reconnect_without_tracking(const Config& config) {
     auto conn = Connection::create(config);
     {
@@ -494,6 +527,7 @@ int main() {
         custom_after_failed_create(conn, "discarded", CreateEnd::Discard);
         custom_after_failed_create(conn, "terminal", CreateEnd::CommitFailure);
     }
+    accede(config);
     config.read_only = true;
     seek(mdbxc::Connection::create(config));
     simultaneous_open(config);
