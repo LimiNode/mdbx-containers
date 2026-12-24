@@ -19,6 +19,10 @@ auto conn = mdbxc::Connection::create(cfg);
 mdbxc::KeyValueTable<int, std::string> table(conn, "demo");
 ```
 
+This is setup code. Keep `conn` and `table` for later operations. The
+constructor that takes `Config` instead opens a new connection; it does not
+join another table's environment by matching paths. See \ref lifecycle_sec.
+
 ## Key-value tables
 
 \ref mdbxc::KeyValueTable mirrors the core \c std::map model: one value per key.

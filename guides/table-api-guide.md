@@ -10,6 +10,61 @@ For exact signatures, still check the relevant header under
 `include/mdbx_containers/`. Generated copies under `build-*/include` are not a
 source of truth.
 
+## Storage Lifetime
+
+For a service or desktop application, separate setup from operations:
+
+| Lifetime | What to keep |
+| --- | --- |
+| Application store | One shared `Connection` per environment in the process. `Connection::create(config)` opens it immediately. |
+| Worker by default | Reusable table wrappers on that connection. Share an instance concurrently only where explicitly supported. |
+| Operation or batch | A short transaction on the calling thread. Keep cursors, borrowed bytes and scratch storage local to the operation. |
+
+### Setup versus requests
+
+Pass the host's connection to each table. Passing `Config` instead tries
+to open a new environment, even for the same path, and can fail with
+`MDBX_BUSY`. After disconnect/reconnect, construct fresh wrappers.
+
+Construct ordinary wrappers **before** starting a request transaction.
+They open their DBIs in their own transactions, using a writer on a writable
+connection even when the table already exists. Reconstructing a wrapper on
+every read can therefore queue behind writers. Constructing it inside an
+active transaction on the same connection and thread attempts to nest
+transactions and throws `std::logic_error`.
+
+For an isolated operation use the automatic transaction. For a group, pass
+one `Transaction` to all participating tables, including any precondition
+checks in the writer. A DBI is a handle, not a snapshot. A new reader sees
+new commits through the **same** tables. Finish it before waiting on a
+client or switching threads; a long-lived reader can prevent space reuse. See
+[one writer and one reader across tables](../examples/single_transaction_demo.cpp).
+
+### What must be atomic?
+
+- **Existing tables:** write records, indexes and metadata in one transaction.
+  Rollback undoes the writes, not DBIs created by earlier constructors.
+- **Initial setup:** ordinary constructors work if empty tables may remain
+  after a failure. If even the DBI names and initial records must appear
+  together, check for absence, create and seed in the **same writer**.
+  A prior inspection followed by ordinary constructors is not atomic.
+  Environment files themselves are outside the transaction.
+- **Reopen:** for `KeyValueTable`, pass `MDBX_DB_DEFAULTS` instead of the
+  default create flag if a missing DBI is an error. Verify the application's
+  schema and metadata before serving requests; matching DBI flags cannot
+  prove a compatible codec. An open or validation error alone is not
+  permission to initialize a new store.
+
+Check which setup operations your pinned version and table type support.
+If a required creation guarantee is missing, isolate that gap in setup.
+It does not require replacing ordinary typed reads, writes or transaction
+management with native MDBX calls.
+
+If startup is slow, time environment open, table binding, validation and
+index rebuilding separately. Defer only work that is not required for
+correct answers. Lazy setup must still finish once before exposing the
+store; it does not belong inside each request transaction.
+
 ## Quick Selection
 
 | Need | Use | STL analogue | Notes |

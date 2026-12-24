@@ -38,9 +38,14 @@ namespace mdbxc {
         friend class TableSequence;
     public:
         /// \brief Construct the database table accessor.
+        /// \details Opens the DBI in its own transaction (a writer on writable
+        /// connections, even without `MDBX_CREATE`). The committed handle can
+        /// be reused across transactions while the environment stays open.
         /// \param connection Shared MDBX connection.
         /// \param name Name of the table (used as DBI name).
         /// \param flags DBI flags (e.g., MDBX_CREATE).
+        /// \throws std::logic_error if this thread already has an active
+        /// transaction on the connection.
         explicit BaseTable(std::shared_ptr<Connection> connection,
                         std::string name,
                         MDBX_db_flags_t flags)
