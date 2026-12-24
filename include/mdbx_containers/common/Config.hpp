@@ -40,6 +40,9 @@ namespace mdbxc {
         bool sync_durable = true;               ///< Whether to enforce synchronous durable writes (MDBX_SYNC_DURABLE).
         bool writemap_mode = false;             ///< Whether to map the database with MDBX_WRITEMAP for direct modification.
         bool relative_to_exe = false;           ///< Whether to resolve a relative path relative to the executable directory.
+        /// Record built-in comparator provenance when ordinary wrappers first bind tables.
+        /// Native binding changes are not supported while sharing this Connection.
+        bool track_table_bindings = false;
         
         /// \brief Validate the MDBX configuration.
         /// \return True if the configuration is valid, false otherwise.

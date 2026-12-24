@@ -59,10 +59,12 @@ namespace mdbxc {
             auto txn = m_connection->transaction(
                 read_only ? TransactionMode::READ_ONLY : TransactionMode::WRITABLE
             );
-            check_mdbx(
-                mdbx_dbi_open(txn.handle(), m_name.c_str(), open_flags, &m_dbi),
-                "Failed to open table"
-            );
+            if (m_connection->m_config->track_table_bindings) {
+                m_connection->bind_table(m_name, txn, open_flags, false, m_dbi);
+            } else {
+                check_mdbx(mdbx_dbi_open(txn.handle(), m_name.c_str(), open_flags, &m_dbi),
+                           "Failed to open table");
+            }
             unsigned dbi_flags = 0;
             check_mdbx(
                 mdbx_dbi_flags(txn.handle(), m_dbi, &dbi_flags),
@@ -147,6 +149,11 @@ namespace mdbxc {
         std::shared_ptr<Connection> connection() const {
             return m_connection;
         }
+
+    private:
+        friend class TransactionTable;
+        /// No automatic transaction for a strict caller-bound table.
+        BaseTable() = default;
 
     protected:
         using CursorGuard = detail::MdbxCursorGuard;

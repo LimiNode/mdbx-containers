@@ -462,6 +462,7 @@ if(MDBXC_BUILD_TESTS)
         test_sync_stress
     )
     set(MDBXC_SYNC_DISABLED_TESTS
+        transaction_table_no_sync_test
         inspection_no_sync_test
         header_sync_disabled_test
         bounded_read_no_sync_test
@@ -483,6 +484,7 @@ if(MDBXC_BUILD_TESTS)
         mdbx_containers/MetadataTable.hpp
         mdbx_containers/SequenceTable.hpp
         mdbx_containers/TableSequence.hpp
+        mdbx_containers/TransactionTable.hpp
         mdbx_containers/ValueTable.hpp
     )
     set(MDBXC_SYNC_DOMAIN_UMBRELLAS
@@ -545,6 +547,7 @@ if(MDBXC_BUILD_TESTS)
     endforeach()
 
     mdbxc_add_test_target(inspection_no_sync_test tests/inspection_test.cpp)
+    mdbxc_add_test_target(transaction_table_no_sync_test tests/transaction_table_test.cpp)
     mdbxc_add_test_target(transaction_no_sync_test tests/transaction_test.cpp)
     mdbxc_add_test_target(explicit_transaction_no_sync_test tests/explicit_transaction_test.cpp)
     target_sources(transaction_test PRIVATE tests/support/transaction_consumer.cpp)

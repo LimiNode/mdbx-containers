@@ -7,6 +7,7 @@
 
 #include <condition_variable>
 #include <cstddef>
+#include <cstdint>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
@@ -91,6 +92,9 @@ namespace mdbxc {
         // A reset reader keeps its native handle for reuse. A manual guard
         // must not stay alive solely through the connection after direct reset.
         virtual void on_read_reset(const Transaction*) {}
+
+        /// \brief Publish or discard local binding provenance after native table creation.
+        virtual void on_bindings_finished(std::uint64_t, bool) noexcept {}
 
 #       if MDBXC_SYNC_ENABLED
         /// \brief Pre-commit hook for sync capture.
