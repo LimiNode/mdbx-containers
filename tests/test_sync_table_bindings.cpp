@@ -1,5 +1,6 @@
 #include "test_assert.hpp"
 #include <mdbx_containers/KeyValueTable.hpp>
+#include <mdbx_containers/TableSequence.hpp>
 using ByteKV = mdbxc::KeyValueTable<std::string, std::string>;
 using UIntKV = mdbxc::KeyValueTable<std::uint64_t, std::string>;
 #include <mdbx_containers/sync.hpp>
@@ -339,6 +340,79 @@ sync::PullResponse snapshot_page(sync::SyncEngine& source, sync::PullRequest& re
     return response;
 }
 
+void atomic_setup_replication() {
+    const auto src = connect_tracked("setup-source.mdbx", false);
+    sync::FullSnapshotExportOptions options;
+    options.replacement_scope = sync::FullSnapshotScope::CompleteUserDatabase;
+    sync::SyncEngine source(src, sync::ConflictPolicy::Reject, options);
+    source.initialize_local_identity(origin, database);
+    {
+        sync::ThreadLocalChangeAccumulator sink(src);
+        sync::SyncCaptureScope capture(src, sink);
+        auto write = src->transaction();
+        ByteKV::create_only(src, "records", write, {{"key", "discarded"}});
+        write.rollback();
+        write.begin();
+        UIntKV::create_only(src, "index", write);
+        ByteKV::create_only(src, "records", write, {{"key", "first"}});
+        ByteKV::create_only(src, "schema", write, {{"version", "v1"}});
+        write.commit();
+
+        auto read = src->transaction(TransactionMode::READ_ONLY);
+        auto records = ByteKV::open_existing(src, "records", read);
+        expect_open(src, "index", Order::UInt64, read, 0);
+        read.commit();
+        // Neither the DBI-local sequence nor a create-only transaction emits a batch.
+        TableSequence ids(records);
+        write.begin();
+        MDBXC_TEST_ASSERT(ids.next(write) == 1);
+        write.commit();
+        write.begin();
+        ByteKV::create_only(src, "empty", write);
+        write.commit();
+        read.begin();
+        MDBXC_TEST_ASSERT(ids.current(read) == 1);
+        expect_open(src, "empty", Order::Bytewise, read, 0);
+    }
+
+    sync::PullRequest request;
+    request.requester = receiver;
+    request.db_id = database;
+    const auto page = source.handle_pull(request);
+    MDBXC_TEST_ASSERT(page.ok && !page.has_more && page.batches.size() == 1);
+    const auto& changes = page.batches.front();
+    MDBXC_TEST_ASSERT(changes.origin_node_id == origin && changes.seq == 1 && changes.ops.size() == 2);
+    for (const auto& op : changes.ops) MDBXC_TEST_ASSERT(op.op_type == Op::Put);
+
+    for (bool full : {false, true}) {
+        const auto dst = connect_tracked(full ? "setup-full.mdbx" : "setup-delta.mdbx");
+        sync::SyncEngine target(dst);
+        target.initialize_local_identity(full ? replica : receiver, database);
+        if (full) {
+            request.requester = replica;
+            request.request_full_snapshot = true;
+            const auto snapshot = snapshot_page(source, request);
+            MDBXC_TEST_ASSERT(!snapshot.has_more);
+            MDBXC_TEST_ASSERT(target.apply_full_snapshot_chunk(snapshot.snapshot_chunk).completed);
+        } else {
+            push(target, changes);
+        }
+        auto read = dst->transaction(TransactionMode::READ_ONLY);
+        MDBXC_TEST_ASSERT(target.applied_cursor(read.handle()).last_seq_for(origin) == 1);
+        auto records = ByteKV::open_existing(dst, "records", read);
+        MDBXC_TEST_ASSERT(records.at("key", read) == "first");
+        MDBXC_TEST_ASSERT(ByteKV::open_existing(dst, "schema", read).at("version", read) == "v1");
+        MDBXC_TEST_ASSERT(TableSequence(records).current(read) == 0);
+        if (full) {
+            expect_open(dst, "index", Order::UInt64, read, 0);
+            expect_open(dst, "empty", Order::Bytewise, read, 0);
+        } else {
+            MDBXC_TEST_ASSERT(dst->inspect_table_for<std::uint64_t>("index", read).status == TableStatus::Missing);
+            MDBXC_TEST_ASSERT(dst->inspect_table("empty", read).status == TableStatus::Missing);
+        }
+    }
+}
+
 void snapshot(bool check_source) {
     const std::string path = check_source ? "export.mdbx" : "source.mdbx";
     {
@@ -422,6 +496,7 @@ int main() {
         {"selective capture and replay", selective_replay},
         {"unmanaged writer", []() { unmanaged_creation(true); }},
         {"tracking disabled", []() { unmanaged_creation(false); }},
+        {"atomic setup: incremental vs complete", atomic_setup_replication},
         {"snapshot export", []() { snapshot(true); }},
         {"snapshot import", []() { snapshot(false); }}
     };

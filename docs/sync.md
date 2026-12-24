@@ -95,6 +95,11 @@ A standalone supported write produces one local batch. Several supported
 writes in an explicit connection-managed transaction produce one atomic local
 batch. Failed or rolled-back transactions produce no batch.
 
+Raw batches carry data operations, not schema creation. A version marker
+can arrive without required empty DBIs. Provision them locally or initialize
+a fresh replica with [`CompleteUserDatabase`](sync-recovery.md). Neither
+path copies the source's DBI-local `TableSequence` counter.
+
 When capture is attached, writable calls must use `Transaction` or
 `Connection::begin()` / `commit()`. Caller-created writable `MDBX_txn*`
 handles are rejected before mutation because they cannot invoke the capture

@@ -99,23 +99,78 @@ All public table classes follow the same broad shape:
 - Keep C++11 support. Guard `std::optional`, `std::filesystem`, structured
   bindings, and other C++17 features.
 
+### Atomic setup and strict reopen
+
+Use `KeyValueTable::create_only` when **new names and initial rows** must
+appear together. Ordinary constructors use independent transactions. For
+example, given an open writable `conn` and two new names:
+
+```cpp
+using Rows = mdbxc::KeyValueTable<std::string, std::string>;
+auto setup = conn->transaction(mdbxc::TransactionMode::WRITABLE);
+Rows::create_only(conn, "records", setup);
+Rows::create_only(conn, "schema", setup, {{"version", "v1"}});
+setup.commit();
+
+auto reader = conn->transaction(mdbxc::TransactionMode::READ_ONLY);
+auto rows = Rows::open_existing(conn, "records", reader);
+auto schema = Rows::open_existing(conn, "schema", reader);
+if (schema.at("version", reader) != "v1")
+    throw std::runtime_error("Unsupported schema");
+reader.commit();
+// Reuse rows and schema with new transactions.
+```
+
+- **Create:** check any other preconditions in the same writer. No
+  provisional wrapper escapes. A duplicate name or seed key fails the
+  setup; roll back the whole writer or let the guard abort. For small
+  deterministic seeds, readback compares final bytes with a second
+  serialization before commit. This checks what was stored in this
+  transaction, not codec semantics or durability. Ordinary puts do not
+  pay for this check.
+- **Attach:** on reopen run only the reader step. If another creator won
+  the race, end the failed writer first. Verify all required tables and
+  application metadata in one snapshot before serving requests. An attach
+  failure cannot undo an earlier commit and is not permission to recreate.
+- **Scope:** these are map-specific factories, not `BaseTable` methods.
+  The example uses an application map, not the tagged `MetadataTable`
+  format. Already-open tables, including `MetadataTable`, can share a
+  writer for updates without these factories. For replicas, see the
+  [raw setup boundary](sync-table-coverage.md#atomic-setup-and-raw-replication).
+
+### Comparator evidence and compatibility
+
+`inspect_table_for<KeyT>` checks persistent flags, not the comparator or
+key width. Strict open requires evidence of the built-in order and checks
+the width of a populated `INTEGERKEY` table. An empty table has no width
+to inspect. All users must agree on the key type and codec.
+
+- **Strict first:** `create_only` and `open_existing` track their own
+  bindings even with the default `Config::track_table_bindings = false`.
+- **Ordinary or managed sync first:** set `track_table_bindings = true`
+  before connecting if strict opens will follow. The flag records
+  provenance at first bind; it cannot certify an unknown live comparator.
+  Do not try to change a live comparator to prove its identity.
+
+MDBX owns DBI lifetime and rollback. The connection keeps non-owning
+evidence until disconnect, not a persistent schema. A reader whose
+snapshot lacks the name gets a miss. A reader seeing a just-committed
+name waits for local publication of that evidence. Ordinary CRUD on
+bound tables does not take the binding lock. After reconnect, validate
+the application schema and build new wrappers.
+
+**C++17 compatibility:** appending `track_table_bindings` changes the
+structured-binding count of `Config` from 16 to 17. Prefer named fields.
+The earlier modification-ID additions to `TableInfo` and `EnvironmentInfo`
+are separate changes. Rebuild consumers together.
+
 ### Sharing a committed table
 
-A shared Connection does not generally imply a shareable table wrapper.
-There is one narrow exception to the per-thread wrapper recommendation:
-workers may concurrently call the following operations on the same fixed
-instance, subject to **all** conditions below.
+A shared connection does not imply a shareable table wrapper. Concurrent
+use of one instance requires **both** the conditions below and a listed
+operation on the exact table type.
 
-- `KeyValueTable<std::string, std::string>` opened via `open_existing`:
-  read `at`, `contains`, `count`, `with_bytes`, `scan_prefix` (either
-  direction), and explicit `scan_from` (forward or reverse); write `insert`,
-  `insert_bytes`, `insert_or_assign`, and `store_bytes`.
-- `KeyTable<std::uint64_t>` using built-in integer order: read `contains`,
-  `count`, and `for_each_range`; write `insert`.
-- For an ordinary `KeyValueTable<std::string, std::string>` opened with
-  the default constructor flags and built-in order, the qualified subset
-  is `find` with an explicit reader or writer and `insert_or_assign` with
-  an explicit writer. This does not certify the order of an unknown DBI.
+#### Required conditions
 
 Complete initialization and commit before publishing the wrappers to
 workers. Keep the environment, DBI bindings, built-in ordering and codecs
@@ -123,38 +178,6 @@ fixed until all calls and transactions have finished. Do not concurrently
 move, reassign, close, drop, reconfigure or destroy these objects. After
 disconnect/reconnect construct new wrappers even if the Connection object
 has not changed. The previous DBI number is not a reusable identity.
-
-For B2a schema initialization, create the tables and their small seed rows
-with one caller-owned writer. Commit only after all tables are ready. The
-initializer verifies seed bytes before returning, without returning a
-provisional DBI. Open committed tables with a separate reader; a failure in
-this second step does not undo the committed schema. Retry with open-existing
-rather than treating a failed attach as proof that no profile exists.
-
-Do not treat typed inspection as proof of the comparator or key width.
-Strict open checks built-in comparator provenance and checks the physical
-width of a populated INTEGERKEY table. The width of an empty table is a
-schema agreement between callers, not stored evidence. In this candidate
-Agent Memory profiles use only bytewise string keys. Enable tracking before
-opening application DBIs that need strict provenance.
-
-The connection retains only non-owning evidence of a built-in order for
-strict opens and, optionally, ordinary managed opens that will later be
-used by strict callers. Native MDBX owns allocation, visibility and
-rollback of DBIs. A catalog miss in the caller's snapshot is still a miss.
-The metadata publication hook promotes or removes comparator evidence
-after the native outcome; a new reader seeing a just-committed name waits
-only for that evidence, not for other reading or writing operations.
-Do not try to establish order by reopening a live unknown comparator
-with an explicit comparator argument: supported providers differ in how
-they handle a rejected comparator change. Physical schema provenance
-across environment reopen is the application's responsibility; a live
-built-in comparator alone does not audit old rows or prove their encoding.
-
-Release compatibility: additions to aggregate `Config`, `TableInfo` and
-`EnvironmentInfo` change the number of structured-binding names required
-by consumers. `inspect_table_for<KeyT>` retains the ordinary untyped
-`inspect_table` signature without an overloaded-name ambiguity.
 
 Use a separate active managed transaction on each calling thread on the
 same connection (read-only for reads, writable for changes); automatic
@@ -170,6 +193,24 @@ capture, keep one standard `ThreadLocalChangeAccumulator` attached to just
 this connection for the entire workload. Attach or detach only while idle.
 This is not a concurrency guarantee for sync engine operations, other
 methods, other specializations, or wrappers owning mutable indexes.
+
+#### Qualified operations
+
+- `KeyValueTable<std::string, std::string>` opened via `open_existing`:
+  read `at`, `contains`, `count`, `with_bytes`, `scan_prefix` (either
+  direction), and explicit `scan_from` (forward or reverse); write `insert`,
+  `insert_bytes`, `insert_or_assign`, and `store_bytes`.
+- `KeyTable<std::uint64_t>` using built-in integer order: read `contains`,
+  `count`, and `for_each_range`; write `insert`.
+- For an ordinary `KeyValueTable<std::string, std::string>` opened with
+  the default constructor flags and built-in order, the qualified subset
+  is `find` with an explicit reader or writer and `insert_or_assign` with
+  an explicit writer. This does not certify the order of an unknown DBI.
+
+For other combinations use per-thread wrappers on the shared connection
+or external synchronization. `transaction_table_test` and its no-sync
+variant exercise an overlapping scan and commit, old and renewed snapshots,
+strict opens during publication and reconnection without stale evidence.
 
 ### Composite Keys
 

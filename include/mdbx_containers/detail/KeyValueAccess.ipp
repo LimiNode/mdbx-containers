@@ -1,3 +1,4 @@
+        /// \memberof mdbxc::KeyValueTable
         /// \brief Open a committed table using the caller's reader. No implicit creation.
         /// \param conn Shared environment, stable for the lifetime of the returned table.
         /// \param name Exact application DBI name.
@@ -5,6 +6,9 @@
         /// \return Ordinary map with verified built-in order, reusable across transactions.
         /// \throws MdbxException if missing, incompatible or not provably built-in.
         /// \throws std::invalid_argument for a foreign, inactive or writable transaction.
+        /// \note Strict first opens establish their own comparator evidence.
+        /// If an ordinary wrapper or managed sync binds first, enable
+        /// \c Config::track_table_bindings before connecting.
         /// \warning Do not drop, close or rebind the DBI behind this wrapper,
         /// including by reconnecting the same Connection. An empty INTEGERKEY
         /// DBI has no stored width to inspect; all users must agree on one KeyT.
@@ -15,13 +19,18 @@
             return table;
         }
 
+        /// \memberof mdbxc::KeyValueTable
         /// \brief Create a table and insert initial rows in one caller-owned writer.
         /// \param conn Shared open connection.
         /// \param name New application DBI name.
         /// \param writer Active managed writer. Commit only after the complete schema is ready.
-        /// \param initial Small, distinct seed rows in a deterministic codec. Read back before return.
+        /// \param initial Small, distinct seed rows in a deterministic codec.
         /// \throws MdbxException for an existing name, duplicate key or storage error.
         /// \throws std::invalid_argument for an invalid writer or name.
+        /// \post Each seed value matches its serialized bytes in this writer.
+        /// Only the caller's commit publishes all created DBIs and their rows.
+        /// \note With raw capture, seeds produce ordinary puts. Creating an
+        /// empty DBI alone does not publish its name to incremental replicas.
         /// \warning On failure roll back the whole initialization. No provisional table escapes.
         static void create_only(std::shared_ptr<Connection> conn, const std::string& name,
                                 Transaction& writer, std::initializer_list<value_type> initial = {}) {
@@ -35,8 +44,8 @@
                     if (!table.db_insert_if_absent(entry.first, entry.second, writer.handle()))
                         throw MdbxException("Duplicate initial key", MDBX_KEYEXIST);
                 }
-                // Independent readback while the caller can still abort all DBIs.
-                // Ordinary puts and empty schema creation incur no extra lookup.
+                // Check the final bytes after all inserts while the caller can still abort.
+                // This is not a durability check or an independent codec validation.
                 for (const auto& entry : initial) {
                     SerializeScratch scratch;
                     const auto expected = serialize_value(entry.second, scratch);
@@ -55,6 +64,7 @@
             }
         }
 
+        /// \memberof mdbxc::KeyValueTable
         /// \brief Read physical string bytes without a temporary key or value copy.
         /// \tparam Visitor Callable returning false to stop.
         /// \param key Physical string key.
@@ -75,6 +85,7 @@
             });
         }
 
+        /// \memberof mdbxc::KeyValueTable
         /// \brief Seek to the matching interval when order is proven; otherwise filter all keys.
         /// \tparam Visitor Callable returning false to stop.
         /// \param prefix Physical string prefix, possibly empty.
@@ -112,6 +123,7 @@
             return scan(m_dbi, start, op, reverse, &bytes, nullptr, false, budget, visitor, txn, activation);
         }
 
+        /// \memberof mdbxc::KeyValueTable
         /// \brief Visit a byte-key suffix or reversed prefix, starting at an arbitrary key.
         /// \tparam Visitor Callable returning false to stop.
         /// \param from Physical key used for the seek.
@@ -135,6 +147,7 @@
             return scan(m_dbi, k, op, reverse, nullptr, nullptr, false, budget, visitor, txn, txn.activation_id());
         }
 
+        /// \memberof mdbxc::KeyValueTable
         /// \brief Insert caller-encoded string bytes without a temporary owning copy.
         /// \param key Physical key.
         /// \param value Physical value.
@@ -144,6 +157,7 @@
             return write_bytes(key, value, MDBX_NOOVERWRITE, txn);
         }
 
+        /// \memberof mdbxc::KeyValueTable
         /// \brief Insert or replace caller-encoded string bytes.
         /// \param key Physical key.
         /// \param value Physical value.
@@ -153,6 +167,7 @@
             return write_bytes(key, value, MDBX_UPSERT, txn);
         }
 
+        /// \cond
     private:
         bool m_strict_order = false;
         KeyValueTable() = default;
@@ -254,3 +269,4 @@
 #           endif
             return true;
         }
+        /// \endcond

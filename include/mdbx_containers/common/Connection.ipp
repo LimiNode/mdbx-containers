@@ -336,6 +336,14 @@ namespace mdbxc {
         return result;
     }
 
+#if defined(MDBXC_TEST_BINDING_CHECKPOINTS)
+    namespace detail {
+        // Only the transaction-table tests coordinate this publication window.
+        void before_binding_publication_for_test() noexcept;
+        void before_binding_wait_for_test() noexcept;
+    }
+#endif
+
     inline TableOpenStatus Connection::bind_table(const std::string& name, const Transaction& txn,
                                                   MDBX_db_flags_t flags, bool strict, MDBX_dbi& dbi) {
         bool* pending = txn.mode() == TransactionMode::WRITABLE ? &txn.pending_writer_bindings() : nullptr;
@@ -363,6 +371,9 @@ namespace mdbxc {
         // an older snapshot cannot see an uncommitted creation.
         while (present && known != m_bindings.end() && known->second.creator &&
                known->second.creator != activation) {
+#           if defined(MDBXC_TEST_BINDING_CHECKPOINTS)
+            detail::before_binding_wait_for_test();
+#           endif
             m_binding_cv.wait(lock);
             known = m_bindings.find(name);
         }
@@ -453,6 +464,9 @@ namespace mdbxc {
 #endif
 
     inline void Connection::on_bindings_finished(std::uint64_t creator, bool committed) noexcept {
+#       if defined(MDBXC_TEST_BINDING_CHECKPOINTS)
+        if (committed) detail::before_binding_publication_for_test();
+#       endif
         std::lock_guard<std::mutex> lock(m_binding_mutex);
         for (auto it = m_bindings.begin(); it != m_bindings.end();) {
             if (it->second.creator == creator) {

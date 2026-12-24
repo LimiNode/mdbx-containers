@@ -1,17 +1,52 @@
 #include "test_assert.hpp"
+#include <mdbx_containers/KeyTable.hpp>
 #include <mdbx_containers/KeyValueTable.hpp>
 #include <mdbx_containers/TableSequence.hpp>
 using ByteKV = mdbxc::KeyValueTable<std::string, std::string>;
 using UIntKV = mdbxc::KeyValueTable<std::uint64_t, std::string>;
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <exception>
+#include <future>
 #include <memory>
 #include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
+
+namespace {
+
+struct Publication {
+    std::promise<void> native_commit;
+    std::promise<void> reader_waiting;
+    bool observed_wait = false;
+};
+thread_local Publication* checkpoint = nullptr;
+const auto timeout = std::chrono::seconds(10);
+
+} // namespace
+
+namespace mdbxc {
+namespace detail {
+
+void before_binding_publication_for_test() noexcept {
+    if (!checkpoint) return;
+    auto waiting = checkpoint->reader_waiting.get_future();
+    checkpoint->native_commit.set_value();
+    checkpoint->observed_wait = waiting.wait_for(timeout) == std::future_status::ready;
+}
+
+void before_binding_wait_for_test() noexcept {
+    // Called with the binding lock held. Never block or reenter the connection.
+    if (!checkpoint) return;
+    checkpoint->reader_waiting.set_value();
+    checkpoint = nullptr; // A spurious wakeup must not signal twice.
+}
+
+} // namespace detail
+} // namespace mdbxc
 
 namespace {
 
@@ -191,19 +226,26 @@ int reverse_order(const MDBX_val* left, const MDBX_val* right) noexcept {
     return mdbx_get_keycmp(MDBX_DB_DEFAULTS)(right, left);
 }
 
-void custom_after_failed_create(const std::shared_ptr<Connection>& conn, const std::string& name, int method) {
+enum class CreateEnd { Rollback, AbortOnly, Discard, CommitFailure };
+
+void custom_after_failed_create(const std::shared_ptr<Connection>& conn, const std::string& name, CreateEnd method) {
     {
         auto write = conn->transaction();
         ByteKV::create_only(conn, name, write);
-        if (method == 0) write.rollback();
-        if (method == 1) {
+        if (method == CreateEnd::Rollback) write.rollback();
+        if (method == CreateEnd::AbortOnly) {
             write.mark_uncommittable();
             MDBXC_TEST_ASSERT(!write.is_active_on_this_thread() && write.handle());
             bool failed = false;
             try { write.commit(); } catch (const MdbxException&) { failed = true; }
             MDBXC_TEST_ASSERT(failed && !write.is_active_on_this_thread());
         }
-        // method 2 discards the guard.
+        if (method == CreateEnd::CommitFailure) {
+            detail::fail_next_transaction_commit_for_test(MDBX_MAP_FULL);
+            expect_code(MDBX_MAP_FULL, [&write] { write.commit(); });
+            MDBXC_TEST_ASSERT(!write.handle());
+        }
+        // Discard leaves the active guard to abort on destruction.
     }
     auto write = conn->transaction();
     MDBXC_TEST_ASSERT(conn->inspect_table(name, write).status == TableStatus::Missing);
@@ -299,26 +341,106 @@ void provenance(const std::shared_ptr<Connection>& conn) {
 
 void committed_profile(const std::shared_ptr<Connection>& conn) {
     auto old = conn->transaction(TransactionMode::READ_ONLY);
-    std::exception_ptr writer_error;
-    std::thread writer([&conn, &writer_error] {
-        try {
-            auto txn = conn->transaction();
-            ByteKV::create_only(conn, "fresh_profile", txn, {{"marker", "v1"}});
-            ByteKV::create_only(conn, "fresh_rows", txn);
-            txn.commit();
-        } catch (...) {
-            writer_error = std::current_exception();
-        }
+    Publication window;
+    auto committed = window.native_commit.get_future();
+    auto writer = std::async(std::launch::async, [&conn, &window] {
+        auto txn = conn->transaction();
+        ByteKV::create_only(conn, "fresh_profile", txn, {{"marker", "v1"}});
+        ByteKV::create_only(conn, "fresh_rows", txn);
+        checkpoint = &window;
+        txn.commit();
+        checkpoint = nullptr;
     });
-    writer.join();
-    if (writer_error) std::rethrow_exception(writer_error);
+    MDBXC_TEST_ASSERT(committed.wait_for(timeout) == std::future_status::ready);
+    // The old snapshot must miss without waiting for local publication.
     expect_code(MDBX_NOTFOUND, [&conn, &old] { ByteKV::open_existing(conn, "fresh_profile", old); });
     expect_code(MDBX_NOTFOUND, [&conn, &old] { ByteKV::open_existing(conn, "fresh_rows", old); });
     old.commit();
     old.begin();
-    MDBXC_TEST_ASSERT(ByteKV::open_existing(conn, "fresh_profile", old).at("marker", old) == "v1");
+    // The renewed snapshot sees the name. Its wait lets the writer publish.
+    checkpoint = &window;
+    auto profile = ByteKV::open_existing(conn, "fresh_profile", old);
+    checkpoint = nullptr;
+    writer.get();
+    MDBXC_TEST_ASSERT(window.observed_wait);
+    MDBXC_TEST_ASSERT(profile.at("marker", old) == "v1");
     MDBXC_TEST_ASSERT(ByteKV::open_existing(conn, "fresh_rows", old).count(old) == 0);
     old.commit();
+}
+
+void shared_wrapper(const std::shared_ptr<Connection>& conn) {
+    ByteKV mirror(conn, "mirror");
+    KeyTable<std::uint64_t> ids(conn, "ids");
+    auto setup = conn->transaction();
+    ByteKV::create_only(conn, "shared", setup, {{"marker", "v1"}});
+    mirror.insert_or_assign("marker", "v1", setup);
+    MDBXC_TEST_ASSERT(ids.insert(1, setup));
+    setup.commit();
+    auto read = conn->transaction(TransactionMode::READ_ONLY);
+    auto rows = ByteKV::open_existing(conn, "shared", read);
+    const auto check_mirror = [&mirror, &read](const char* expected) {
+        const auto found = mirror.find("marker", read);
+#       if __cplusplus >= 201703L
+        MDBXC_TEST_ASSERT(found && *found == expected);
+#       else
+        MDBXC_TEST_ASSERT(found.first && found.second == expected);
+#       endif
+    };
+    std::promise<void> scanning;
+    auto started = scanning.get_future();
+    auto writer = std::async(std::launch::async, [&conn, &rows, &mirror, &ids, &started] {
+        MDBXC_TEST_ASSERT(started.wait_for(timeout) == std::future_status::ready);
+        auto write = conn->transaction();
+        rows.insert_or_assign("marker", "v2", write);
+        MDBXC_TEST_ASSERT(rows.insert("more", "new", write));
+        mirror.insert_or_assign("marker", "v2", write);
+        MDBXC_TEST_ASSERT(ids.insert(2, write));
+        write.commit();
+    });
+    // Keep a live cursor and borrowed bytes across a commit on the same wrapper.
+    ReadBudget budget(ReadLimits{});
+    const auto visit = [&scanning, &writer](MappedBytes key, MappedBytes value) {
+        scanning.set_value();
+        MDBXC_TEST_ASSERT(writer.wait_for(timeout) == std::future_status::ready);
+        writer.get();
+        MDBXC_TEST_ASSERT(copy(key) == "marker" && copy(value) == "v1");
+        return true;
+    };
+    MDBXC_TEST_ASSERT(rows.scan_prefix(bytes("m"), budget, visit, read) == ReadStatus::Complete);
+    MDBXC_TEST_ASSERT(rows.at("marker", read) == "v1" && !rows.contains("more", read));
+    check_mirror("v1");
+    MDBXC_TEST_ASSERT(ids.count(read) == 1 && !ids.contains(2, read));
+    read.commit();
+    read.begin();
+    MDBXC_TEST_ASSERT(rows.at("marker", read) == "v2" && rows.at("more", read) == "new");
+    check_mirror("v2");
+    std::vector<std::uint64_t> keys;
+    MDBXC_TEST_ASSERT(ids.for_each_range(1, 2, [&keys](std::uint64_t key) {
+        keys.push_back(key);
+        return true;
+    }, read));
+    MDBXC_TEST_ASSERT(keys.size() == 2 && keys[0] == 1 && keys[1] == 2);
+}
+
+void reconnect_without_tracking(const Config& config) {
+    auto conn = Connection::create(config);
+    {
+        auto read = conn->transaction(TransactionMode::READ_ONLY);
+        MDBXC_TEST_ASSERT(ByteKV::open_existing(conn, "typed", read).at("key", read) == "value");
+    }
+    // Same connection object, name and possibly DBI number, but no previous proof.
+    conn->disconnect();
+    conn->connect();
+    {
+        Table ordinary(conn, "typed");
+        auto read = conn->transaction(TransactionMode::READ_ONLY);
+        expect_code(MDBX_INCOMPATIBLE, [&conn, &read] { ByteKV::open_existing(conn, "typed", read); });
+        MDBXC_TEST_ASSERT(ordinary.at("key", read) == "value");
+    }
+    conn->disconnect();
+    conn->connect();
+    auto read = conn->transaction(TransactionMode::READ_ONLY);
+    MDBXC_TEST_ASSERT(ByteKV::open_existing(conn, "typed", read).at("key", read) == "value");
 }
 
 void simultaneous_open(const Config& config) {
@@ -357,7 +479,7 @@ int main() {
     MDBXC_TEST_ASSERT(MdbxException("other").failure() == StorageFailure::Other);
     mdbxc::Config config;
     config.pathname = "data/transaction-table.mdbx";
-    config.max_dbs = 16;
+    config.max_dbs = 24;
     config.track_table_bindings = true;
     {
         const auto conn = mdbxc::Connection::create(config);
@@ -366,17 +488,15 @@ int main() {
         aliases(conn);
         provenance(conn);
         committed_profile(conn);
-        custom_after_failed_create(conn, "rolled-back", 0);
-        custom_after_failed_create(conn, "failed", 1);
-        custom_after_failed_create(conn, "discarded", 2);
+        shared_wrapper(conn);
+        custom_after_failed_create(conn, "rolled-back", CreateEnd::Rollback);
+        custom_after_failed_create(conn, "failed", CreateEnd::AbortOnly);
+        custom_after_failed_create(conn, "discarded", CreateEnd::Discard);
+        custom_after_failed_create(conn, "terminal", CreateEnd::CommitFailure);
     }
     config.read_only = true;
     seek(mdbxc::Connection::create(config));
     simultaneous_open(config);
     config.track_table_bindings = false;
-    auto conn = mdbxc::Connection::create(config);
-    Table ordinary(conn, "typed");
-    auto read = conn->transaction(mdbxc::TransactionMode::READ_ONLY);
-    expect_code(MDBX_INCOMPATIBLE, [&conn, &read] { ByteKV::open_existing(conn, "typed", read); });
-    MDBXC_TEST_ASSERT(ordinary.at("key", read) == "value");
+    reconnect_without_tracking(config);
 }

@@ -29,6 +29,32 @@ can dispatch that outbox through a logical-capable peer after a raw round drains
 | `KeyOrderedMultiValueTable<K, V>` | Schema-v1 automatic append capture plus limited ordered adapters | No raw `ChangeOp` in v0.1. `SyncEngine::bind_key_ordered_multi_value_logical_capture()` binds schema v1 to a receiver-neutral logical journal; schema v2 captures `AppendElement` and exact `EraseElement` by persistent id. | Both schemas require one authoritative ordered origin and fail closed for direct logical frames or unordered delivery. A schema-v1 automatic binding journals ordinary `append`/`insert` calls, including batch append, and deliberately rejects destructive table calls; receivers are selected later through journal materialization. Schema v2 persists element identity and tombstones, and its typed capture atomically commits local mutations plus an ordered outbox envelope. Bounded `erase_at`, key/value erase, and clear resolve selectors to exact ids before mutation; `replace_with()` is also implemented for single-origin schema-v2 capture. The default resolver performs full reverse validation, while an opt-in transaction-bound proof uses a non-reusable session token, bounds its complete materialized ID set, and can reuse that validated set for trusted selector calls with a separate budget. Baseline import, multi-origin histories, and tombstone pruning/compaction remain separately deferred. | `test_key_value_logical_adapter`, `test_key_ordered_multi_value_destructive_state`, `test_key_ordered_multi_value_destructive_adapter` |
 | `HashedKeyValueStore<K, V, H, Layout>` | Deferred | No `ChangeOp` in v0.1. | Hash-index identity and logical-key mapping are deferred. | `test_sync_capture` negative coverage |
 
+## Atomic setup and raw replication
+
+For `KeyValueTable::create_only`, the caller's commit publishes new DBI
+names and seed rows together **locally**. With raw capture attached:
+
+- Each seed contributes a `Put` to that writer's batch. Rollback publishes
+  nothing. Creating only empty DBIs emits no batch and consumes no origin
+  sequence number.
+- Incremental apply can create a DBI for a captured operation with its
+  physical flags. A schema-version row can therefore arrive **without**
+  required empty DBIs. Provision these locally or bootstrap a fresh replica
+  with [`CompleteUserDatabase`](../docs/sync-recovery.md), whose inventory
+  includes empty named user DBIs and their flags.
+- Before serving requests, verify required names, flags, codecs and schema
+  together. A marker alone is not proof of readiness. Raw sync does not
+  install custom comparators, replay drop/recreate or run migrations.
+  `ClearTable` removes rows, not the DBI.
+- Neither path copies the source's `TableSequence` counter. This DBI-local
+  allocator is distinct from replicated `SequenceTable` records and the
+  origin's batch sequence. Account for existing IDs before allocating on a
+  restored node.
+
+`test_sync_table_bindings` compares incremental and complete imports of
+the same setup. See also [strict reopen](table-api-guide.md#atomic-setup-and-strict-reopen)
+if managed sync binds a table before its first typed open.
+
 ## Supported Capture Contract
 
 Within a raw batch, deleting the last key or clearing a DBI does not drop
@@ -43,9 +69,9 @@ For supported wrappers, application CRUD code does not need per-method sync
 calls. Attach capture to the writing connection, preferably through
 `SyncCaptureScope`, then use the normal table API:
 
-- a standalone write transaction becomes one local sync batch;
-- an explicit caller transaction spanning several supported tables becomes one
-  atomic local sync batch;
+- a standalone captured write becomes one local sync batch;
+- captured writes spanning several supported tables in one explicit caller
+  transaction become one atomic local sync batch;
 - reads, scans, vector search, and other non-mutating APIs are not captured;
 - remote apply commits one pulled page in one destination MDBX transaction.
 
@@ -236,6 +262,8 @@ When changing sync-facing table capture, run focused C++11 and C++17 tests:
 
 ```text
 test_sync_capture
+test_sync_table_bindings
+test_transaction_table_capture
 test_key_value_capture_preparation
 test_sync_replication
 test_sync_engine
