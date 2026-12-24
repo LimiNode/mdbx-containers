@@ -353,6 +353,32 @@ int main() {
         }
     }
 
+    // A cached empty result must not survive the environment that built it.
+    {
+        mdbxc::Config cfg;
+        cfg.pathname = "data/vector_store_reconnect.mdbx";
+        cfg.max_dbs = 8;
+        cfg.no_subdir = true;
+        cfg.relative_to_exe = false;
+        auto conn = mdbxc::Connection::create(cfg);
+        mdbxc::VectorStore old(conn, "reconnect");
+        const auto query = make_embedding({1.0f, 0.0f});
+        MDBXC_TEST_ASSERT(old.search(query, 1).empty());
+        conn->disconnect();
+        conn->connect();
+        mdbxc::VectorStore fresh(conn, "reconnect");
+        fresh.add(query, "fresh");
+        bool refused = false;
+        try {
+            (void)old.search(query, 1);
+        } catch (const std::invalid_argument&) {
+            refused = true;
+        }
+        MDBXC_TEST_ASSERT(refused);
+        const auto results = fresh.search(query, 1);
+        MDBXC_TEST_ASSERT(results.size() == 1 && results[0].text == "fresh");
+    }
+
     std::cout << "VectorStore test passed.\n";
     return 0;
 }

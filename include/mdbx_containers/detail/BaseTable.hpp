@@ -17,6 +17,10 @@
 namespace mdbxc {
 
     class TableSequence;
+
+    namespace sync {
+        template<class, class, class> class VersionedKeyValueTable;
+    }
     
     /// \class BaseTable
     /// \ingroup mdbxc_core
@@ -165,6 +169,8 @@ namespace mdbxc {
 
     private:
         template<class, class, class> friend class KeyValueTable;
+        template<class, class, class> friend class sync::VersionedKeyValueTable;
+        friend class VectorStore;
         /// Internal construction during strict schema initialization.
         BaseTable() = default;
 

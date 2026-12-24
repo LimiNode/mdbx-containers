@@ -88,6 +88,8 @@ namespace mdbxc {
 
     inline std::vector<SearchResult> VectorStore::search(const Embedding& query,
                                                            std::size_t top_k) const {
+        // The index can answer with no DBI probes, even after its tables retire.
+        m_embeddings.require_current_binding();
         query.validate();
 #if MDBXC_SYNC_ENABLED
         for (;;) {

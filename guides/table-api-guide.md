@@ -54,6 +54,8 @@ not proof that an old handle still refers to the same table.
   before using its DBI. Bounded reads return `ReadStatus::InvalidTransaction`
   without spending the budget or invoking a visitor. A completed managed
   writer cannot restart on a reopened connection.
+- Reconstruct `VectorStore` too: its cached search rejects a retired store
+  even when an empty index would otherwise answer without reading the DB.
 - An idempotent `connect()`, a refused `disconnect()` (`MDBX_BUSY`) or a
   `shutdown_for()` timeout does not retire the environment. A timed-out
   shutdown still blocks new transactions, including writer restarts.

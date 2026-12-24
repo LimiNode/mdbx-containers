@@ -57,6 +57,10 @@ if managed sync binds a table before its first typed open.
 
 ## Supported Capture Contract
 
+Recreate the capture scope, accumulator, tables and adapters after reconnect.
+`VersionedKeyValueTable` rejects a retired table even when its DBI name already
+has a durable versioned registry entry in the reopened environment.
+
 Within a raw batch, deleting the last key or clearing a DBI does not drop
 it. Keep the preflighted handle for the following operations. Reopening the
 empty table with creation flags can silently change the key order for a
