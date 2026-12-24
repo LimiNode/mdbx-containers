@@ -219,6 +219,17 @@ Windows users can run the provided `.bat` scripts such as `build-mingw-17-exampl
 
 ## 🧪 Usage Examples
 
+**Open once, transact per unit of work.** In a service, put environment
+and table setup outside request handlers. Keep one shared `Connection` per
+environment and reuse table wrappers, normally one per worker. Passing
+`Config` to each table tries to open another connection. Ordinary table
+constructors run their own transactions, so call them **before** starting
+a read or write transaction.
+
+For an atomic update or a consistent snapshot, pass one RAII guard to all
+participating tables. See the [example](examples/single_transaction_demo.cpp)
+and [lifetime guide](guides/table-api-guide.md#storage-lifetime).
+
 ### Basic key-value table
 
 ```cpp
@@ -425,7 +436,7 @@ timeline.append(7, "sent");
 std::vector<std::string> ordered_values = timeline.find(7);
 ```
 
-### Manual transaction
+### One RAII transaction across tables
 
 ```cpp
 mdbxc::Config config;

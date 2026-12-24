@@ -18,6 +18,9 @@ with the manual and automatic transaction tests relevant to the edited path.
 
 ## Connection Lifecycle
 
+- [Open once and reuse tables](table-api-guide.md#storage-lifetime). Ordinary
+  table constructors start their own transactions; keep them out of request
+  transactions and per-query read paths.
 - Treat `configure()`, `connect()`, `disconnect()`, and `Connection` destruction
   as lifecycle-only operations outside concurrent table activity.
 - Use `shutdown()` or `shutdown_for()` for coordinated close paths.

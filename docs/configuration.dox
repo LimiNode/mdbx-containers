@@ -53,6 +53,24 @@ MDBX API calls or flags.
 - **relative_to_exe**: When set, resolves relative paths as described for
   `pathname`.
 
+## Sizing a long-lived environment
+
+`size_upper` limits growth. The default (`-1`) keeps the existing bound
+or lets MDBX choose one. Distinguish four different measurements:
+
+- **File size** is the current length of the data file, not its growth limit.
+- **Virtual address space** includes the range MDBX can reserve for growth.
+- **Private commit** on Windows is the process's private committed memory.
+  A large mapping can increase this charge even with few resident pages.
+- **Working set** counts the process's currently resident pages, including
+  shared ones. Neither process counter measures just the database.
+
+When provisioning a new database, allow for expected growth and the number
+of environments open at once. Check `conn->inspect_environment(reader)`
+with an active read transaction for the effective `current`, `upper` and
+`page_size`. Avoid changing the bound while other users are active.
+Keep the environment open between requests, not the reader.
+
 ## Threading-related MDBX behavior
 
 mdbx-containers uses the default MDBX transaction model and does not enable

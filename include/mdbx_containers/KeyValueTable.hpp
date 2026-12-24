@@ -42,7 +42,10 @@ namespace mdbxc {
     public:
         typedef std::pair<KeyT, ValueT> value_type;
 
-        /// \brief Default constructor.
+        /// \brief Open a named table on an existing connection, creating it by default.
+        /// \details Construct once before starting operation transactions.
+        /// This constructor runs its own transaction, even for an existing DBI.
+        /// Pass `MDBX_DB_DEFAULTS` to require an existing table without creating it.
         /// \param connection Existing \ref Connection instance.
         /// \param name Name of the table within the MDBX environment.
         /// \param flags Additional MDBX database flags.
@@ -53,7 +56,9 @@ namespace mdbxc {
                         std::move(name),
                         flags | get_mdbx_flags<KeyT>()) {}
 
-        /// \brief Constructor with configuration.
+        /// \brief Open a new connection and a named table.
+        /// \note Convenient for a standalone table. For several tables or an
+        /// existing store, pass the shared Connection instead of repeating Config.
         /// \param config Configuration settings for the database.
         /// \param name Name of the table within the MDBX environment.
         /// \param flags Additional MDBX database flags.

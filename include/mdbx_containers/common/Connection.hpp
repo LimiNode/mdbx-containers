@@ -79,6 +79,11 @@ namespace mdbxc {
     /// \ingroup mdbxc_core
     /// \brief Manages a single MDBX environment and per-thread transaction tracking.
     ///
+    /// Keep one connection per environment for the lifetime of the application
+    /// store. Pass it to table constructors during setup and reuse those tables.
+    /// Start a short transaction per unit of work, not a connection per request.
+    /// A new read transaction sees a fresh snapshot on the same open tables.
+    ///
     /// \thread_safety Conditionally thread-safe: table operations may run on
     /// different threads while the connection lifecycle is stable and every
     /// thread uses only its own transaction handles. Lifecycle operations
@@ -126,6 +131,8 @@ namespace mdbxc {
         /// \brief Creates and connects a new shared Connection instance.
         /// \param config Configuration to use for initialization.
         /// \return Shared pointer to the created Connection.
+        /// \note Opens the environment immediately. This is not a lookup in a
+        /// path-based pool. Reuse an existing connection to the same database.
         static std::shared_ptr<Connection> create(const Config& config);
 
         /// \brief Sets the MDBX configuration (must be called before connect()).

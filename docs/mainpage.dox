@@ -43,13 +43,25 @@ than the wire-format design record:
   [Восстановление синхронизации и полные снимки](sync-recovery-RU.md): changelog
   retention, snapshot scopes, and fresh-replica recovery.
 
-\section transaction_sec Transactions
-Every modifying operation runs inside a transaction. There are two ways to manage them:
-- **RAII transactions** created via `Connection::transaction()`. A transaction object commits on `commit()` or rolls back on destruction. Convenient for scoped writes.
-- **Manual transactions** started with `Connection::begin()` and finished with `commit()` or `rollback()`. This approach reduces overhead when grouping many operations.
+\section lifecycle_sec Open once, transact per operation
+At startup, open one \ref mdbxc::Connection per environment and construct
+the tables on that connection. Keep both across requests. An ordinary table
+constructor opens its named database (DBI) in a transaction of its own.
+Constructing the table inside an active transaction on the same thread
+and connection would try to nest transactions.
 
-Table operations reuse the current thread-bound transaction when one is active.
-Nested transactions are not supported.
+The DBI remains usable after the opening transaction commits. Each new read
+transaction selects a snapshot; seeing newer commits does not require
+reopening the table or the environment. See \ref threading_sec for workers.
+
+\section transaction_sec Transactions
+- For a single ordinary table operation, omit the transaction. The table
+  reuses the active thread transaction or starts an automatic one.
+- For a consistent read or atomic updates across tables, prefer a short
+  RAII guard from \c Connection::transaction(). Pass the same guard to each
+  operation. Call \c commit() on success; destruction rolls back an active guard.
+- For manual control, pair \c Connection::begin() with \c commit() or
+  \c rollback() on the same thread. Neither API supports nesting.
 
 \section threading_sec Threading Model
 mdbx-containers follows libMDBX's default thread-owned transaction model.
@@ -146,10 +158,15 @@ if (res.first) std::cout << res.second << std::endl;
 ```cpp
 mdbxc::Config cfg; cfg.pathname = "manual_txn.mdbx";
 auto conn = mdbxc::Connection::create(cfg);
-conn->begin(mdbxc::TransactionMode::WRITABLE);
-
 mdbxc::KeyValueTable<int, std::string> tbl(conn, "data");
-tbl.insert_or_assign(10, "ten");
+
+conn->begin(mdbxc::TransactionMode::WRITABLE);
+try {
+    tbl.insert_or_assign(10, "ten");
+} catch (...) {
+    conn->rollback();
+    throw;
+}
 conn->commit();
 ```
 
@@ -171,8 +188,10 @@ mdbxc::Config cfg; cfg.pathname = "multi.mdbx"; cfg.max_dbs = 2;
 auto conn = mdbxc::Connection::create(cfg);
 mdbxc::KeyValueTable<int, std::string> a(conn, "numbers");
 mdbxc::KeyValueTable<std::string, std::string> b(conn, "strings");
-a.insert_or_assign(100, "hundred");
-b.insert_or_assign("a", "b");
+auto write = conn->transaction(mdbxc::TransactionMode::WRITABLE);
+a.insert_or_assign(100, "hundred", write);
+b.insert_or_assign("a", "b", write);
+write.commit();
 ```
 
 \subsection ex_value Singleton value table
