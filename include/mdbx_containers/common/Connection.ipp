@@ -113,7 +113,8 @@ namespace mdbxc {
         return m_config ? m_config->read_only : false;
     }
 
-    inline MDBX_env* Connection::reserve_transaction(std::uint64_t generation) {
+    inline MDBX_env* Connection::reserve_transaction(std::uint64_t generation,
+                                                     bool replace_manual) {
         std::lock_guard<std::mutex> locker(m_mdbx_mutex);
         if (generation && generation != environment_generation()) {
             throw std::invalid_argument("Cannot restart a transaction after disconnect");
@@ -129,6 +130,14 @@ namespace mdbxc {
                 "A transaction is already active on this connection's thread. "
                 "Reuse it through table operations or pass the active transaction explicitly."
             );
+        }
+        if (replace_manual) {
+            const auto prior = m_transactions.find(std::this_thread::get_id());
+            if (prior != m_transactions.end() && !prior->second->handle()) {
+                // A direct commit or rollback can leave a completed guard in the map.
+                // Retire that entry before reserving or allocating its replacement.
+                m_transactions.erase(prior);
+            }
         }
         register_txn_handle();
         return m_env;
@@ -151,11 +160,10 @@ namespace mdbxc {
     inline void Connection::begin(TransactionMode mode) {
         // Own the reserved handle before allocating the manual guard/control
         // block. A failed allocation then releases it through the local guard.
-        Transaction pending = transaction(mode);
+        MDBX_env* env = reserve_transaction(0, /*replace_manual=*/true);
+        Transaction pending(static_cast<TransactionTracker*>(this), env, mode, environment_generation());
         std::shared_ptr<Transaction> txn(new Transaction(std::move(pending)));
         std::lock_guard<std::mutex> lock(m_mdbx_mutex);
-        // Admission ruled out an active guard; direct commit may have left
-        // an inactive manual entry for this thread.
         m_transactions[std::this_thread::get_id()] = std::move(txn);
     }
 

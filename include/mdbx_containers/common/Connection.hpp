@@ -425,7 +425,8 @@ namespace mdbxc {
             }
         }
         void reserve_writer_restart(std::uint64_t generation) override;
-        MDBX_env* reserve_transaction(std::uint64_t generation = 0);
+        MDBX_env* reserve_transaction(std::uint64_t generation = 0,
+                                      bool replace_manual = false);
 
         MDBX_env *m_env = nullptr;          ///< Pointer to the MDBX environment handle.
         mutable std::mutex m_mdbx_mutex;    ///< Protects lifecycle state and manual transaction map.
