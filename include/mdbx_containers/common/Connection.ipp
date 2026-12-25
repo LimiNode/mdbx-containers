@@ -33,7 +33,7 @@ namespace mdbxc {
             std::lock_guard<std::mutex> locker(m_mdbx_mutex);
             assert(!has_txn_handles() &&
                    "Destroying Connection with live transaction handles");
-            cleanup(false);
+            cleanup();
 #           if MDBXC_SYNC_ENABLED
             retired_captures.swap(m_logical_dbi_captures);
 #           endif
@@ -80,16 +80,19 @@ namespace mdbxc {
     }
 
     inline void Connection::disconnect() {
+        int rc;
 #       if MDBXC_SYNC_ENABLED
         LogicalDbiCaptureMap retired_captures;
 #       endif
         {
             std::lock_guard<std::mutex> locker(m_mdbx_mutex);
-            cleanup();
+            rc = cleanup();
 #           if MDBXC_SYNC_ENABLED
-            retired_captures.swap(m_logical_dbi_captures);
+            if (!m_env) retired_captures.swap(m_logical_dbi_captures);
 #           endif
         }
+        check_mdbx(rc, rc == MDBX_BUSY ? "Cannot disconnect while transaction handles are open."
+                                       : "Failed to close environment");
     }
 
     inline void Connection::shutdown() {
@@ -110,27 +113,43 @@ namespace mdbxc {
         return m_config ? m_config->read_only : false;
     }
 
-    inline Transaction Connection::transaction(TransactionMode mode) {
-        MDBX_env* env = nullptr;
-        {
-            std::lock_guard<std::mutex> locker(m_mdbx_mutex);
-            if (m_shutdown_requested) {
-                throw std::logic_error("Connection shutdown is in progress.");
-            }
-            if (!m_env) {
-                throw std::logic_error("Connection is not connected.");
-            }
-            if (current_thread_has_txn()) {
-                throw std::logic_error(
-                    "A transaction is already active on this connection's thread. "
-                    "Reuse it through table operations or pass the active transaction explicitly."
-                );
-            }
-            register_txn_handle();
-            env = m_env;
+    inline MDBX_env* Connection::reserve_transaction(std::uint64_t generation,
+                                                     bool replace_manual) {
+        std::lock_guard<std::mutex> locker(m_mdbx_mutex);
+        if (generation && generation != environment_generation()) {
+            throw std::invalid_argument("Cannot restart a transaction after disconnect");
         }
-        return Transaction(static_cast<TransactionTracker*>(this), env, mode,
-                           true);
+        if (m_shutdown_requested) {
+            throw std::logic_error("Connection shutdown is in progress.");
+        }
+        if (!m_env) {
+            throw std::logic_error("Connection is not connected.");
+        }
+        if (current_thread_has_txn()) {
+            throw std::logic_error(
+                "A transaction is already active on this connection's thread. "
+                "Reuse it through table operations or pass the active transaction explicitly."
+            );
+        }
+        if (replace_manual) {
+            const auto prior = m_transactions.find(std::this_thread::get_id());
+            if (prior != m_transactions.end() && !prior->second->handle()) {
+                // A direct commit or rollback can leave a completed guard in the map.
+                // Retire that entry before reserving or allocating its replacement.
+                m_transactions.erase(prior);
+            }
+        }
+        register_txn_handle();
+        return m_env;
+    }
+
+    inline void Connection::reserve_writer_restart(std::uint64_t generation) {
+        reserve_transaction(generation);
+    }
+
+    inline Transaction Connection::transaction(TransactionMode mode) {
+        MDBX_env* env = reserve_transaction();
+        return Transaction(static_cast<TransactionTracker*>(this), env, mode, environment_generation());
     }
 
     inline bool Connection::owns_active_transaction(const Transaction& txn) const {
@@ -139,41 +158,13 @@ namespace mdbxc {
     }
 
     inline void Connection::begin(TransactionMode mode) {
-        const std::thread::id tid = std::this_thread::get_id();
-        MDBX_env* env = nullptr;
-        {
-            std::lock_guard<std::mutex> lock(m_mdbx_mutex);
-            if (m_shutdown_requested) {
-                throw std::logic_error("Connection shutdown is in progress.");
-            }
-            if (!m_env) {
-                throw std::logic_error("Connection is not connected.");
-            }
-            if (current_thread_has_txn()) {
-                throw std::logic_error(
-                    "A transaction is already active on this connection's thread. "
-                    "Commit or roll it back before starting a manual transaction."
-                );
-            }
-            // Direct completion of a manual writer can leave an inactive entry.
-            m_transactions.erase(tid);
-            register_txn_handle();
-            env = m_env;
-        }
         // Own the reserved handle before allocating the manual guard/control
         // block. A failed allocation then releases it through the local guard.
-        Transaction pending(static_cast<TransactionTracker*>(this), env, mode, true);
+        MDBX_env* env = reserve_transaction(0, /*replace_manual=*/true);
+        Transaction pending(static_cast<TransactionTracker*>(this), env, mode, environment_generation());
         std::shared_ptr<Transaction> txn(new Transaction(std::move(pending)));
         std::lock_guard<std::mutex> lock(m_mdbx_mutex);
-        const std::pair<std::unordered_map<
-                            std::thread::id,
-                            std::shared_ptr<Transaction>>::iterator,
-                        bool> inserted =
-            m_transactions.insert(std::make_pair(tid, txn));
-        if (!inserted.second) {
-            throw std::logic_error(
-                "Transaction already started for this thread.");
-        }
+        m_transactions[std::this_thread::get_id()] = std::move(txn);
     }
 
     inline void Connection::commit() {
@@ -338,9 +329,10 @@ namespace mdbxc {
 
 #if defined(MDBXC_TEST_BINDING_CHECKPOINTS)
     namespace detail {
-        // Only the transaction-table tests coordinate this publication window.
+        // Only the transaction-table tests coordinate publication and close failures.
         void before_binding_publication_for_test() noexcept;
         void before_binding_wait_for_test() noexcept;
+        int after_environment_close_for_test() noexcept;
     }
 #endif
 
@@ -1270,38 +1262,37 @@ namespace mdbxc {
     }
 
     inline void Connection::initialize() {
+        if (!environment_generation()) {
+            throw std::overflow_error("Connection environment generations exhausted");
+        }
         try {
             db_init();
         } catch (...) {
-            if (m_env && mdbx_env_close(m_env) == MDBX_SUCCESS) {
+            if (m_env && mdbx_env_close(m_env) != MDBX_BUSY) {
                 m_env = nullptr;
             }
             throw;
         }
     }
 
-    inline void Connection::cleanup(bool use_throw) {
-        if (has_txn_handles()) {
-            if (use_throw) {
-                throw MdbxException("Cannot disconnect while transaction handles are open.", MDBX_BUSY);
-            }
-            return;
-        }
+    inline int Connection::cleanup() {
+        if (has_txn_handles()) return MDBX_BUSY;
         m_transactions.clear();
-        if (m_env) {
-            int rc = mdbx_env_close(m_env);
-            if (rc != MDBX_SUCCESS && use_throw) {
-                check_mdbx(rc, "Failed to close environment");
-            }
-            if (rc == MDBX_SUCCESS) {
-                m_env = nullptr;
-                m_bindings.clear();
-                m_shutdown_requested = false;
-#           if MDBXC_SYNC_ENABLED
-                m_suppressions.clear();
-#           endif
-            }
-        }
+        if (!m_env) return MDBX_SUCCESS;
+        int rc = mdbx_env_close(m_env);
+#       if defined(MDBXC_TEST_BINDING_CHECKPOINTS)
+        if (rc == MDBX_SUCCESS) rc = detail::after_environment_close_for_test();
+#       endif
+        // libmdbx releases the environment even on a final flush error.
+        if (rc == MDBX_BUSY) return rc;
+        m_env = nullptr;
+        m_environment_generation.fetch_add(1, std::memory_order_relaxed);
+        m_bindings.clear();
+        m_shutdown_requested = false;
+#       if MDBXC_SYNC_ENABLED
+        m_suppressions.clear();
+#       endif
+        return rc;
     }
 
     inline bool Connection::request_shutdown() {

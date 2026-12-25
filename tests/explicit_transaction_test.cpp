@@ -195,13 +195,18 @@ int main() {
     cfg.no_subdir = true;
     cfg.relative_to_exe = false;
     auto conn = mdbxc::Connection::create(cfg);
-    {
-        Tables tables(conn);
-        cfg.pathname = "data/explicit-other.mdbx";
-        exercise(tables, mdbxc::Connection::create(cfg));
-    }
+    Tables tables(conn);
+    cfg.pathname = "data/explicit-other.mdbx";
+    exercise(tables, mdbxc::Connection::create(cfg));
     conn->disconnect();
     conn->connect();
     Tables reopened(conn);
+    // Same names and opening order: even identical DBI numbers are stale.
+    {
+        auto writer = conn->transaction();
+        tables.reject_all(writer);
+        MDBXC_TEST_ASSERT(rejects([&tables] { mdbxc::TableSequence stale(tables.kv); }));
+        writer.commit();
+    }
     reopened.check_committed();
 }

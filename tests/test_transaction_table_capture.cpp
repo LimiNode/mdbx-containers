@@ -80,6 +80,22 @@ void exercise() {
         txn.commit();
     }
     const auto conn = Connection::create(cfg);
+    ByteKV stale(conn, "bytes", MDBX_DB_DEFAULTS);
+    conn->disconnect();
+    conn->connect();
+    {
+        sync::ThreadLocalChangeAccumulator sink(conn);
+        sync::SyncCaptureScope capture(conn, sink);
+        auto txn = conn->transaction();
+        bool refused = false;
+        try {
+            stale.store_bytes(bytes(key), bytes("wrong"), txn);
+        } catch (const std::invalid_argument&) {
+            refused = true;
+        }
+        MDBXC_TEST_ASSERT(refused);
+        txn.commit(); // No mutation and no fourth batch, even on commit.
+    }
     sync::ChangeLogStore log(conn->env_handle());
     {
         auto txn = conn->transaction();
@@ -116,8 +132,52 @@ void exercise() {
     MDBXC_TEST_ASSERT(!log.get(read.handle(), node, 4, batch));
 }
 
+void exercise_versioned_reconnect() {
+    Config cfg;
+    cfg.pathname = "data/versioned-table-reconnect.mdbx";
+    cfg.max_dbs = 24;
+    const auto conn = Connection::create(cfg);
+    ByteKV old(conn, "versioned");
+    sync::NodeId node{};
+    node[0] = 37;
+    sync::DbId db{};
+    db[0] = 38;
+    {
+        sync::SyncEngine engine(conn, sync::ConflictPolicy::LastWriterWins);
+        engine.initialize_local_identity(node, db);
+        sync::ThreadLocalChangeAccumulator sink(conn);
+        sync::SyncCaptureScope capture(conn, sink);
+        sync::VersionedKeyValueTable<std::string, std::string> registered(old, sink);
+    }
+
+    conn->disconnect();
+    conn->connect();
+    ByteKV fresh(conn, "versioned", MDBX_DB_DEFAULTS);
+    sync::ThreadLocalChangeAccumulator sink(conn);
+    sync::SyncCaptureScope capture(conn, sink);
+    bool refused = false;
+    try {
+        sync::VersionedKeyValueTable<std::string, std::string> stale(old, sink);
+    } catch (const std::invalid_argument&) {
+        refused = true;
+    }
+    MDBXC_TEST_ASSERT(refused && fresh.empty());
+
+    sync::VersionedKeyValueTable<std::string, std::string> current(fresh, sink);
+    MDBXC_TEST_ASSERT(current.insert_or_assign("id", "fresh", {1}) ==
+                      sync::VersionedWriteResult::Applied);
+    MDBXC_TEST_ASSERT(fresh.at("id") == "fresh");
+    auto read = conn->transaction(TransactionMode::READ_ONLY);
+    sync::ChangeLogStore log(conn->env_handle());
+    log.open(read.handle());
+    std::vector<std::uint8_t> batch;
+    MDBXC_TEST_ASSERT(log.get(read.handle(), node, 1, batch));
+    MDBXC_TEST_ASSERT(!log.get(read.handle(), node, 2, batch));
+}
+
 } // namespace
 
 int main() {
     exercise();
+    exercise_versioned_reconnect();
 }

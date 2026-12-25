@@ -26,6 +26,8 @@ with the manual and automatic transaction tests relevant to the edited path.
 - Use `shutdown()` or `shutdown_for()` for coordinated close paths.
 - Keep `disconnect()` strict: it must fail with `MDBX_BUSY` while transaction
   handles are open and must not abort a transaction owned by another thread.
+- Rebuild wrappers and sequences after reconnect. Only `MDBX_BUSY` leaves
+  the old environment usable after a native close error.
 
 ## Read-Only Environments
 

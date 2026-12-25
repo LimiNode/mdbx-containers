@@ -26,6 +26,8 @@ namespace mdbxc {
     ///
     /// \warning This class does not create global identifiers across databases
     /// or replicas. It allocates one local sequence for one MDBX DBI.
+    /// Recreate the sequence from a fresh table after reconnect. Construction
+    /// from a stale table and use of a retired sequence throw std::invalid_argument.
     class TableSequence {
     public:
         /// \brief Binds the allocator to an existing table's DBI.
@@ -33,6 +35,7 @@ namespace mdbxc {
         /// remain active while this allocator is used.
         explicit TableSequence(const BaseTable& table)
             : m_connection(table.connection())
+            , m_generation(table.m_generation)
             , m_dbi(table.handle()) {}
 
         /// \brief Returns the current sequence value in a caller-owned transaction.
@@ -106,6 +109,7 @@ namespace mdbxc {
 
     private:
         MDBX_txn* checked_transaction(MDBX_txn* txn, const char* context) const {
+            m_connection->require_table_generation(m_generation);
             MDBX_txn* checked = checked_txn_env(
                 txn, m_connection->env_handle(), context);
 #       if MDBXC_SYNC_ENABLED
@@ -115,6 +119,7 @@ namespace mdbxc {
         }
 
         std::shared_ptr<Connection> m_connection;
+        std::uint64_t m_generation;
         MDBX_dbi m_dbi;
     };
 

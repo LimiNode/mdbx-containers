@@ -28,12 +28,14 @@ namespace sync {
     /// non-empty byte encoding whose lexicographic order is the desired source
     /// order. Reusing one source version for different state from the same
     /// node throws \c std::invalid_argument.
+    /// \warning Recreate the adapter with a fresh table and capture after reconnect.
     template<class KeyT, class ValueT, class Options = DefaultTableOptions>
     class VersionedKeyValueTable {
     public:
         /// \brief Binds versioned writes to one captured key-value table.
         /// \param table User table receiving versioned point mutations.
         /// \param capture Attached accumulator for the same connection.
+        /// \throws std::invalid_argument If the table binding has been retired.
         VersionedKeyValueTable(
                 KeyValueTable<KeyT, ValueT, Options>& table,
                 ThreadLocalChangeAccumulator& capture)
@@ -56,6 +58,7 @@ namespace sync {
             if (source_version.empty()) {
                 throw std::invalid_argument("VersionedKeyValueTable source_version is empty");
             }
+            m_table.require_current_binding();
             ensure_capture_attached();
             std::shared_ptr<Connection> connection = m_table.connection();
             auto txn = connection->transaction(TransactionMode::WRITABLE);
@@ -94,6 +97,7 @@ namespace sync {
             if (source_version.empty()) {
                 throw std::invalid_argument("VersionedKeyValueTable source_version is empty");
             }
+            m_table.require_current_binding();
             ensure_capture_attached();
             std::shared_ptr<Connection> connection = m_table.connection();
             auto txn = connection->transaction(TransactionMode::WRITABLE);
@@ -121,6 +125,8 @@ namespace sync {
 
     private:
         void register_table() {
+            // An existing registry entry is not proof of the wrapper's lifetime.
+            m_table.require_current_binding();
             std::shared_ptr<Connection> connection = m_table.connection();
             auto txn = connection->transaction(TransactionMode::WRITABLE);
             VersionedDbiStore registry(connection->env_handle());

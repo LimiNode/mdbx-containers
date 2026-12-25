@@ -49,6 +49,12 @@ namespace mdbxc {
         /// begin call waits for a writer slot.
         void register_txn_handle();
 
+        // A completed writer has released its slot. A managed tracker must
+        // re-admit it under the lifecycle lock before native begin can wait.
+        virtual void reserve_writer_restart(std::uint64_t) {
+            register_txn_handle();
+        }
+
         /// \brief Unregisters a closed MDBX transaction handle.
         void unregister_txn_handle();
 

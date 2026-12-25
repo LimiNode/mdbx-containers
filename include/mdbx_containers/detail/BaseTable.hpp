@@ -17,6 +17,10 @@
 namespace mdbxc {
 
     class TableSequence;
+
+    namespace sync {
+        template<class, class, class> class VersionedKeyValueTable;
+    }
     
     /// \class BaseTable
     /// \ingroup mdbxc_core
@@ -30,6 +34,8 @@ namespace mdbxc {
     /// unless its class and operations are qualified in the table API guide.
     /// Otherwise use per-thread wrappers over one Connection or external
     /// synchronization. Never reuse wrappers across disconnect/reconnect.
+    /// DBI access through a retired wrapper throws std::invalid_argument;
+    /// bounded reads return ReadStatus::InvalidTransaction without a probe.
     ///
     /// \note The DBI handle may be used by separate thread-owned transactions
     /// through separate wrapper instances while the shared Connection lifecycle
@@ -64,6 +70,7 @@ namespace mdbxc {
             auto txn = m_connection->transaction(
                 read_only ? TransactionMode::READ_ONLY : TransactionMode::WRITABLE
             );
+            m_generation = m_connection->environment_generation();
             if (m_connection->m_config->track_table_bindings) {
                 m_connection->bind_table(m_name, txn, open_flags, false, m_dbi);
             } else {
@@ -81,13 +88,13 @@ namespace mdbxc {
         
         virtual ~BaseTable() = default;
         
-        /// \brief Checks if the connection is currently active.
-        /// \return true if connected, false otherwise.
+        /// \brief True while this table belongs to the current open environment.
         bool is_connected() const {
-            return m_connection->is_connected();
+            return has_current_binding() && m_connection->is_connected();
         }
 
         /// \brief Connects to the MDBX environment if not already connected.
+        /// \note Opens the connection only. It cannot rebind a retired table.
         /// \throws MdbxException if connection fails.
         /// \warning Lifecycle-only. Do not call concurrently with table
         /// operations or active transactions.
@@ -100,6 +107,7 @@ namespace mdbxc {
         /// \warning Lifecycle-only. Do not call concurrently with table
         /// operations or active transactions.
         void disconnect() {
+            require_current_binding();
             m_connection->disconnect();
         }
         
@@ -107,18 +115,21 @@ namespace mdbxc {
         /// \param mode The transaction mode (default: WRITABLE).
         /// \throws MdbxException if the transaction is already started or if beginning fails.
         void begin(TransactionMode mode = TransactionMode::WRITABLE) {
+            require_current_binding();
             m_connection->begin(mode);
         }
 
         /// \brief Commits the current manual transaction.
         /// \throws MdbxException if no transaction is active or commit/reset fails.
         void commit() {
+            require_current_binding();
             m_connection->commit();
         }
 
         /// \brief Rolls back the current manual transaction.
         /// \throws MdbxException if no transaction is active or rollback/reset fails.
         void rollback() {
+            require_current_binding();
             m_connection->rollback();
         }
         
@@ -128,6 +139,7 @@ namespace mdbxc {
         /// \throws MdbxException if an error occurs during execution.
         template<typename Func>
         void execute_in_transaction(Func operation, TransactionMode mode = TransactionMode::WRITABLE) {
+            require_current_binding();
             auto txn = m_connection->transaction(mode);
             try {
                 operation();
@@ -157,6 +169,8 @@ namespace mdbxc {
 
     private:
         template<class, class, class> friend class KeyValueTable;
+        template<class, class, class> friend class sync::VersionedKeyValueTable;
+        friend class VectorStore;
         /// Internal construction during strict schema initialization.
         BaseTable() = default;
 
@@ -164,9 +178,18 @@ namespace mdbxc {
         using CursorGuard = detail::MdbxCursorGuard;
 
         std::shared_ptr<Connection>  m_connection;   ///< Shared connection to MDBX environment.
+        std::uint64_t                m_generation{}; ///< Environment generation of the DBI.
         MDBX_dbi                     m_dbi{};         ///< DBI handle for the opened table.
         std::uint32_t                m_dbi_flags{};   ///< Persistent MDBX DBI flags for sync capture.
         std::string                  m_name;          ///< DBI name (used for sync capture).
+
+        bool has_current_binding() const noexcept {
+            return m_generation == m_connection->environment_generation();
+        }
+
+        void require_current_binding() const {
+            m_connection->require_table_generation(m_generation);
+        }
 
         /// \brief Returns the transaction bound to the current thread, if any.
         /// \return Pointer to the MDBX transaction or nullptr.
@@ -200,6 +223,7 @@ namespace mdbxc {
 
         /// \brief Validates a caller-supplied transaction for this table env.
         MDBX_txn* checked_external_txn(MDBX_txn* txn) const {
+            require_current_binding();
             MDBX_txn* checked = checked_txn_env(
                 txn,
                 m_connection->env_handle(),
@@ -227,6 +251,7 @@ namespace mdbxc {
                 action(checked_external_txn(txn));
                 return;
             }
+            require_current_binding();
             txn = thread_txn();
             if (txn) {
                 action(txn);
@@ -245,7 +270,10 @@ namespace mdbxc {
         
         /// \brief Gets the raw DBI handle.
         /// \return DBI handle for the opened table.
-        MDBX_dbi handle() const { return m_dbi; }
+        MDBX_dbi handle() const {
+            require_current_binding();
+            return m_dbi;
+        }
 
         /// \brief Throws when a duplicate value exceeds the configured proactive limit.
         /// \param value Duplicate value that will be written into an MDBX_DUPSORT DBI.

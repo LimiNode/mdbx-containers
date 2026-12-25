@@ -1472,7 +1472,7 @@ namespace mdbxc {
 
         template<class Action>
         ReadStatus automatic_read(Action&& action) const {
-            if (detail::bounded_read_in_progress() || thread_txn()) {
+            if (!has_current_binding() || detail::bounded_read_in_progress() || thread_txn()) {
                 return ReadStatus::InvalidTransaction;
             }
             auto txn = m_connection->transaction(TransactionMode::READ_ONLY);
@@ -1482,7 +1482,8 @@ namespace mdbxc {
         }
 
         ReadStatus admit_bounded_read(const Transaction& txn) const {
-            if (detail::bounded_read_in_progress() || !m_connection->owns_active_transaction(txn)) {
+            if (!has_current_binding() || detail::bounded_read_in_progress() ||
+                !m_connection->owns_active_transaction(txn)) {
                 return ReadStatus::InvalidTransaction;
             }
             checked_external_txn(txn.handle());
