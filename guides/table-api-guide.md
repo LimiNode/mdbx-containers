@@ -79,6 +79,8 @@ environment. Never reuse raw environment, transaction or cursor pointers.
   schema and metadata before serving requests; matching DBI flags cannot
   prove a compatible codec. An open or validation error alone is not
   permission to initialize a new store.
+  See [numeric key compatibility](numeric-key-compatibility.md) before
+  reusing older databases or copying their physical records.
 
 Check which setup operations your pinned version and table type support.
 If a required creation guarantee is missing, isolate that gap in setup.
