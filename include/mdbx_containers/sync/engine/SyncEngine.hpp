@@ -34,7 +34,6 @@
 #include <map>
 #include <memory>
 #include <mutex>
-#include <random>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -2535,16 +2534,17 @@ namespace sync {
         static std::string make_full_snapshot_id() {
             // The materialization does not survive a source restart, and a
             // continuation must never fall back to a reused process counter.
+            unsigned char bytes[16];
+#if defined(MDBXC_TEST_SNAPSHOT_RANDOM_BYTES)
+            MDBXC_TEST_SNAPSHOT_RANDOM_BYTES(bytes, sizeof(bytes));
+#else
+            mdbxc::detail::os_random_bytes(bytes, sizeof(bytes));
+#endif
             constexpr char hex[] = "0123456789abcdef";
-            std::random_device random;
-            std::uniform_int_distribution<std::uint32_t> word;
             std::string id(32u, '0'); // 128 bits, encoded as opaque ASCII.
-            for (std::size_t offset = 0u; offset < id.size(); offset += 8u) {
-                std::uint32_t bits = word(random);
-                for (std::size_t digit = 0u; digit < 8u; ++digit) {
-                    id[offset + digit] = hex[bits & 0x0fu];
-                    bits >>= 4u;
-                }
+            for (std::size_t i = 0u; i < sizeof(bytes); ++i) {
+                id[2u * i] = hex[bytes[i] >> 4u];
+                id[2u * i + 1u] = hex[bytes[i] & 0x0fu];
             }
             return id;
         }
@@ -3292,6 +3292,12 @@ namespace sync {
                         options, request.requester, logical_recovery, make_full_snapshot_id(),
                         cancel_token);
                     throw_if_cancelled(cancel_token);
+                } catch (const mdbxc::detail::OsRandomError& e) {
+                    std::lock_guard<std::mutex> lock(m_full_snapshot_mutex);
+                    --m_full_snapshot_creating;
+                    out.ok = false;
+                    out.error = e.what();
+                    return out;
                 } catch (const FullSnapshotCancelled& e) {
                     std::lock_guard<std::mutex> lock(m_full_snapshot_mutex);
                     --m_full_snapshot_creating;

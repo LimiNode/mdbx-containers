@@ -1,7 +1,16 @@
 #include "test_assert.hpp"
 
-#include <mdbx_containers/sync.hpp>
+#include <cstddef>
 
+namespace {
+void test_snapshot_random_bytes(void* data, std::size_t size);
+}
+
+#define MDBXC_TEST_SNAPSHOT_RANDOM_BYTES test_snapshot_random_bytes
+#include <mdbx_containers/sync.hpp>
+#undef MDBXC_TEST_SNAPSHOT_RANDOM_BYTES
+
+#include <cstring>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -13,6 +22,20 @@ namespace {
 namespace sync = mdbxc::sync;
 
 using Table = mdbxc::KeyValueTable<std::string, std::string>;
+
+enum class RandomSource { System, Failure, Repeated };
+RandomSource random_source = RandomSource::System;
+
+void test_snapshot_random_bytes(void* data, std::size_t size) {
+    if (random_source == RandomSource::Failure) {
+        throw mdbxc::detail::OsRandomError("injected snapshot RNG failure");
+    }
+    if (random_source == RandomSource::Repeated) {
+        std::memset(data, 0xab, size);
+        return;
+    }
+    mdbxc::detail::os_random_bytes(data, size);
+}
 
 std::shared_ptr<mdbxc::Connection> open(const std::string& path, bool read_only = false) {
     mdbxc::Config config;
@@ -39,7 +62,10 @@ sync::PullResponse fetch(sync::SyncEngine& source, const sync::PullRequest& requ
     sync::PullResponse page;
     page.ok = response.ok;
     page.has_more = response.has_more;
+    page.is_full_snapshot = response.ok;
+    page.error = response.error;
     page.error_code = response.error_code;
+    page.error_retryable = response.error_retryable;
     page.snapshot_chunk = response.snapshot_chunk;
     return page;
 }
@@ -62,9 +88,53 @@ void check_rejected(const sync::PullResponse& response) {
                       response.error_code == sync::SyncResponseErrorCode::SnapshotSessionInvalid);
 }
 
-void exercise(const std::string& mode, bool restarted) {
+void exercise_rng_failure(sync::SyncEngine& source, const sync::PullRequest& request,
+                          bool logical) {
+    random_source = RandomSource::Failure;
+    const auto rejected = fetch(source, request, logical);
+    MDBXC_TEST_ASSERT(!rejected.ok && !rejected.error.empty());
+    MDBXC_TEST_ASSERT(rejected.error_code == sync::SyncResponseErrorCode::None);
+    MDBXC_TEST_ASSERT(!rejected.is_full_snapshot && !rejected.has_more &&
+                      rejected.snapshot_chunk.snapshot_id.empty() &&
+                      rejected.snapshot_chunk.batch.ops.empty());
+
+    // At capacity one, another start can only succeed if neither a session
+    // nor its reserved slot survived the failed attempt.
+    random_source = RandomSource::System;
+    const auto retry = start(source, request, logical);
+    const auto next = fetch(source, resume(request, retry.snapshot_chunk), logical);
+    MDBXC_TEST_ASSERT(next.ok && next.snapshot_chunk.chunk_index == 1u);
+}
+
+void exercise_rng_collision(sync::SyncEngine& source, const sync::PullRequest& request,
+                            bool logical, Table& rows) {
+    random_source = RandomSource::Repeated;
+    const auto initial = start(source, request, logical);
+    const auto continuation = resume(request, initial.snapshot_chunk);
+    const auto original_next = fetch(source, continuation, logical);
+    MDBXC_TEST_ASSERT(original_next.ok && original_next.snapshot_chunk.chunk_index == 1u);
+
+    // A replacement session would materialize different rows under the same ID.
+    rows.insert_or_assign("one", "changed first");
+    rows.insert_or_assign("two", "changed second");
+    const auto rejected = fetch(source, request, logical);
+    MDBXC_TEST_ASSERT(!rejected.ok && rejected.error_retryable &&
+                      rejected.error_code == sync::SyncResponseErrorCode::SnapshotSessionBusy);
+    MDBXC_TEST_ASSERT(!rejected.is_full_snapshot && rejected.snapshot_chunk.snapshot_id.empty());
+
+    const auto next = fetch(source, continuation, logical);
+    MDBXC_TEST_ASSERT(next.ok && sync::FullSnapshotCodec::encode(next.snapshot_chunk) ==
+                      sync::FullSnapshotCodec::encode(original_next.snapshot_chunk));
+}
+
+void exercise(const std::string& mode, const std::string& phase) {
     const bool logical = mode == "logical";
-    const auto connection = open(mode + "-source.mdbx", restarted);
+    const bool restarted = phase == "restart";
+    const bool rng_failure = phase == "rng-failure";
+    const bool rng_collision = phase == "rng-collision";
+    const std::string source_name = (rng_failure || rng_collision)
+        ? mode + "-" + phase : mode + "-source";
+    const auto connection = open(source_name + ".mdbx", restarted);
     const std::string page_file = mode + "-page-zero.bin";
     sync::NodeId writer{}, reader{};
     writer[0] = 15u;
@@ -80,6 +150,8 @@ void exercise(const std::string& mode, bool restarted) {
     } else {
         options.replacement_scope = sync::FullSnapshotScope::CompleteUserDatabase;
     }
+    if (rng_failure) options.max_active_sessions = 1u;
+    if (rng_collision) options.max_active_sessions = 2u;
     sync::SyncEngine source(connection, sync::ConflictPolicy::Reject, options);
     sync::PullRequest request;
     request.requester = reader;
@@ -93,6 +165,14 @@ void exercise(const std::string& mode, bool restarted) {
         Table rows(connection, "records");
         rows.insert_or_assign("one", "first");
         rows.insert_or_assign("two", "second");
+        if (rng_failure) {
+            exercise_rng_failure(source, request, logical);
+            return;
+        }
+        if (rng_collision) {
+            exercise_rng_collision(source, request, logical, rows);
+            return;
+        }
         const auto page = start(source, request, logical);
         const auto encoded = sync::FullSnapshotCodec::encode(page.snapshot_chunk);
         std::ofstream file(page_file, std::ios::binary);
@@ -144,9 +224,10 @@ int main(int argc, char** argv) {
     if (argc != 3) return 2;
     const std::string mode = argv[1], phase = argv[2];
     if ((mode != "manifest" && mode != "complete" && mode != "logical") ||
-        (phase != "seed" && phase != "restart")) return 2;
+        (phase != "seed" && phase != "restart" &&
+         phase != "rng-failure" && phase != "rng-collision")) return 2;
     try {
-        exercise(mode, phase == "restart");
+        exercise(mode, phase);
         return 0;
     } catch (const std::exception& error) {
         std::cerr << mode << '/' << phase << ": " << error.what() << '\n';

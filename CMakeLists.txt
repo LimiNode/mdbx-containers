@@ -216,6 +216,11 @@ target_compile_features(${_PKG_EXPORT_TARGET} INTERFACE cxx_std_11)
 target_link_libraries(${_PKG_EXPORT_TARGET} INTERFACE
     $<INSTALL_INTERFACE:$<1:mdbx::mdbx>>
 )
+if(WIN32)
+    # Snapshot session IDs use the Windows system RNG in header-only sync code.
+    target_link_libraries(${_PKG_TARGET} INTERFACE bcrypt)
+    target_link_libraries(${_PKG_EXPORT_TARGET} INTERFACE bcrypt)
+endif()
 set_target_properties(${_PKG_EXPORT_TARGET} PROPERTIES
     EXPORT_NAME mdbx_containers
 )

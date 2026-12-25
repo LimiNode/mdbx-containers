@@ -218,7 +218,7 @@
 
 ### 🧰 Совместимость
 - Header-only использование.
-- Зависит только от [libmdbx](https://github.com/erthink/libmdbx).
+- Единственная сторонняя зависимость ядра — [libmdbx](https://github.com/erthink/libmdbx).
 - Требует C++11 или новее.
 - **Windows (MSVC)** пока не поддерживается. Используйте MinGW-w64 (GCC) или
   Clang под Windows.
@@ -236,6 +236,10 @@
    FetchContent. Parent targets имеют приоритет над `MDBXC_DEPS_MODE`, включая
    `BUNDLED`.
 3. Используйте компилятор с поддержкой C++11 или новее.
+
+При ручной сборке с движком синхронизации под Windows нужно также подключить
+системную библиотеку `bcrypt`. CMake-цель подключает её автоматически; см.
+[сборку и тестирование](guides/build-and-test.md#cmake-options).
 
 ### Сборка через CMake
 

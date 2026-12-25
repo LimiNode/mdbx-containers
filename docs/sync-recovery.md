@@ -52,11 +52,17 @@ sequenceDiagram
 The receiver validates every page against immutable page-zero metadata. It
 does not mutate user DBIs before the final page.
 
-The source assigns a fresh random 128-bit identifier to each in-memory
-snapshot session, including logical-aware recovery. A source restart
-invalidates earlier continuations; starting a new snapshot cannot revive
-them by reusing a process-local counter. A snapshot ID is opaque session
-identity, not a cursor, database ID, or authentication token.
+The source assigns each in-memory snapshot session, including logical-aware
+recovery, an opaque 128-bit identifier from the operating system's random
+source. If that source is unavailable or fails, snapshot creation fails
+without publishing a session. A source restart loses the old sessions; new
+sessions use random IDs instead of resetting a counter. ID uniqueness is
+probabilistic. A snapshot ID is not a cursor, database ID, or authentication
+token.
+
+Snapshot export uses `BCryptGenRandom` on Windows, `getrandom` on Linux, and
+`arc4random_buf` on macOS. Linux builds need a C library that exposes
+`getrandom`; the running kernel must provide it for export to succeed.
 
 The existing wire fields and staging layout are unchanged. Keep both
 `snapshot_id` and continuation unmodified. Custom transport token limits

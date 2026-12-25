@@ -1,5 +1,5 @@
 foreach(mode IN ITEMS manifest complete logical)
-    foreach(phase IN ITEMS seed restart)
+    foreach(phase IN ITEMS seed restart rng-failure rng-collision)
         execute_process(COMMAND "${PROBE}" "${mode}" "${phase}"
             RESULT_VARIABLE result)
         if(NOT result STREQUAL "0")
