@@ -1759,6 +1759,14 @@ rejected. Unknown, expired, or mismatched continuations or a different requester
 return `SnapshotSessionInvalid`; bounded session capacity returns retryable
 `SnapshotSessionBusy`.
 
+The exporter uses a fresh random 128-bit opaque `snapshot_id` for each
+in-memory session. Raw snapshots and logical-aware recovery share this
+allocator. The source does not persist the ID or reopen a session after a
+restart. Old continuations remain invalid after a new session starts, even
+when the requester, source, manifest, and tail all match. This does not
+change the wire or staging layout; a legacy exporter still needs to be
+upgraded to stop reusing IDs.
+
 Raw `CompleteUserDatabase` is a raw-sync-only recovery scope. Before a
 session is materialized, the source rejects any persistent logical-sync state
 with `SnapshotLogicalStateUnsupported`: schema markers, replay markers or

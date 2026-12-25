@@ -525,7 +525,13 @@ if(MDBXC_BUILD_TESTS)
 
         if(NOT _mdbxc_is_stress_test OR MDBXC_ENABLE_STRESS_TESTS)
             # IMPORTANT: we do NOT define INTERACTIVE_TEST for tests.
-            add_test(NAME ${test_name} COMMAND ${test_name})
+            if(test_name STREQUAL "test_snapshot_source_restart")
+                add_test(NAME ${test_name}
+                    COMMAND ${CMAKE_COMMAND} "-DPROBE=$<TARGET_FILE:${test_name}>"
+                        -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/support/snapshot_source_restart.cmake")
+            else()
+                add_test(NAME ${test_name} COMMAND ${test_name})
+            endif()
             mdbxc_configure_test_execution(${test_name})
 
             if(_mdbxc_is_stress_test)

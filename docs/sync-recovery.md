@@ -52,14 +52,26 @@ sequenceDiagram
 The receiver validates every page against immutable page-zero metadata. It
 does not mutate user DBIs before the final page.
 
+The source assigns a fresh random 128-bit identifier to each in-memory
+snapshot session, including logical-aware recovery. A source restart
+invalidates earlier continuations; starting a new snapshot cannot revive
+them by reusing a process-local counter. A snapshot ID is opaque session
+identity, not a cursor, database ID, or authentication token.
+
+The existing wire fields and staging layout are unchanged. Keep both
+`snapshot_id` and continuation unmodified. Custom transport token limits
+and page budgets must have room for the new opaque strings; the default
+token limit is unchanged. Upgrading a receiver alone does not fix a legacy
+exporter that reuses its snapshot IDs.
+
 ### Opt-in Persisted Complete-Import Resume
 
 `FullSnapshotImportOptions::persist_complete_staging=true` persists accepted
 non-final `CompleteUserDatabase` pages in one lazy reserved staging DBI. After
-a process restart, configure the same option, obtain
-`SyncEngine::full_snapshot_import_resume()`, and continue with its unchanged
-`snapshot_id` and continuation. `SyncWorker` does this automatically for its
-opt-in full-snapshot fallback.
+a **receiver** restart, while the source session is still live, enable the same
+option, obtain `SyncEngine::full_snapshot_import_resume()`, and continue with
+its unchanged `snapshot_id` and continuation. `SyncWorker` does this
+automatically for its opt-in full-snapshot fallback.
 
 The source session still owns its retention lifetime. If the source returns
 `SnapshotSessionInvalid`, the worker discards the durable staging session; a

@@ -3002,10 +3002,14 @@ void test_worker_recovers_fresh_replica_with_full_snapshot() {
     cleanup(replica_path);
 }
 
-void test_worker_resumes_persisted_full_snapshot_after_restart() {
+void exercise_worker_persisted_full_snapshot_restart(bool restart_source) {
     using namespace mdbxc;
-    const std::string source_path = "test_worker_resume_snapshot_source.mdbx";
-    const std::string replica_path = "test_worker_resume_snapshot_replica.mdbx";
+    const std::string source_path = restart_source
+        ? "test_worker_lost_snapshot_source.mdbx"
+        : "test_worker_resume_snapshot_source.mdbx";
+    const std::string replica_path = restart_source
+        ? "test_worker_lost_snapshot_replica.mdbx"
+        : "test_worker_resume_snapshot_replica.mdbx";
     cleanup(source_path);
     cleanup(replica_path);
 
@@ -3019,14 +3023,14 @@ void test_worker_resumes_persisted_full_snapshot_after_restart() {
     snapshot_options.max_materialized_bytes = 4096u;
 
     std::shared_ptr<Connection> source_conn = open_env(source_path);
-    sync::SyncEngine source_engine(
-        source_conn, sync::ConflictPolicy::Reject, snapshot_options);
-    source_engine.initialize_local_identity(source_node, db_id);
-    KeyValueTable<std::string, std::string> source_documents(
-        source_conn, "documents");
-    source_documents.insert_or_assign("one", "1");
-    source_documents.insert_or_assign("two", "2");
+    std::unique_ptr<sync::SyncEngine> source_engine(new sync::SyncEngine(
+        source_conn, sync::ConflictPolicy::Reject, snapshot_options));
+    source_engine->initialize_local_identity(source_node, db_id);
     {
+        KeyValueTable<std::string, std::string> source_documents(
+            source_conn, "documents");
+        source_documents.insert_or_assign("one", "1");
+        source_documents.insert_or_assign("two", "2");
         auto txn = source_conn->transaction(TransactionMode::WRITABLE);
         sync::ChangeLogStore changelog(source_conn->env_handle());
         changelog.open(txn.handle());
@@ -3037,8 +3041,6 @@ void test_worker_resumes_persisted_full_snapshot_after_restart() {
         txn.commit();
     }
 
-    sync::DirectSyncPeer direct_peer(&source_engine);
-    FailOnceSnapshotContinuationPeer peer(direct_peer);
     sync::SyncWorkerOptions worker_options;
     worker_options.enable_full_snapshot_fallback = true;
     worker_options.max_bytes = 1u;
@@ -3048,6 +3050,8 @@ void test_worker_resumes_persisted_full_snapshot_after_restart() {
 
     std::shared_ptr<Connection> replica_conn = open_env(replica_path);
     {
+        sync::DirectSyncPeer direct_peer(source_engine.get());
+        FailOnceSnapshotContinuationPeer peer(direct_peer);
         sync::SyncEngine first(replica_conn);
         first.initialize_local_identity(replica_node, db_id);
         first.set_full_snapshot_import_options(import_options);
@@ -3062,17 +3066,60 @@ void test_worker_resumes_persisted_full_snapshot_after_restart() {
 
     replica_conn->disconnect();
     replica_conn = open_env(replica_path);
+    const char* const expected_first_value = restart_source ? "after-restart" : "1";
+    if (restart_source) {
+        source_engine.reset();
+        source_conn->disconnect();
+        source_conn = open_env(source_path);
+        KeyValueTable<std::string, std::string> source_documents(
+            source_conn, "documents", MDBX_DB_DEFAULTS);
+        source_documents.insert_or_assign("one", expected_first_value);
+        source_engine.reset(new sync::SyncEngine(
+            source_conn, sync::ConflictPolicy::Reject, snapshot_options));
+    }
+
     sync::SyncEngine resumed(replica_conn);
     resumed.set_full_snapshot_import_options(import_options);
+    const auto replica_has_dbi = [replica_conn](const char* name) {
+        auto txn = replica_conn->transaction(TransactionMode::READ_ONLY);
+        return dbi_detail::named_dbi_exists(txn.handle(), name);
+    };
+    const char* const staging_dbi = "_mdbxc_snapshot_import";
+    if (!resumed.full_snapshot_import_resume().available ||
+        !replica_has_dbi(staging_dbi) || replica_has_dbi("documents") ||
+        !resumed.applied_cursor().last_seq_by_origin.empty()) {
+        throw std::runtime_error(
+            "interrupted full snapshot did not leave only durable staging");
+    }
+
+    sync::DirectSyncPeer peer(source_engine.get());
     sync::SyncWorker worker(resumed, peer, worker_options);
+    if (restart_source) {
+        // The new engine has no record of the old session. The real exporter
+        // (not the transport shim) must reject its continuation.
+        const sync::SyncWorkerRoundResult rejected = worker.run_once();
+        if (rejected.ok || rejected.pages_pulled != 0u ||
+            rejected.batches_applied != 0u ||
+            rejected.sync_error_code != sync::SyncResponseErrorCode::SnapshotSessionInvalid) {
+            throw std::runtime_error("restarted source accepted the old snapshot");
+        }
+        if (resumed.full_snapshot_import_resume().available ||
+            replica_has_dbi(staging_dbi) || replica_has_dbi("documents") ||
+            !resumed.applied_cursor().last_seq_by_origin.empty()) {
+            throw std::runtime_error(
+                "rejected snapshot published data or retained durable staging");
+        }
+    }
+
     const sync::SyncWorkerRoundResult result = worker.run_once();
     if (!result.ok || result.pages_pulled == 0u || result.has_more ||
-        resumed.full_snapshot_import_resume().available) {
-        throw std::runtime_error("worker did not resume persisted full snapshot");
+        resumed.full_snapshot_import_resume().available || replica_has_dbi(staging_dbi)) {
+        throw std::runtime_error("worker did not complete full snapshot recovery");
     }
-    KeyValueTable<std::string, std::string> documents(replica_conn, "documents");
+    KeyValueTable<std::string, std::string> documents(
+        replica_conn, "documents", MDBX_DB_DEFAULTS);
     if (kv_or_throw(replica_conn, documents, std::string("one"),
-                    "resumed worker snapshot one") != "1" ||
+                    "resumed worker snapshot one") != expected_first_value ||
         kv_or_throw(replica_conn, documents, std::string("two"),
                     "resumed worker snapshot two") != "2" ||
         resumed.applied_cursor().last_seq_for(source_node) != 3u) {
@@ -3083,6 +3130,14 @@ void test_worker_resumes_persisted_full_snapshot_after_restart() {
     replica_conn->disconnect();
     cleanup(source_path);
     cleanup(replica_path);
+}
+
+void test_worker_resumes_persisted_full_snapshot_after_restart() {
+    exercise_worker_persisted_full_snapshot_restart(false);
+}
+
+void test_worker_discards_persisted_snapshot_after_source_restart() {
+    exercise_worker_persisted_full_snapshot_restart(true);
 }
 
 void test_worker_snapshot_recovery_preserves_remote_origin_cursor() {
@@ -3644,6 +3699,8 @@ int main() {
           &test_worker_recovers_fresh_replica_with_full_snapshot },
         { "test_worker_resumes_persisted_full_snapshot_after_restart",
           &test_worker_resumes_persisted_full_snapshot_after_restart },
+        { "test_worker_discards_persisted_snapshot_after_source_restart",
+          &test_worker_discards_persisted_snapshot_after_source_restart },
         { "test_worker_snapshot_recovery_preserves_remote_origin_cursor",
           &test_worker_snapshot_recovery_preserves_remote_origin_cursor },
         { "test_worker_rejects_manifest_only_snapshot_fallback",
