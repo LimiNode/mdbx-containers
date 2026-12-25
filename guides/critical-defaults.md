@@ -11,6 +11,12 @@ in the root `AGENTS.md` and `guides/coding-agent-workflow.md`.
 - Never pass `Transaction`, raw `MDBX_txn*`, or MDBX cursors across threads.
 - Caller-supplied transaction handles must belong to the same MDBX environment
   as the receiving table, store, or sync engine.
+- Internal operations on a managed environment must use
+  `Connection::transaction()` or borrow a suitably admitted transaction on
+  its owning thread. The reservation must cover native begin through final
+  handle release. A local abort guard or shared connection pointer alone
+  does not prevent close. Any exception needs a documented, tested ownership
+  model that excludes close for the entire native operation.
 
 These rules follow MDBX transaction ownership. A wrapper mutex does not transfer
 transaction ownership and is not a substitute for the invariant. Verify changes
