@@ -52,14 +52,32 @@ sequenceDiagram
 The receiver validates every page against immutable page-zero metadata. It
 does not mutate user DBIs before the final page.
 
+The source assigns each in-memory snapshot session, including logical-aware
+recovery, an opaque 128-bit identifier from the operating system's random
+source. If that source is unavailable or fails, snapshot creation fails
+without publishing a session. A source restart loses the old sessions; new
+sessions use random IDs instead of resetting a counter. ID uniqueness is
+probabilistic. A snapshot ID is not a cursor, database ID, or authentication
+token.
+
+Snapshot export uses `BCryptGenRandom` on Windows, `getrandom` on Linux, and
+`arc4random_buf` on macOS. Linux builds need a C library that exposes
+`getrandom`; the running kernel must provide it for export to succeed.
+
+The existing wire fields and staging layout are unchanged. Keep both
+`snapshot_id` and continuation unmodified. Custom transport token limits
+and page budgets must have room for the new opaque strings; the default
+token limit is unchanged. Upgrading a receiver alone does not fix a legacy
+exporter that reuses its snapshot IDs.
+
 ### Opt-in Persisted Complete-Import Resume
 
 `FullSnapshotImportOptions::persist_complete_staging=true` persists accepted
 non-final `CompleteUserDatabase` pages in one lazy reserved staging DBI. After
-a process restart, configure the same option, obtain
-`SyncEngine::full_snapshot_import_resume()`, and continue with its unchanged
-`snapshot_id` and continuation. `SyncWorker` does this automatically for its
-opt-in full-snapshot fallback.
+a **receiver** restart, while the source session is still live, enable the same
+option, obtain `SyncEngine::full_snapshot_import_resume()`, and continue with
+its unchanged `snapshot_id` and continuation. `SyncWorker` does this
+automatically for its opt-in full-snapshot fallback.
 
 The source session still owns its retention lifetime. If the source returns
 `SnapshotSessionInvalid`, the worker discards the durable staging session; a

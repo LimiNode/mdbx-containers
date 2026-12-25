@@ -216,6 +216,11 @@ target_compile_features(${_PKG_EXPORT_TARGET} INTERFACE cxx_std_11)
 target_link_libraries(${_PKG_EXPORT_TARGET} INTERFACE
     $<INSTALL_INTERFACE:$<1:mdbx::mdbx>>
 )
+if(WIN32)
+    # Snapshot session IDs use the Windows system RNG in header-only sync code.
+    target_link_libraries(${_PKG_TARGET} INTERFACE bcrypt)
+    target_link_libraries(${_PKG_EXPORT_TARGET} INTERFACE bcrypt)
+endif()
 set_target_properties(${_PKG_EXPORT_TARGET} PROPERTIES
     EXPORT_NAME mdbx_containers
 )
@@ -525,7 +530,13 @@ if(MDBXC_BUILD_TESTS)
 
         if(NOT _mdbxc_is_stress_test OR MDBXC_ENABLE_STRESS_TESTS)
             # IMPORTANT: we do NOT define INTERACTIVE_TEST for tests.
-            add_test(NAME ${test_name} COMMAND ${test_name})
+            if(test_name STREQUAL "test_snapshot_source_restart")
+                add_test(NAME ${test_name}
+                    COMMAND ${CMAKE_COMMAND} "-DPROBE=$<TARGET_FILE:${test_name}>"
+                        -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/support/snapshot_source_restart.cmake")
+            else()
+                add_test(NAME ${test_name} COMMAND ${test_name})
+            endif()
             mdbxc_configure_test_execution(${test_name})
 
             if(_mdbxc_is_stress_test)

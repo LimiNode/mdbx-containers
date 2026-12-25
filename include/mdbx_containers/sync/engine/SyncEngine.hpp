@@ -2531,10 +2531,22 @@ namespace sync {
             }
         }
 
-        std::string next_full_snapshot_id_locked() {
-            ++m_next_full_snapshot_session_id;
-            return std::string("snapshot-") +
-                std::to_string(m_next_full_snapshot_session_id);
+        static std::string make_full_snapshot_id() {
+            // The materialization does not survive a source restart, and a
+            // continuation must never fall back to a reused process counter.
+            unsigned char bytes[16];
+#if defined(MDBXC_TEST_SNAPSHOT_RANDOM_BYTES)
+            MDBXC_TEST_SNAPSHOT_RANDOM_BYTES(bytes, sizeof(bytes));
+#else
+            mdbxc::detail::os_random_bytes(bytes, sizeof(bytes));
+#endif
+            constexpr char hex[] = "0123456789abcdef";
+            std::string id(32u, '0'); // 128 bits, encoded as opaque ASCII.
+            for (std::size_t i = 0u; i < sizeof(bytes); ++i) {
+                id[2u * i] = hex[bytes[i] >> 4u];
+                id[2u * i + 1u] = hex[bytes[i] & 0x0fu];
+            }
+            return id;
         }
 
         void prune_expired_full_snapshot_sessions_locked() {
@@ -3245,7 +3257,6 @@ namespace sync {
             std::uint64_t chunk_index = 0u;
             if (request.full_snapshot_id.empty()) {
                 FullSnapshotExportOptions options;
-                std::string snapshot_id;
                 {
                     std::lock_guard<std::mutex> lock(m_full_snapshot_mutex);
                     prune_expired_full_snapshot_sessions_locked();
@@ -3275,13 +3286,18 @@ namespace sync {
                         return out;
                     }
                     ++m_full_snapshot_creating;
-                    snapshot_id = next_full_snapshot_id_locked();
                 }
                 try {
                     session = materialize_full_snapshot(
-                        options, request.requester, logical_recovery, snapshot_id,
+                        options, request.requester, logical_recovery, make_full_snapshot_id(),
                         cancel_token);
                     throw_if_cancelled(cancel_token);
+                } catch (const mdbxc::detail::OsRandomError& e) {
+                    std::lock_guard<std::mutex> lock(m_full_snapshot_mutex);
+                    --m_full_snapshot_creating;
+                    out.ok = false;
+                    out.error = e.what();
+                    return out;
                 } catch (const FullSnapshotCancelled& e) {
                     std::lock_guard<std::mutex> lock(m_full_snapshot_mutex);
                     --m_full_snapshot_creating;
@@ -3320,7 +3336,13 @@ namespace sync {
                     std::lock_guard<std::mutex> lock(m_full_snapshot_mutex);
                     --m_full_snapshot_creating;
                     prune_expired_full_snapshot_sessions_locked();
-                    m_full_snapshot_sessions[session->snapshot_id] = session;
+                    if (!m_full_snapshot_sessions.emplace(session->snapshot_id, session).second) {
+                        out.ok = false;
+                        out.error = "full snapshot session id collided with an active session";
+                        out.error_code = SyncResponseErrorCode::SnapshotSessionBusy;
+                        out.error_retryable = true;
+                        return out;
+                    }
                 }
             } else {
                 std::lock_guard<std::mutex> lock(m_full_snapshot_mutex);
@@ -4796,7 +4818,6 @@ namespace sync {
         mutable std::mutex          m_full_snapshot_mutex;
         std::map<std::string, std::shared_ptr<FullSnapshotSession>>
                                     m_full_snapshot_sessions;
-        std::uint64_t               m_next_full_snapshot_session_id = 0u;
         std::size_t                  m_full_snapshot_creating = 0u;
 #if defined(MDBXC_TEST_LOGICAL_RECOVERY_MATERIALIZATION_CHECKPOINT)
         std::function<void()>        m_logical_recovery_materialization_checkpoint;

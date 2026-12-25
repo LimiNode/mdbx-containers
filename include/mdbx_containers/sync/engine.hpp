@@ -13,6 +13,7 @@
 #include "storage.hpp"
 #include "capture.hpp"
 #include "logical.hpp"
+#include "../detail/os_random.hpp"
 #include "engine/ISyncPeer.hpp"
 #include "engine/SyncEngine.hpp"
 #include "engine/SyncWorker.hpp"

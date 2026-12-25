@@ -187,7 +187,7 @@
 
 ### 🧰 Compatibility
 - Header-only usage.
-- Depends only on [libmdbx](https://github.com/erthink/libmdbx).
+- The core's only third-party dependency is [libmdbx](https://github.com/erthink/libmdbx).
 - Requires C++11 or later.
 - **Windows (MSVC)**: not supported yet. Use MinGW-w64 (GCC) or Clang on Windows.
 
@@ -203,6 +203,10 @@
    FetchContent lookup. Parent-provided targets take precedence over
    `MDBXC_DEPS_MODE`, including `BUNDLED`.
 3. Use a C++11 (or later) compiler.
+
+On Windows, manual builds that use the sync engine must also link the system
+`bcrypt` library. The CMake target supplies this dependency automatically; see
+[build and test](guides/build-and-test.md#cmake-options).
 
 ### Build with CMake
 
