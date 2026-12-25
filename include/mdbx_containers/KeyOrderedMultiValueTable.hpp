@@ -691,13 +691,15 @@ namespace mdbxc {
             }
         }
 
+        // The destructive adapter calls these helpers outside with_transaction().
+        // Use the generation-checked handle before opening its physical cursor.
         template<typename BeforeInspect>
         void db_collect_values(const KeyT& key,
                                std::vector<ValueT>& values,
                                MDBX_txn* txn,
                                BeforeInspect before_inspect) const {
             CursorGuard cursor;
-            check_mdbx(mdbx_cursor_open(txn, m_dbi, cursor.out()),
+            check_mdbx(mdbx_cursor_open(txn, handle(), cursor.out()),
                        "Failed to open MDBX cursor");
 
             SerializeScratch sc_key;
@@ -723,7 +725,7 @@ namespace mdbxc {
                                 MDBX_txn* txn,
                                 BeforeInspect before_inspect) const {
             CursorGuard cursor;
-            check_mdbx(mdbx_cursor_open(txn, m_dbi, cursor.out()),
+            check_mdbx(mdbx_cursor_open(txn, handle(), cursor.out()),
                        "Failed to open MDBX cursor");
 
             MDBX_val db_key;
@@ -876,7 +878,7 @@ namespace mdbxc {
                          MDBX_txn* txn,
                          BeforeInspect before_inspect) {
             CursorGuard cursor;
-            check_mdbx(mdbx_cursor_open(txn, m_dbi, cursor.out()),
+            check_mdbx(mdbx_cursor_open(txn, handle(), cursor.out()),
                        "Failed to open MDBX cursor");
 
             SerializeScratch sc_key;

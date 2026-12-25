@@ -83,6 +83,9 @@
   ограничить время ожидания.
 - Используйте `disconnect()` только когда все транзакции/курсоры уже завершены;
   он возвращает ошибку `MDBX_BUSY`, а не прерывает транзакции из других потоков.
+- После переподключения [заново откройте таблицы](guides/table-api-guide.md#storage-lifetime)
+  и пересоздайте их `TableSequence`. Повторное использование того же объекта
+  `Connection` не восстанавливает старые DBI и завершённые пишущие транзакции.
 - Модель следует правилам MDBX для `mdbx_txn_begin()` и `mdbx_env_close_ex()`:
   [Transactions](https://libmdbx.dqdkfa.ru/group__c__transactions.html) и
   [Opening & Closing](https://libmdbx.dqdkfa.ru/group__c__opening.html).

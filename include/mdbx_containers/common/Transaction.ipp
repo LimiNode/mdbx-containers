@@ -59,9 +59,9 @@ namespace mdbxc {
     inline Transaction::Transaction(TransactionTracker* registry,
                                     MDBX_env* env,
                                     TransactionMode mode,
-                                    bool handle_reserved)
+                                    std::uint64_t generation)
         : m_registry(registry), m_env(env), m_mode(mode),
-          m_handle_registered(handle_reserved) {
+          m_handle_registered(true), m_generation(generation) {
         begin();
     }
 
@@ -146,6 +146,7 @@ namespace mdbxc {
         other.m_pending_bindings = false;
 #       endif
         m_handle_registered = other.m_handle_registered;
+        m_generation = other.m_generation;
 
         other.m_registry = nullptr;
         other.m_env = nullptr;
@@ -156,9 +157,15 @@ namespace mdbxc {
 
     inline void Transaction::begin() {
         if (m_activation != TransactionActivationId::Inactive) return;
+        if (!m_registry) throw std::logic_error("Cannot begin a moved-from transaction");
         bool new_handle = false;
-        bool registered_handle = false;
-        const bool reserved_handle = m_handle_registered && m_txn == nullptr;
+        // A managed writer needs a fresh reservation on restart. A reset
+        // reader already holds its slot; raw trackers retain native ownership.
+        if (!m_handle_registered && m_generation) {
+            m_registry->reserve_writer_restart(m_generation);
+            m_handle_registered = true;
+        }
+        bool reserved_handle = m_handle_registered && m_txn == nullptr;
 #       if MDBXC_SYNC_ENABLED
         if (!reserved_handle && m_registry->current_thread_has_txn()) {
             throw std::logic_error("A transaction is already active on this thread");
@@ -180,7 +187,7 @@ namespace mdbxc {
             if (new_handle && !m_handle_registered) {
                 m_registry->register_txn_handle();
                 m_handle_registered = true;
-                registered_handle = true;
+                reserved_handle = true;
             }
             const auto activation = detail::next_transaction_activation();
             m_registry->bind_txn(m_txn, m_mode == TransactionMode::WRITABLE);
@@ -197,7 +204,7 @@ namespace mdbxc {
             } else if (m_txn && m_mode == TransactionMode::READ_ONLY) {
                 mdbx_txn_reset(m_txn);
             }
-            if (registered_handle || reserved_handle) {
+            if (reserved_handle) {
                 m_registry->unregister_txn_handle();
                 m_handle_registered = false;
             }

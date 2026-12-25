@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+- Storage: reject table and `TableSequence` access and managed writer restart
+  after their environment closes, even if a DBI number is reused. A terminal
+  close error still retires the environment; `MDBX_BUSY` preserves it. Rebuild
+  all consumers together: C++ object layouts changed, not the database format.
 - Tables: `KeyValueTable::create_only` creates named maps and small initial
   rows in one caller-owned writer. After commit, use `open_existing` with a
   reader and reuse the map. Raw incremental replication captures seed

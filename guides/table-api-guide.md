@@ -24,7 +24,7 @@ For a service or desktop application, separate setup from operations:
 
 Pass the host's connection to each table. Passing `Config` instead tries
 to open a new environment, even for the same path, and can fail with
-`MDBX_BUSY`. After disconnect/reconnect, construct fresh wrappers.
+`MDBX_BUSY`.
 
 Construct ordinary wrappers **before** starting a request transaction.
 They open their DBIs in their own transactions, using a writer on a writable
@@ -39,6 +39,31 @@ checks in the writer. A DBI is a handle, not a snapshot. A new reader sees
 new commits through the **same** tables. Finish it before waiting on a
 client or switching threads; a long-lived reader can prevent space reuse. See
 [one writer and one reader across tables](../examples/single_transaction_demo.cpp).
+
+### After disconnect
+
+When the environment closes, discard its wrappers, sequences and transaction
+guards. On reconnect open the tables once, then construct new `TableSequence`
+objects from them. The same connection, file, table name or DBI number is
+not proof that an old handle still refers to the same table.
+
+- A retired wrapper reports `is_connected() == false` even if its underlying
+  `Connection` has reopened. Calling `connect()` on the wrapper only opens
+  the connection; it cannot rebind the table.
+- Access through a retired table or sequence throws `std::invalid_argument`
+  before using its DBI. Bounded reads return `ReadStatus::InvalidTransaction`
+  without spending the budget or invoking a visitor. A completed managed
+  writer cannot restart on a reopened connection.
+- Reconstruct `VectorStore` too: its cached search rejects a retired store
+  even when an empty index would otherwise answer without reading the DB.
+- An idempotent `connect()`, a refused `disconnect()` (`MDBX_BUSY`) or a
+  `shutdown_for()` timeout does not retire the environment. A timed-out
+  shutdown still blocks new transactions, including writer restarts.
+
+This check is local to the managed environment lifetime. Do not drop or
+close native DBIs behind wrappers. Stop workers and detach capture before
+closing; recreate sync engines, adapters and native stores on the new
+environment. Never reuse raw environment, transaction or cursor pointers.
 
 ### What must be atomic?
 

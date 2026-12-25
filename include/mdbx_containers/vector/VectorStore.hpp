@@ -74,7 +74,7 @@ namespace sync {
         /// \param query Query embedding.
         /// \param top_k Maximum number of matches.
         /// \return Search results ordered by descending score.
-        /// \throws std::invalid_argument if \c query is invalid.
+        /// \throws std::invalid_argument if \c query is invalid or the store's environment has closed.
         /// \throws std::runtime_error if persisted payload rows are missing.
         std::vector<SearchResult> search(const Embedding& query,
                                          std::size_t top_k) const;

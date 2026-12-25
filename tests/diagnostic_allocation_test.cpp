@@ -445,32 +445,50 @@ void check_manual_connection() {
     connection->disconnect();
 }
 
-void check_manual_begin_failures() {
+void check_manual_begin_failures(bool replace_previous) {
 #if defined(_MSC_VER) && _ITERATOR_DEBUG_LEVEL > 0
-    std::puts("Manual-begin allocation sweep NOT RUN: MSVC checked-STL noexcept proxy construction");
+    if (!replace_previous) {
+        std::puts("Manual-begin allocation sweep NOT RUN: MSVC checked-STL noexcept proxy construction");
+    }
 #else
     mdbxc::Config config;
-    config.pathname = "manual-begin-failures.mdbx";
+    config.pathname = replace_previous ? "manual-begin-replacement.mdbx" : "manual-begin-failures.mdbx";
     config.relative_to_exe = false;
     config.no_subdir = true;
+    const char* const committed_marker = "manual-before-replacement";
+    const auto open = [&config, replace_previous, committed_marker](std::weak_ptr<mdbxc::Transaction>& old) {
+        const std::shared_ptr<mdbxc::Connection> connection = mdbxc::Connection::create(config);
+        if (replace_previous) {
+            connection->begin(mdbxc::TransactionMode::WRITABLE);
+            const auto prior = connection->current_txn();
+            put_marker(prior->handle(), committed_marker);
+            prior->commit(); // Complete through the guard, not Connection::commit().
+            old = prior;
+        }
+        return connection;
+    };
     std::size_t allocation_count = 0;
     {
-        const std::shared_ptr<mdbxc::Connection> connection = mdbxc::Connection::create(config);
+        std::weak_ptr<mdbxc::Transaction> old;
+        const auto connection = open(old);
         const AllocationResult baseline = measure([connection]() {
             connection->begin(mdbxc::TransactionMode::WRITABLE);
         });
-        require(!baseline.failed, "manual-begin allocation baseline failed");
+        require(!baseline.failed && baseline.count != 0 && old.expired(),
+                "manual-begin allocation baseline failed");
         allocation_count = baseline.count;
         connection->rollback();
         connection->disconnect();
     }
     for (std::size_t ordinal = 1; ordinal <= allocation_count; ++ordinal) {
-        const std::shared_ptr<mdbxc::Connection> connection = mdbxc::Connection::create(config);
+        std::weak_ptr<mdbxc::Transaction> old;
+        const auto connection = open(old);
         const AllocationResult injected = measure([connection]() {
             connection->begin(mdbxc::TransactionMode::WRITABLE);
         }, ordinal);
         require(injected.failed && !connection->current_txn(),
                 "manual-begin failure retained an exposed transaction");
+        require(old.expired(), "manual-begin failure retained the completed manual guard");
         try {
             connection->disconnect();
         } catch (const mdbxc::MdbxException& error) {
@@ -479,11 +497,20 @@ void check_manual_begin_failures() {
             throw;
         }
         connection->connect();
+        if (replace_previous) {
+            require(has_marker(connection->env_handle(), committed_marker),
+                    "manual-begin failure lost the previous commit");
+        }
         connection->begin(mdbxc::TransactionMode::WRITABLE);
+        const char* const rolled_back_marker = "manual-after-failed-begin";
+        put_marker(connection->current_txn()->handle(), rolled_back_marker);
         connection->rollback();
+        require(!has_marker(connection->env_handle(), rolled_back_marker),
+                "retry after failed manual begin did not roll back");
         connection->disconnect();
     }
-    std::printf("Manual-begin allocation failures with clean reconnect: %zu\n", allocation_count);
+    std::printf("Manual-begin allocation failures with clean reconnect (%s): %zu\n",
+                replace_previous ? "replacement" : "fresh", allocation_count);
 #endif
 }
 
@@ -507,7 +534,8 @@ int main() {
         check_terminal_abort(environment.get());
         check_commit_error_and_thread_mismatch(environment.get());
         check_manual_connection();
-        check_manual_begin_failures();
+        check_manual_begin_failures(false);
+        check_manual_begin_failures(true);
         std::puts("PASS diagnostic allocation and transaction lifecycle regression");
         return EXIT_SUCCESS;
     } catch (const std::exception& error) {

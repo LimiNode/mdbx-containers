@@ -57,6 +57,9 @@
   disconnects. Use `shutdown_for(timeout)` when the caller needs a bounded wait.
 - Use `disconnect()` only after all transactions/cursors are already gone; it
   fails with `MDBX_BUSY` instead of aborting transactions from other threads.
+- After reconnect, [open fresh tables](guides/table-api-guide.md#storage-lifetime)
+  and recreate their `TableSequence` objects. Reusing the same `Connection`
+  does not revive old DBIs or completed writer guards.
 - This follows MDBX `mdbx_txn_begin()` and `mdbx_env_close_ex()` rules:
   [Transactions](https://libmdbx.dqdkfa.ru/group__c__transactions.html) and
   [Opening & Closing](https://libmdbx.dqdkfa.ru/group__c__opening.html).
