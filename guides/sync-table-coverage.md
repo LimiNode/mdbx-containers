@@ -69,6 +69,10 @@ legacy sender that omitted `MDBX_INTEGERKEY`. The `test_sync_engine` cases
 the stored flags, data, cursor and replay after reopening the environment.
 This rule preserves an existing order; it cannot infer a missing schema.
 
+Raw replay preserves bytes, not necessarily logical keys. Prerequisites
+include compatible codecs and value domains on both peers. See the
+[numeric key matrix and replay fixtures](numeric-key-compatibility.md).
+
 For supported wrappers, application CRUD code does not need per-method sync
 calls. Attach capture to the writing connection, preferably through
 `SyncCaptureScope`, then use the normal table API:
