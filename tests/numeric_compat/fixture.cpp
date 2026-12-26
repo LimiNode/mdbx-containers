@@ -73,7 +73,9 @@ struct Inventory {
                 std::cout << name << " non-roundtrippable key " << hex(key) << " -> " << hex(back) << '\n';
             }
         } catch (const std::runtime_error& error) {
-            if (std::string(error.what()) != "deserialize_key: code unit value out of range") throw;
+            const std::string message(error.what());
+            if (message != "deserialize_key: code unit value out of range" &&
+                message != "deserialize_key: integer value out of range") throw;
             issues += std::string(name) + ":rejected,";
             std::cout << name << " out-of-domain key " << hex(key) << '\n';
         }

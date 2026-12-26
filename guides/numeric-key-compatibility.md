@@ -61,11 +61,22 @@ the same wrong typed lookups as the old file. The ordinary
 `test_sync_numeric_keys` also covers delete/reinsert and omitted flags on
 **pre-created compatible DBIs**. That is not an old codec simulation.
 
-Even current → current from Linux to Windows stored all batches and advanced
+Even `b0c5aa0b` → `b0c5aa0b` from Linux to Windows stored all batches and advanced
 the cursor. On re-encoding Windows `long`, the LP64 minimum and maximum
 became 0 and -1; `unsigned long` maximum became 2^32−1. Windows rejected
 `wchar_t` bits `ffffffff` at key decode. In the reverse direction these
-samples round-tripped. Require a common logical domain, key/value encoding,
+samples round-tripped.
+
+The checked decoder now rejects all four out-of-domain ranks instead of
+narrowing three. It also rejects non-0/1 booleans, NaNs and the physical
+negative-zero rank. Either input zero still encodes as positive zero.
+This only protects operations that **decode** stored keys, e.g. scans and
+bounds. Raw apply still stores bytes and advances the cursor. Point lookups
+need not decode keys, and an old signed rank may be valid with a different
+meaning. A decode error aborts a table-owned transaction; roll back your own
+writer on error. See [numeric_decode_test](../tests/numeric_decode_test.cpp).
+
+Require a common logical domain, key/value encoding,
 byte order, comparator and schema **before** raw replication, including
 snapshot replacement. Prefer explicit fixed-width schemas. The current raw
 path cannot establish these guarantees from DBI flags or wire version.
@@ -102,7 +113,9 @@ configure. Use the same type list and plain-char mode. Only the test
 captures and text inventories are copied, not the database. By default any
 current → current domain loss fails the test. To reproduce the **known**
 Linux → Windows failures as a characterization, also supply
-`-DPEER_EXPECT_ISSUES=wchar:rejected,long:changed,long:changed,ulong:changed`.
+`-DPEER_EXPECT_ISSUES=wchar:rejected,long:rejected,long:rejected,ulong:rejected`
+with the checked decoder (on the baseline, replace the last three
+`rejected` entries with `changed`).
 An unexpected difference, including a missing expected symptom, still fails.
 This optional test describes the unchecked versions above, not a requirement
 to preserve unsafe behavior after adding format checks.
