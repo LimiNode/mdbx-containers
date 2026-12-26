@@ -256,9 +256,11 @@ provide type-erased enumeration of all values.
 \note Type-tag prefix verification is opt-in through
       \c set_type_tag_check(true). When enabled, newly written values get a
       type-tag prefix and reads validate that prefix before deserialization.
-      Existing raw records behave as type mismatches while checking is enabled.
+      A raw record may fail the check or happen to be a valid tagged value.
+      Select one mode from the schema; toggling the flag does not migrate data.
       For durable schemas, specialize \ref mdbxc::AnyValueTypeTag instead of
-      relying on the default implementation-defined tag.
+      relying on the default implementation-defined tag. Agree on the payload
+      encoding separately: matching tags do not establish ABI compatibility.
 
 ```cpp
 mdbxc::AnyValueTable<int> any(conn);
