@@ -61,6 +61,25 @@ foreach(_mdbxc_ipp IN LISTS _mdbxc_ipp_files)
     endif()
 endforeach()
 
+# Only the transaction owner may start or renew native transactions in
+# production. This lexical tripwire complements test_sync_pull_lifecycle;
+# it cannot prove the lifetime of borrowed handles. Ignore line comments.
+foreach(_mdbxc_file IN LISTS _mdbxc_guarded_headers _mdbxc_ipp_files)
+    if(_mdbxc_file STREQUAL
+            "${MDBXC_SOURCE_DIR}/include/mdbx_containers/common/Transaction.ipp")
+        continue()
+    endif()
+    file(READ "${_mdbxc_file}" _mdbxc_transaction_source)
+    string(REGEX REPLACE "//[^\n]*" "" _mdbxc_transaction_source
+        "${_mdbxc_transaction_source}")
+    if(_mdbxc_transaction_source MATCHES
+            "(^|[^A-Za-z0-9_])mdbx_txn_(begin(_ex)?|renew)[ \t\r\n]*\\(")
+        file(RELATIVE_PATH _mdbxc_relative "${MDBXC_SOURCE_DIR}" "${_mdbxc_file}")
+        mdbxc_policy_error(
+            "${_mdbxc_relative}: native transaction admission belongs in Transaction.ipp")
+    endif()
+endforeach()
+
 # Detail headers are implementation leaves, not standalone project entry
 # points. Their owning aggregate supplies shared project prerequisites. Keep
 # this check lexical: reject only upward or project-root includes that reverse
