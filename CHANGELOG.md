@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+- Breaking C++ API: `Config` is no longer an aggregate. Replace positional
+  lists and C++20 designated initializers with default construction and
+  named assignments. This prevents a positional `read_only` option from
+  silently initializing a different field. Defaults and layout are unchanged.
 - Storage: reject table and `TableSequence` access and managed writer restart
   after their environment closes, even if a DBI number is reused. A terminal
   close error still retires the environment; `MDBX_BUSY` preserves it. Rebuild
