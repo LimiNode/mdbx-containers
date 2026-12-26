@@ -268,9 +268,7 @@ namespace sync {
         /// \brief Returns the database \c db_uuid.
         NodeId db_uuid() const {
             auto txn = m_conn->transaction(TransactionMode::READ_ONLY);
-            MetaStore meta(m_conn->env_handle());
-            meta.open(txn.handle());
-            return meta.get_db_uuid(txn.handle());
+            return read_db_uuid(txn.handle());
         }
 
         /// \brief Registers or verifies one immutable selective replication scope.
@@ -2102,39 +2100,33 @@ namespace sync {
         /// when it exceeds \c request.max_single_batch_bytes. Full snapshots
         /// require an empty receiver cursor and an explicit source manifest;
         /// they materialize stable, bounded source pages, while import remains
-        /// a separate lifecycle operation.
+        /// a separate lifecycle operation. Incremental pulls read identity,
+        /// progress and history in one managed snapshot, released before
+        /// returning the response. No caller transaction is reused.
+        /// \param request Peer identity, progress and page limits.
+        /// \return Owned page or a protocol error.
+        /// \throws std::logic_error If the connection refuses read admission.
         PullResponse handle_pull(const PullRequest& request) {
-            PullResponse out;
-            if (!db_id_matches(request.db_id)) {
-                out.ok = false;
-                out.error = "db_id mismatch";
-                out.error_code = SyncResponseErrorCode::DbIdMismatch;
-                return out;
+            if (compare_node_id(request.db_id, NodeId{}) == 0) {
+                return pull_db_id_mismatch();
             }
-            if (request.request_full_snapshot) {
-                return handle_full_snapshot_pull(request);
+            {
+                auto read = m_conn->transaction(TransactionMode::READ_ONLY);
+                MDBX_txn* txn = read.handle();
+                if (compare_node_id(request.db_id, read_db_uuid(txn)) != 0) {
+                    return pull_db_id_mismatch();
+                }
+                if (!request.request_full_snapshot) {
+                    const MDBX_dbi changelog = open_changelog_ro(txn);
+                    if (changelog) return pull_changelog_page(txn, changelog, request);
+                    PullResponse out;
+                    out.remote_have = read_applied_cursor(txn, out.remote_have);
+                    out.remote_tail_known = true;
+                    return out;
+                }
             }
-
-            MDBX_txn* txn = nullptr;
-            check_mdbx(mdbx_txn_begin(m_conn->env_handle(), nullptr,
-                                      MDBX_TXN_RDONLY, &txn),
-                       "SyncEngine: failed to begin read txn for pull");
-            /// RAII guard: aborts (releases handle + reader slot) instead of
-            /// reset, because we never renew the same transaction here — reset
-            /// would leak the MDBX_txn object across calls.
-            struct Guard {
-                MDBX_txn* t;
-                ~Guard() { if (t) mdbx_txn_abort(t); }
-            } guard{txn};
-
-            MDBX_dbi changelog_dbi = open_changelog_ro(txn);
-            if (changelog_dbi == 0) {
-                out.remote_have = read_applied_cursor(txn, out.remote_have);
-                out.remote_tail_known = true;
-                return out;
-            }
-
-            return pull_changelog_page(txn, changelog_dbi, request);
+            // Full export owns its materialization transaction.
+            return handle_full_snapshot_pull(request);
         }
 
         /// \brief Returns retained changelog batches newer than
@@ -3833,6 +3825,20 @@ namespace sync {
                 }
             }
             return result;
+        }
+
+        NodeId read_db_uuid(MDBX_txn* txn) const {
+            MetaStore meta(m_conn->env_handle());
+            meta.open(txn);
+            return meta.get_db_uuid(txn);
+        }
+
+        static PullResponse pull_db_id_mismatch() {
+            PullResponse out;
+            out.ok = false;
+            out.error = "db_id mismatch";
+            out.error_code = SyncResponseErrorCode::DbIdMismatch;
+            return out;
         }
 
         /// \brief Returns true when \p request_db_id matches the local

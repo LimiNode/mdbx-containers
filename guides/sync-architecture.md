@@ -99,6 +99,14 @@ below `sync/` are internal leaves; include their owning aggregate instead.
 binding prerequisites before `Connection` is defined. This header is an
 internal seam, not an application include point.
 
+An incremental `SyncEngine::handle_pull()` reads database identity, progress
+and changelog in **one managed read transaction**. Do not start a native
+reader outside [connection admission](critical-defaults.md#transaction-ownership)
+or reuse the caller's writer. Release the reader before transport I/O or
+entering full export. This does not replace draining in-flight handlers.
+`test_sync_pull_lifecycle` checks snapshot isolation, disconnect refusal,
+shutdown timeout and reader release.
+
 ## Header Ownership Rule
 
 An internal leaf may include standard-library, third-party, and local
