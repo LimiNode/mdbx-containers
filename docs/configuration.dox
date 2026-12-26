@@ -5,6 +5,17 @@ This page describes each option of the \ref mdbxc::Config class and how it
 affects the environment or the wrapper. Pass these settings to
 \ref mdbxc::Connection before opening the database.
 
+Default-construct the configuration and assign fields by name:
+\code{.cpp}
+mdbxc::Config config{};
+config.pathname = "store.mdbx";
+config.read_only = true;
+\endcode
+Positional lists are intentionally unsupported. In older C++17 code a
+positional \c true for \c read_only could bind to a newly inserted size
+limit and leave the environment writable. Replace aggregate initializers
+(including C++20 designated initializers) with assignments as above.
+
 - **pathname**: Location of the database files. If `relative_to_exe` is true
   and the path is relative, it is resolved against the directory of the running
   executable.
