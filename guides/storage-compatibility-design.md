@@ -23,7 +23,8 @@ but cannot detect two valid, incompatible interpretations.
 | Independent question | Evidence required |
 | --- | --- |
 | Table format: what do these bytes mean? | Versioned canonical descriptor of the key, value, comparator and duplicate layouts, including the allowed domains. |
-| Table identity: whose history is it? | Persistent incarnation and format revision within a database lineage. Make replica correspondence explicit, not equality of local DBI numbers. |
+| Table identity: which incarnation? | Persistent incarnation and format revision within a database lineage. Make replica correspondence explicit, not equality of local DBI numbers. |
+| Replication history: is this a continuation? | Admitted stream and verifiable common prefix at the committed position. Two copies can have identical table identities. |
 | Application schema: which tables belong together? | Optional application-owned manifest, expected descriptors and migration policy. Applications can enforce a fixed set; the library must allow incremental addition of named tables. |
 
 For a given name, clear preserves identity; drop retires it. Recreating
@@ -38,6 +39,12 @@ Cross-incarnation or ambiguous history stops for rebootstrap. This does
 not add replicated DDL or a distributed identity service.
 
 ## Descriptor and bootstrap
+
+Review the [first map descriptor](storage-descriptor-v1.md) separately.
+Phase A is a pure description and validation proposal. Phase B must cover
+the private catalog, incarnation, checked binding and abort together.
+Raw stream admission, snapshot publication and offline migration each need
+separate qualification; no earlier phase provides end-to-end protection.
 
 - Compare bounded, versioned canonical bytes exactly at first. Specify byte
   order, widths, sign and float transforms, domain (including code units),
@@ -94,6 +101,28 @@ retroactively label old changes or silently reuse replication progress.
 Prove their original revision separately or start a new baseline. A
 trusted local manifest is not permission to accept a peer's different data.
 
+### Who may create a missing target?
+
+Keep three inputs separate. A local expectation describes what the
+application accepts (it need not materialize a DBI). A catalog record
+attests to one existing local incarnation. Source evidence describes one
+historical change or baseline, **never** the authority to create or replace.
+
+| DBI / active record | Checked decision |
+| --- | --- |
+| Neither | Only a locally authorized create can proceed. For raw bootstrap also require an admitted stream, compatible source evidence and explicit source-to-local mapping. |
+| DBI only | Unmarked, not a fresh target. Require explicit adoption or migration. |
+| Record only | Orphan. Stop even if a peer could supply the missing rows. |
+| Both | Verify all applicable inputs and the actual binding. Never create over them. |
+
+At nonzero progress a previously bound but missing target is not new,
+even if both objects disappeared. Retain the stream's associations.
+Admit a genuinely new member of a global stream only at a proven first
+introduction with local permission; never infer that from a delete,
+a clear or lack of rows. A new selective member requires a new scope.
+An expected format alone cannot authorize a scope, snapshot or replacement.
+If the necessary evidence is unavailable, stop for verified bootstrap.
+
 ### What can already be done
 
 On a fresh environment the following C++11/17 fragment uses existing
@@ -132,6 +161,62 @@ its constructor does not join that writer.
 | Pre-opened `MetadataTable` | Typed setters/getters accept an explicit writer/reader. Can reuse an existing application DBI. | Tagged payload, name/key ownership and initialization order. Ordinary metadata is replicated user data, not an independent authorization source. |
 | Application-owned string map | Atomic bootstrap with seeds today, no mandatory global schema, optional grouping. | Needs explicit admission everywhere. An ordinary map can make a fresh target nonempty or itself be replaced. |
 | External manifest or process cache | Good for local expectations and diagnostics. | A file or RAM change cannot commit atomically with MDBX. Neither proves which writes occurred nor survives all restore scenarios. |
+
+### Catalog ownership and lifetime
+
+Propose **one private, sync-independent DBI**, not one per table and not
+a mandatory create on connection open. Reserve one additional handle in
+`max_dbs` for checked access, besides user and optional stores. Inventory
+counts do not guarantee a free handle. If open/create reports
+`MDBX_DBS_FULL`, abort the group, report capacity and require a planned
+reopen with an adequate budget. Never evict a live handle or retry unchecked.
+A missing catalog on read-only open is not an invitation to initialize it.
+
+| Existing mechanism | Keep there, not in the physical catalog |
+| --- | --- |
+| [LogicalDbiBindingStore](../include/mdbx_containers/sync/logical/stores/LogicalDbiBindingStore.hpp) | DBI to destination and logical schema reference for capture. |
+| [SchemaRegistryStore](../include/mdbx_containers/sync/logical/stores/SchemaRegistryStore.hpp) | Logical schema kind/version, owned DBIs and ordered origin. |
+| [VersionedDbiStore](../include/mdbx_containers/sync/stores/VersionedDbiStore.hpp) | Name-only LWW opt-in. The identity index owns winners and tombstones. |
+| [VectorCollectionDescriptor](../include/mdbx_containers/vector/VectorCollectionDescriptor.hpp) | Collection dimensions, metric, normalization, codec and layout contract. |
+
+Reuse register-or-verify and bounded encoding patterns, not the stores
+as a dependency of core tables. Validate both layers where applicable.
+On recreation, never inherit a name-based marker, sidecar, logical binding
+or scope. Retire affected associations atomically or reject the operation
+until their owner can perform a coordinated cutover. No automatic purge
+of historical evidence. Disabling sync cannot authorize such a replacement.
+
+- Reuse the [connection binding lifecycle](../include/mdbx_containers/common/Connection.ipp)
+  for pending creation, publication and abort. Today `Binding` is non-owning
+  comparator provenance, not durable identity. Optional `track_table_bindings`
+  is not a safety switch. Even a repeat `bind_table` may open by name;
+  do not call it on every CRUD operation.
+- On first use of a table within an admitted transaction verify the
+  expected descriptor against that snapshot. Reuse for the same binding,
+  incarnation, revision and managed activation only. Check ownership and
+  [activation](implementation-notes.md#transactions); neither a raw pointer
+  nor a snapshot number suffices. Reset/renew loses the proof. Invalidate
+  affected proofs on catalog edits **inside** a writer too. No scan of
+  untouched DBIs on begin. For raw replay check the full atomic unit first.
+- A borrowed transaction may use checked access only when its live
+  activation, owner and environment are verified by the managed path.
+  An arbitrary `MDBX_txn*` proves none of these. Reject it in checked
+  mode; never fall back to a second transaction or an unchecked overload.
+- Ship managed create with incarnation allocation and rollback from day
+  one. Clear preserves the mapping. A destructive drop closes a handle:
+  block new uses, drain affected wrappers, transactions and cursors and
+  coordinate native close with other writers. Retire bindings even if a
+  handle was invalidated before a failed commit; verify the rolled-back
+  catalog and reopen before reuse. Until coordinated drop exists, reject
+  it in checked mode. This restriction is not needed for adding a new DBI.
+- A native drop/recreate can leave a perfectly matching stale catalog
+  entry. No check by name or flags can prove otherwise. Require exclusive
+  maintenance across participants, stop capture and workers, drain users,
+  invalidate handles and requalify affected data and history before
+  re-entry. Unmanaged inspection/export must remain explicit and isolated;
+  unmanaged writes void guarantees until requalification.
+
+### Admission cost
 
 **Local measurements, not a forecast of the implementation.** [Harness](../benchmarks/format_admission_benchmark.cpp)
 and [P10/median/P90 by metric](../benchmarks/format-admission-x64.csv).
@@ -179,6 +264,88 @@ coordinate catalog changes while native concurrency observations are reviewed.
 This is operational caution, not a ban on dynamic growth.
 
 ## Raw history and replication: fail before publication
+
+### Can an incremental receiver resume after a restore?
+
+An origin needs one continuous history, not just one writer at a time.
+A physical backup copies its identifiers, catalog, cursors and log. A
+snapshot session ID identifies a transfer, not the history being resumed.
+Do not rotate identities on ordinary restart. Do not start a restored copy
+as the old origin merely because the previous process stopped.
+
+[Standalone experiment](../tests/sync_history/history.cpp), current raw
+protocols: copy A to B after `7=11` at sequence 1. Publish `7=22` in A2
+and `7=99` in B2; B3 adds `9=33`. Separate receivers cover the direct
+duplicate, the overlap and each pull route. A and B are never open
+together. A position in an OK response is a cursor, not a receipt for
+specific bytes.
+
+| Receiver after A2 | Global raw | Selective raw |
+| --- | --- | --- |
+| Pull B1 / B2 | Both succeed, empty | Retryable gap / empty success |
+| Push B2 or B[2,3] | Skips B2; applies B3 if present | Rejects entire push: incoming B2 differs from retained A2 |
+| First contact with B at B3, or retry after B1/B2 | Applies only B3 | Applies only B3 |
+
+In the last case both modes persist `7=22, 9=33`, cursor 3, unlike either
+source at that point. With first contact at B3 even the scoped receiver
+gets no warning. Now give A the same third change, then add `10=44` only
+in B4. The single-batch push messages for A3 and B3 are byte-identical.
+A new receiver at A3 accepts B[3,4] in **both** modes and keeps the
+wrong value of 7 for B.
+Replaying only the last batch cannot prove a common prefix.
+
+To reproduce with installed packages from the revision under test:
+
+```sh
+cmake -S tests/sync_history -B tmp/history17 -DCMAKE_CXX_STANDARD=17 \
+  -DCMAKE_PREFIX_PATH=/opt/libmdbx -Dmdbx_containers_DIR=/opt/containers/lib/cmake/mdbx_containers \
+  -DOBSERVE_V1_FORK=ON
+cmake --build tmp/history17
+ctest --test-dir tmp/history17 --output-on-failure -V
+```
+
+Repeat in a separate build for C++11. By default only the continuous
+control runs: retire A at the copy boundary, continue B, replay exactly,
+restart and converge. The opt-in observation asserts today's **unsafe**
+results on disposable data, not acceptance for a fix. Both cases use
+`backup_to` (normal and compact), real capture, direct peers and read-only
+reopen. CTest leaves unique fixtures under the build directory.
+
+**Proposed admission rules, not present today:**
+
+- For an ordinary restart or verified handover, preserve the stream and
+  continue from the receiver's committed prefix. Fence the old writer and
+  account for all published progress before promoting a copy. For a known
+  fork, rollback past published state or uncertain provenance, stop
+  incremental delivery. Explicitly retire the old line and bootstrap a
+  new one from a verified baseline; never relabel existing data or reset
+  just a cursor. Changing `NodeId` is not a bootstrap operation.
+- To detect an unannounced fork, compare durable evidence covering the
+  prefix **through the receiver's position**, not just the tip or an epoch
+  copied with the DB. Bind it to the database, origin, global stream or
+  immutable scope and sequence, and to the preceding baseline and changes.
+  Global progress is per origin, not transport peer. Scoped progress is
+  independent. A source behind a cursor cannot attest that prefix; pause
+  that route without rewinding or declaring convergence. A lagging peer
+  alone is not proof of a fork.
+- Validate even empty pages, overlapping pushes, exact retries, direct
+  apply and the first `seq+1` after restart. A read-only check can confirm
+  an empty page for one snapshot. For a write, recheck and extend the
+  prefix in the same writer as apply and progress, not against a stale
+  request cursor. Acknowledge only committed evidence. A duplicate below
+  the cursor needs proof for its own position, not just a higher cursor.
+  A mismatch fails before deduplication or publication; missing evidence
+  after pruning needs verified bootstrap, not a new unanchored prefix.
+  Keep a verifiable boundary through retention, snapshot export, staging
+  and final import.
+- Require the control above to converge and the divergent routes to stop
+  without mixed data or advanced progress, even after reopening. Test a
+  duplicate before and after pruning, two unrelated global origins and
+  disjoint scopes. Preserve untouched streams and the rejection rules below.
+  Detecting a coordinated rollback of all copies and all evidence is
+  outside this model. No protocol encoding or external witness is selected.
+
+### From capture to publication
 
 This is a proposed change to admission, not a description of safeguards
 already present. Current qualification deliberately violates the
@@ -250,6 +417,14 @@ values may still work in raw mode with identical codecs; requesting tagged
 access can reject them or misinterpret a coincidental frame. Old raw
 readers need not understand new frames. No typed heterogeneous sync
 capture is implied; it remains deferred.
+
+Keep the framing choice immutable per incarnation. Extend an explicit,
+separately versioned tag map by appending new tags, not by changing a
+published tag or requiring a closed world at creation. Register the mapping
+before or atomically with the first write using it. Retain prior revisions
+for old readers and history. Unknown or conflicting mappings reject typed
+access to that value; no fallback to raw. This is a future contract, not
+a change to today's per-wrapper switch.
 
 In an x86-64 little-endian frame-transfer probe (not sync), GCC 15.2 on
 Linux and MinGW and Clang 22 with a MinGW target agreed on the default

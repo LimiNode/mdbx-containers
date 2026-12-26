@@ -75,6 +75,12 @@ include compatible codecs and value domains on both peers. See the
 The [v2 admission design](storage-compatibility-design.md) proposes
 enforcement; it is not part of today's raw protocol.
 
+Keep one continuous history per origin. A matching cursor does **not** prove
+that a restored copy contains the changes already delivered. Do not resume
+incremental delivery from a stale or unverified copy under the old identity.
+Stop the route and re-establish a verified common baseline. See the
+[standalone history experiment](../tests/sync_history/history.cpp).
+
 For supported wrappers, application CRUD code does not need per-method sync
 calls. Attach capture to the writing connection, preferably through
 `SyncCaptureScope`, then use the normal table API:
