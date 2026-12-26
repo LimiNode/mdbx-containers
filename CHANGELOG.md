@@ -12,6 +12,10 @@ All notable changes to this project will be documented in this file.
   after their environment closes, even if a DBI number is reused. A terminal
   close error still retires the environment; `MDBX_BUSY` preserves it. Rebuild
   all consumers together: C++ object layouts changed, not the database format.
+- Numeric keys: `deserialize_key` rejects out-of-domain integers (including
+  bool), NaN ranks and the noncanonical negative-zero rank. Valid key bytes,
+  ordering and flags are unchanged. This is not a storage-format check:
+  raw replication and point lookups may not decode stored keys.
 - Tables: `KeyValueTable::create_only` creates named maps and small initial
   rows in one caller-owned writer. After commit, use `open_existing` with a
   reader and reuse the map. Raw incremental replication captures seed
