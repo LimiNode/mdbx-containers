@@ -232,9 +232,68 @@ void assert_serialized_key_less(T lhs, T rhs) {
 }
 #endif
 
+// Decode actual physical ranks, including unaligned input. Compare bytes
+// rather than floating-point values, even in the fast-math build.
+template<typename T, typename Rank>
+void check_key_rank(Rank rank, bool valid) {
+    alignas(Rank) std::uint8_t bytes[sizeof(Rank) + 1];
+    std::memcpy(bytes + 1, &rank, sizeof(rank));
+    MDBX_val input;
+    input.iov_base = bytes + 1;
+    input.iov_len = sizeof(rank);
+    T value;
+    try {
+        value = mdbxc::deserialize_key<T>(input);
+    } catch (const std::runtime_error& error) {
+        if (valid || std::string(error.what()).find("deserialize_key: ") != 0) throw;
+        return;
+    }
+    MDBXC_TEST_ASSERT(valid);
+    mdbxc::SerializeScratch scratch;
+    const auto back = mdbxc::serialize_key(value, scratch);
+    MDBXC_TEST_ASSERT(back.iov_len == sizeof(rank));
+    MDBXC_TEST_ASSERT(std::memcmp(back.iov_base, &rank, sizeof(rank)) == 0);
+}
+
+void check_numeric_key_domains() {
+    check_key_rank<bool>(2u, false);
+    check_key_rank<bool>(0xffffffffu, false);
+    check_key_rank<std::uint8_t>(256u, false);
+    check_key_rank<std::uint8_t>(257u, false);
+    check_key_rank<std::int8_t>(0x7fffff7fu, false);  // -129
+    check_key_rank<std::int8_t>(0x80000080u, false);  // 128
+    check_key_rank<std::uint16_t>(65536u, false);
+    check_key_rank<std::int16_t>(0x7fff7fffu, false);
+    check_key_rank<std::int16_t>(0x80008000u, false);
+    check_key_rank<char>(256u, false);
+    check_key_rank<char16_t>(65536u, false);
+    check_key_rank<wchar_t>(65536u, sizeof(wchar_t) > 2);
+    check_key_rank<long>(0x7fffffff7fffffffull, sizeof(long) > 4);
+    check_key_rank<long>(0x8000000080000000ull, sizeof(long) > 4);
+    check_key_rank<unsigned long>(0x100000000ull, sizeof(long) > 4);
+
+    // Both signs of signaling and quiet NaNs, then the noncanonical -0.
+    for (auto rank : {0x007ffffeu, 0x003fffffu, 0xff800001u, 0xffc00000u, 0x7fffffffu}) {
+        check_key_rank<float>(rank, false);
+    }
+    for (auto rank : {0x000ffffffffffffeull, 0x0007ffffffffffffull, 0xfff0000000000001ull,
+                      0xfff8000000000000ull, 0x7fffffffffffffffull}) {
+        check_key_rank<double>(rank, false);
+    }
+    // Infinities, nearest subnormals on either side of zero and canonical +0.
+    for (auto rank : {0x007fffffu, 0x7ffffffeu, 0x80000000u, 0x80000001u, 0xff800000u}) {
+        check_key_rank<float>(rank, true);
+    }
+    for (auto rank : {0x000fffffffffffffull, 0x7ffffffffffffffeull, 0x8000000000000000ull,
+                      0x8000000000000001ull, 0xfff0000000000000ull}) {
+        check_key_rank<double>(rank, true);
+    }
+}
+
 } // namespace
 
 int main() {
+    check_numeric_key_domains();
     assert_serialize_scratch_clear_retains_capacity();
     assert_scalar_value_serialization_owns_bytes();
 #if __cplusplus >= 201703L

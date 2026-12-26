@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <cstring>
 #include <deque>
+#include <limits>
 #include <type_traits>
 #include <list>
 
@@ -1299,6 +1300,22 @@ namespace mdbxc {
         return code_unit_key_from_bits<T>(raw);
     }
 
+    namespace detail {
+        // Check the decoded integer before narrowing it. Distinct physical
+        // ranks must never collapse to the same logical key (including bool).
+        template<typename T, typename Storage>
+        inline T checked_integer_key(Storage value) {
+            static_assert(std::numeric_limits<T>::is_signed == std::numeric_limits<Storage>::is_signed,
+                          "Integer key and decoded storage must have the same signedness");
+            if (std::numeric_limits<T>::digits < std::numeric_limits<Storage>::digits &&
+                (value < static_cast<Storage>((std::numeric_limits<T>::min)()) ||
+                 value > static_cast<Storage>((std::numeric_limits<T>::max)()))) {
+                throw std::runtime_error("deserialize_key: integer value out of range");
+            }
+            return static_cast<T>(value);
+        }
+    } // namespace detail
+
     template<typename T>
     typename std::enable_if<
         is_key_integral<T>::value &&
@@ -1311,7 +1328,7 @@ namespace mdbxc {
         }
         uint32_t out;
         std::memcpy(&out, val.iov_base, sizeof(uint32_t));
-        return static_cast<T>(out);
+        return detail::checked_integer_key<T>(out);
     }
 
     template<typename T>
@@ -1324,7 +1341,7 @@ namespace mdbxc {
         }
         uint32_t raw;
         std::memcpy(&raw, val.iov_base, sizeof(uint32_t));
-        return static_cast<T>(signed_int32_from_sortable_key(raw));
+        return detail::checked_integer_key<T>(signed_int32_from_sortable_key(raw));
     }
 
     template<typename T>
@@ -1337,7 +1354,7 @@ namespace mdbxc {
         }
         uint64_t raw;
         std::memcpy(&raw, val.iov_base, sizeof(uint64_t));
-        return static_cast<T>(signed_int64_from_sortable_key(raw));
+        return detail::checked_integer_key<T>(signed_int64_from_sortable_key(raw));
     }
 
     template<typename T>
@@ -1357,7 +1374,7 @@ namespace mdbxc {
             std::memcpy(&out, &raw, sizeof(T));
             return out;
         }
-        return static_cast<T>(raw);
+        return detail::checked_integer_key<T>(raw);
     }
 
     template<typename T>
@@ -1392,6 +1409,11 @@ namespace mdbxc {
         }
         uint32_t raw;
         std::memcpy(&raw, val.iov_base, sizeof(uint32_t));
+        // Ranks outside [-inf, +inf] encode NaNs. Only +0 is canonical.
+        // Check integer bits before materializing a float, also under fast-math.
+        if (raw < 0x007fffffu || raw > 0xff800000u || raw == 0x7fffffffu) {
+            throw std::runtime_error("deserialize_key: noncanonical floating-point key");
+        }
         return float_from_sortable_key(raw);
     }
 
@@ -1403,6 +1425,10 @@ namespace mdbxc {
         }
         uint64_t raw;
         std::memcpy(&raw, val.iov_base, sizeof(uint64_t));
+        // As for float, exclude both NaN ranges and the unused -0 rank.
+        if (raw < 0x000fffffffffffffull || raw > 0xfff0000000000000ull || raw == 0x7fffffffffffffffull) {
+            throw std::runtime_error("deserialize_key: noncanonical floating-point key");
+        }
         return double_from_sortable_key(raw);
     }
 

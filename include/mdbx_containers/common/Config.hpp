@@ -18,6 +18,13 @@ namespace mdbxc {
     /// influence the database.
     class Config {
     public:
+        /// \brief Use defaults, then assign options by name.
+        /// \details A user-provided constructor prevents positional settings
+        /// from silently changing meaning when a field is added (C++17).
+        /// Only pathname can throw during initialization; revisit noexcept
+        /// if another potentially throwing initializer is introduced.
+        Config() noexcept(noexcept(std::string())) {}
+
         std::string pathname;                   ///< Path to the database file or directory containing the database.
         int64_t size_lower  = -1;               ///< Lower bound for database size.
         int64_t size_now    = -1;               ///< Current size of the database.
