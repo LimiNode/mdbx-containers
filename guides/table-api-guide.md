@@ -874,7 +874,10 @@ Restrictions and common mistakes:
   disabled by default for compatibility with existing raw records.
 - Default type tags are implementation-defined. Durable schemas should
   specialize `AnyValueTypeTag<T>`.
-- Raw records behave as type mismatches while tag checking is enabled.
+- Select raw or tagged storage from the schema, not by inspecting a record.
+  Raw bytes can accidentally form a valid tagged value. Toggling the flag
+  does not migrate old records. A shared tag also requires a shared payload
+  codec; it cannot tell you the width or byte order of a native value.
 
 Use it for:
 
