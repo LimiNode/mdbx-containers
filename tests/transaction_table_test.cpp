@@ -229,6 +229,175 @@ void seek(const std::shared_ptr<Connection>& conn) {
     MDBXC_TEST_ASSERT(rows.with_bytes(bytes("z"), budget, visit, txn) == ReadStatus::Complete);
 }
 
+void prefix_pages(const Table& rows, const Transaction& txn, bool reverse) {
+    const std::string first = reverse ? "p:2" : "p:1";
+    const std::string last = reverse ? "p:1" : "p:2";
+    std::string keys;
+    const auto append = [&keys](MappedBytes key, MappedBytes) { keys += copy(key); return true; };
+    const auto stop = [&keys](MappedBytes key, MappedBytes) { keys += copy(key); return false; };
+    ReadLimits limits;
+    limits.max_records = 2;
+    limits.max_bytes = 8;
+    limits.max_key_bytes = 3;
+    limits.max_value_bytes = 1;
+    limits.max_probes = 3;
+
+    // Two full pages in one budget, then one lookahead into an oversized neighbor.
+    ReadBudget pages(limits);
+    MDBXC_TEST_ASSERT(rows.scan_prefix(bytes("p:"), pages, stop, txn, reverse) == ReadStatus::Stopped);
+    MDBXC_TEST_ASSERT(keys == first);
+    MDBXC_TEST_ASSERT(rows.scan_prefix(bytes("p:"), bytes(first), pages, stop, txn, reverse, true)
+                      == ReadStatus::Stopped);
+    MDBXC_TEST_ASSERT(keys == first + last);
+    MDBXC_TEST_ASSERT(rows.scan_prefix(bytes("p:"), bytes(last), pages, append, txn, reverse, true)
+                      == ReadStatus::Complete);
+    MDBXC_TEST_ASSERT(keys == first + last && !pages.exhausted() && pages.usage().probes == 3 &&
+                      pages.usage().records == 2 && pages.usage().bytes == 8);
+
+    // Check each per-row limit independently. The unbounded API still sees the neighbor.
+    for (bool check_key : {false, true}) {
+        ReadLimits cap;
+        if (check_key) cap.max_key_bytes = 3;
+        else cap.max_value_bytes = 1;
+        ReadBudget budget(cap);
+        keys.clear();
+        MDBXC_TEST_ASSERT(rows.scan_prefix(bytes("p:"), bytes(last), budget, append, txn, reverse, true)
+                          == ReadStatus::Complete);
+        MDBXC_TEST_ASSERT(keys.empty() && budget.usage().probes == 1 && budget.usage().records == 0 &&
+                          budget.usage().bytes == 0 && !budget.exhausted());
+        MDBXC_TEST_ASSERT(rows.scan_from(bytes(last), budget, append, txn, reverse, true)
+                          == ReadStatus::LimitExceeded);
+        MDBXC_TEST_ASSERT(rows.scan_prefix(bytes("p:"), bytes(last), budget, append, txn, reverse, true)
+                          == ReadStatus::LimitExceeded);
+        MDBXC_TEST_ASSERT(budget.exhausted() && budget.usage().probes == 2 && keys.empty());
+    }
+
+    // Exclusive only skips an equal key, never the nearest key on a miss.
+    for (bool exclusive : {false, true}) {
+        ReadBudget hit(limits);
+        keys.clear();
+        MDBXC_TEST_ASSERT(rows.scan_prefix(bytes("p:"), bytes(first), hit, append, txn, reverse, exclusive)
+                          == ReadStatus::Complete);
+        MDBXC_TEST_ASSERT(keys == (exclusive ? last : first + last));
+        ReadBudget missing(ReadLimits{});
+        keys.clear();
+        MDBXC_TEST_ASSERT(rows.scan_prefix(bytes("p:"), bytes("p:15"), missing, append, txn, reverse, exclusive)
+                          == ReadStatus::Complete);
+        MDBXC_TEST_ASSERT(keys == last && missing.usage().probes == 2);
+    }
+
+    // Missing the boundary probe, or hitting a real limit inside the prefix, is still a refusal.
+    const auto refused = [&rows, &txn, &first, &append, &keys, reverse](
+                             ReadLimits tight, const std::string& expected, std::size_t records) {
+        ReadBudget budget(tight);
+        keys.clear();
+        MDBXC_TEST_ASSERT(rows.scan_prefix(bytes("p:"), bytes(first), budget, append, txn, reverse)
+                          == ReadStatus::LimitExceeded);
+        MDBXC_TEST_ASSERT(keys == expected);
+        MDBXC_TEST_ASSERT(budget.exhausted() && budget.usage().probes == 2 &&
+                          budget.usage().records == records && budget.usage().bytes == 4 * records);
+    };
+    ReadLimits probes = limits, records = limits, bytes_limit = limits;
+    probes.max_probes = 2;
+    records.max_records = 1;
+    bytes_limit.max_bytes = 7;
+    refused(probes, first + last, 2);
+    refused(records, first, 1);
+    refused(bytes_limit, first, 1);
+}
+
+void bounded_prefix_continuation(const std::shared_ptr<Connection>& conn) {
+    const std::string binary("\0\xff", 2);
+    {
+        auto write = conn->transaction();
+        ByteKV::create_only(conn, "pages", write, {{binary, "0"}, {binary + "1", "1"},
+            {"o:large", "oversize"}, {"p:1", "a"}, {"p:2", "b"}, {"q:large", "oversize"}});
+        write.commit();
+    }
+    Table ordinary(conn, "pages", MDBX_DB_DEFAULTS);
+    auto txn = conn->transaction(TransactionMode::READ_ONLY);
+    auto rows = ByteKV::open_existing(conn, "pages", txn);
+    prefix_pages(rows, txn, false);
+    prefix_pages(rows, txn, true);
+
+    std::string keys;
+    const auto append = [&keys](MappedBytes key, MappedBytes) { keys += copy(key); return true; };
+    ReadBudget budget(ReadLimits{});
+    const auto try_scan = [&rows, &budget, &append, &txn](MappedBytes prefix, MappedBytes from) {
+        return rows.scan_prefix(prefix, from, budget, append, txn);
+    };
+    // Check bounded inputs before comparing data, even if the last byte differs.
+    const std::string oversized(1024 * 1024, 'x');
+    std::string candidate = oversized;
+    for (char last : {'x', 'y'}) {
+        candidate.back() = last;
+        ReadLimits limits;
+        limits.max_key_bytes = 16;
+        ReadBudget capped(limits);
+        MDBXC_TEST_ASSERT(rows.scan_prefix(bytes(oversized), bytes(candidate), capped, append, txn)
+                          == ReadStatus::LimitExceeded);
+        MDBXC_TEST_ASSERT(capped.exhausted() && capped.usage().probes == 0 && keys.empty());
+        bool too_long = false;
+        try { try_scan(bytes(oversized), bytes(candidate)); }
+        catch (const std::length_error&) { too_long = true; }
+        MDBXC_TEST_ASSERT(too_long && !budget.exhausted() && budget.usage().probes == 0 && keys.empty());
+    }
+    invalid([&try_scan] { try_scan(bytes("p:"), bytes("q:1")); });
+    invalid([&try_scan] { try_scan(bytes("p:"), bytes("p")); });
+    invalid([&try_scan] { try_scan(bytes("p:"), MappedBytes{}); });
+    invalid([&try_scan] { try_scan(MappedBytes{nullptr, 1}, bytes("p:1")); });
+    invalid([&try_scan] { try_scan(bytes("p:"), MappedBytes{nullptr, 3}); });
+    {
+        Config config;
+        config.pathname = "data/foreign-prefix.mdbx";
+        const auto other = Connection::create(config);
+        auto foreign = other->transaction(TransactionMode::READ_ONLY);
+        MDBXC_TEST_ASSERT(rows.scan_prefix(bytes("p:"), bytes("p:1"), budget, append, foreign)
+                          == ReadStatus::InvalidTransaction);
+    }
+    MDBXC_TEST_ASSERT(ordinary.scan_prefix(bytes("p:"), bytes("p:1"), budget, append, txn)
+                      == ReadStatus::IncompatibleTable);
+    MDBXC_TEST_ASSERT(keys.empty() && budget.usage().probes == 0 && !budget.exhausted());
+    MDBXC_TEST_ASSERT(try_scan(bytes(binary), bytes(binary)) == ReadStatus::Complete);
+    MDBXC_TEST_ASSERT(keys == binary + binary + "1");
+    keys.clear();
+    MDBXC_TEST_ASSERT(rows.scan_prefix(bytes(binary), bytes(binary), budget, append, txn, false, true)
+                      == ReadStatus::Complete);
+    MDBXC_TEST_ASSERT(keys == binary + "1");
+    for (bool reverse : {false, true}) {
+        std::string expected;
+        const auto collect = [&expected](MappedBytes key, MappedBytes) { expected += copy(key); return true; };
+        keys.clear();
+        MDBXC_TEST_ASSERT(rows.scan_from({}, budget, collect, txn, reverse) == ReadStatus::Complete);
+        MDBXC_TEST_ASSERT(rows.scan_prefix({}, {}, budget, append, txn, reverse) == ReadStatus::Complete);
+        MDBXC_TEST_ASSERT(keys == expected);
+        MDBXC_TEST_ASSERT(reverse ? keys.empty() : !keys.empty());
+    }
+
+    ReadLimits cap;
+    cap.max_key_bytes = 2;
+    ReadBudget tight(cap);
+    MDBXC_TEST_ASSERT(rows.scan_prefix(bytes("p:"), bytes("p:1"), tight, append, txn) == ReadStatus::LimitExceeded);
+    MDBXC_TEST_ASSERT(tight.exhausted() && tight.usage().probes == 0);
+    MDBXC_TEST_ASSERT(rows.scan_prefix(bytes("p:"), {}, tight, append, txn) == ReadStatus::LimitExceeded);
+    txn.commit();
+    MDBXC_TEST_ASSERT(try_scan(bytes("p:"), bytes("p:1")) == ReadStatus::InvalidTransaction);
+    MDBXC_TEST_ASSERT(try_scan(bytes("p:"), {}) == ReadStatus::InvalidTransaction);
+
+    auto write = conn->transaction();
+    MDBXC_TEST_ASSERT(rows.insert_bytes(bytes("p:3"), bytes("c"), write));
+    keys.clear();
+    MDBXC_TEST_ASSERT(rows.scan_prefix(bytes("p:"), bytes("p:2"), budget, append, write, false, true)
+                      == ReadStatus::Complete);
+    MDBXC_TEST_ASSERT(keys == "p:3");
+    write.rollback();
+    txn.begin();
+    keys.clear();
+    MDBXC_TEST_ASSERT(rows.scan_prefix(bytes("p:"), bytes("p:2"), budget, append, txn, false, true)
+                      == ReadStatus::Complete);
+    MDBXC_TEST_ASSERT(keys.empty());
+}
+
 int reverse_order(const MDBX_val* left, const MDBX_val* right) noexcept {
     return mdbx_get_keycmp(MDBX_DB_DEFAULTS)(right, left);
 }
@@ -284,8 +453,15 @@ void custom_after_failed_create(const std::shared_ptr<Connection>& conn, const s
         ReadBudget budget(ReadLimits{});
         std::string keys;
         const auto append = [&keys](MappedBytes k, MappedBytes) { keys += copy(k); return true; };
+        MDBXC_TEST_ASSERT(ordinary.scan_prefix(bytes("a"), bytes("a"), budget, append, read, reverse)
+                          == ReadStatus::IncompatibleTable);
+        MDBXC_TEST_ASSERT(!budget.exhausted() && budget.usage().probes == 0 && keys.empty());
         MDBXC_TEST_ASSERT(ordinary.scan_prefix(bytes("a"), budget, append, read, reverse) == ReadStatus::Complete);
         MDBXC_TEST_ASSERT(keys == "a" && budget.usage().probes == 3);
+        keys.clear();
+        MDBXC_TEST_ASSERT(ordinary.scan_prefix({}, bytes("b"), budget, append, read, reverse)
+                          == ReadStatus::Complete);
+        MDBXC_TEST_ASSERT(keys == (reverse ? "b" : "ba"));
     }
     MDBXC_TEST_ASSERT(ordinary.at("a", read) == "1");
     char a = 'a', b = 'b';
@@ -415,12 +591,20 @@ void shared_wrapper(const std::shared_ptr<Connection>& conn) {
         return true;
     };
     MDBXC_TEST_ASSERT(rows.scan_prefix(bytes("m"), budget, visit, read) == ReadStatus::Complete);
+    std::string tail;
+    const auto collect = [&tail](MappedBytes key, MappedBytes) { tail += copy(key); return true; };
+    MDBXC_TEST_ASSERT(rows.scan_prefix(bytes("m"), bytes("marker"), budget, collect, read, false, true)
+                      == ReadStatus::Complete);
+    MDBXC_TEST_ASSERT(tail.empty());
     MDBXC_TEST_ASSERT(rows.at("marker", read) == "v1" && !rows.contains("more", read));
     check_mirror("v1");
     MDBXC_TEST_ASSERT(ids.count(read) == 1 && !ids.contains(2, read));
     read.commit();
     read.begin();
     MDBXC_TEST_ASSERT(rows.at("marker", read) == "v2" && rows.at("more", read) == "new");
+    MDBXC_TEST_ASSERT(rows.scan_prefix(bytes("m"), bytes("marker"), budget, collect, read, false, true)
+                      == ReadStatus::Complete);
+    MDBXC_TEST_ASSERT(tail == "more");
     check_mirror("v2");
     std::vector<std::uint64_t> keys;
     MDBXC_TEST_ASSERT(ids.for_each_range(1, 2, [&keys](std::uint64_t key) {
@@ -616,6 +800,7 @@ int main() {
         const auto conn = mdbxc::Connection::create(config);
         publication(conn);
         seek(conn);
+        bounded_prefix_continuation(conn);
         aliases(conn);
         provenance(conn);
         committed_profile(conn);

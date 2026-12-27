@@ -445,14 +445,68 @@ read.commit();
 - Each probe includes hits, misses or boundary lookahead. Every in-range
   row consumes physical key + value bytes and one record before filtering.
   Point reads also charge the stored key, even if a comparator equates it
-  to a shorter query. Prefix scans charge every visited row. The first
-  over-limit row consumes a probe but is neither delivered nor decoded;
+  to a shorter query. Full-filter prefix scans charge every visited row,
+  including nonmatches. Strict byte-prefix scans stop before charging the
+  first row outside the prefix. The first over-limit row consumes a probe
+  but is neither delivered nor decoded;
   `LimitExceeded` is sticky. All limits default to unlimited, zero is literal.
   Decoder counters cover owning decode attempts, not user callback work.
   Physical limits do not bound custom key encoding or decoded graphs.
 - Invalid guards and incompatible layouts have explicit statuses. Built-in
   decoder runtime errors are `MalformedValue`. Storage failures remain
   `MdbxException`; allocation and visitor failures propagate.
+
+### Paginating a byte prefix
+
+Use a `KeyValueTable<std::string, std::string>` obtained with
+[`open_existing`](#atomic-setup-and-strict-reopen). Keep the wrapper; pass a
+live transaction on each call. The same reader keeps the pages in one
+snapshot. A new transaction seeks in its own snapshot.
+
+For the first page call `rows.scan_prefix(view(prefix), budget, visit, read)`.
+To continue, pass the **full physical key** of the last processed row, not
+its suffix. Copy it before the callback returns. Keep that input separate
+from the new page:
+
+```cpp
+const auto view = [](const std::string& s) {
+    return mdbxc::MappedBytes{reinterpret_cast<const unsigned char*>(s.data()), s.size()};
+};
+const std::string prefix = "A:";
+const std::string previous = "A:2"; // last full key copied on the previous page
+std::vector<std::string> page;
+const auto visit = [&page](mdbxc::MappedBytes key, mdbxc::MappedBytes) {
+    page.emplace_back(reinterpret_cast<const char*>(key.data), key.size);
+    return page.size() < 64;
+};
+const auto status = rows.scan_prefix(view(prefix), view(previous), budget,
+                                     visit, read, false, true);
+```
+
+- `exclusive=true` skips an equal key, not the next key if the continuation
+  has disappeared. With `reverse=true` the scan seeks downwards. Both flags
+  default to false. An empty prefix behaves like `scan_from`; an empty
+  start key is a key, not a first-page marker.
+- Keep both input spans valid and unchanged until the call returns, including
+  during callbacks. Borrowed row views expire when each callback returns.
+- The continuation overload checks transaction and table admission, then a
+  previously exhausted budget. A null nonempty span or a start key shorter
+  than the prefix throws `std::invalid_argument`. A nonempty prefix on a
+  wrapper without verified byte order returns `IncompatibleTable`.
+- Before comparing bytes, a start key exceeding `max_key_bytes` exhausts the
+  budget and returns `LimitExceeded`. Otherwise a key exceeding the
+  environment limit throws `std::length_error`. Finally, a start key outside
+  the prefix throws `std::invalid_argument`. These checks use no probes.
+  The original overload without a start key can still filter the whole
+  table when byte order is unverified.
+- A boundary check consumes one probe, but a neighboring key or value is
+  never charged to the record or byte limits. The start key itself must fit
+  `max_key_bytes`. Use a shared budget to bound the entire operation.
+- `Complete` means the range ended, possibly with an empty page.
+  `Stopped` means the visitor stopped; another page is not guaranteed.
+  `LimitExceeded` is a refusal, not end of range. It can occur even after
+  the last matching row if no boundary probe is left. A refused budget
+  cannot be reused for a retry.
 
 ## HashedKeyValueStore
 

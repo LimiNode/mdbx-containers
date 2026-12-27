@@ -42,6 +42,11 @@
   transaction per thread.
 - To commit new `KeyValueTable` names and initial rows together, use
   [`create_only` and then `open_existing`](guides/table-api-guide.md#atomic-setup-and-strict-reopen).
+- To [page through one byte prefix](guides/table-api-guide.md#paginating-a-byte-prefix)
+  on a string map opened with `open_existing`, resume with
+  `scan_prefix(prefix, last_key, budget, visit, txn, false, true)`.
+  Pass the full physical key. Checking the boundary costs one probe but
+  no records or bytes from the next prefix.
 - A fixed, committed map or set may be shared only for the
   [qualified operations and conditions](guides/table-api-guide.md#sharing-a-committed-table).
   Otherwise prefer per-thread wrappers or external synchronization.

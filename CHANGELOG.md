@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+- Tables: resume a bounded `KeyValueTable<std::string, std::string>` prefix
+  scan from a full key in either direction. On a strict binding, the boundary
+  probe does not charge a neighboring row against record or byte limits.
 - Breaking C++ API: `Config` is no longer an aggregate. Replace positional
   lists and C++20 designated initializers with default construction and
   named assignments. This prevents a positional `read_only` option from
