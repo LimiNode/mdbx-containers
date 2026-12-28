@@ -36,6 +36,33 @@ int one_byte(const MDBX_val* left, const MDBX_val* right) noexcept {
            *static_cast<const unsigned char*>(right->iov_base);
 }
 
+void first_range_access(Table& table, const std::string& begin, const std::string& end) {
+    for (auto mode : {TransactionMode::READ_ONLY, TransactionMode::WRITABLE}) {
+        for (bool inverted : {false, true}) {
+            ReadLimits limits;
+            limits.max_probes = inverted ? 0 : 3;
+            ReadBudget budget(limits);
+            std::vector<std::string> seen;
+            const auto collect = [&seen](MappedBytes key, MappedBytes) {
+                seen.emplace_back(reinterpret_cast<const char*>(key.data), key.size);
+                return true;
+            };
+            auto txn = table.connection()->transaction(mode);
+            const auto status = table.for_each_range_view(inverted ? end : begin, inverted ? begin : end,
+                                                          budget, collect, txn);
+            MDBXC_TEST_ASSERT(status == ReadStatus::Complete && !budget.exhausted());
+            MDBXC_TEST_ASSERT(budget.usage().probes == limits.max_probes);
+            MDBXC_TEST_ASSERT(budget.usage().records == seen.size());
+            if (inverted) {
+                MDBXC_TEST_ASSERT(seen.empty() && budget.usage().bytes == 0);
+            } else {
+                MDBXC_TEST_ASSERT(seen.size() == 2 && seen.front() == begin && seen.back() == end);
+            }
+            txn.rollback();
+        }
+    }
+}
+
 void custom_comparators(const std::shared_ptr<mdbxc::Connection>& conn) {
     {
         auto write = conn->transaction();
@@ -62,6 +89,7 @@ void custom_comparators(const std::shared_ptr<mdbxc::Connection>& conn) {
     descending.insert("part:a", "a");
     descending.insert("part:b", "b");
     descending.insert("z", "z");
+    first_range_access(descending, "part:b", "part:a");
     std::string seen;
     const auto visit = [&seen](MappedBytes, MappedBytes value) {
         seen.append(reinterpret_cast<const char*>(value.data), value.size);
@@ -273,6 +301,7 @@ int main() {
         table.insert("p:1", "");
         table.insert("p:2", std::string("\0\xff", 2));
         table.insert("z", std::string(1024 * 1024, 'x'));
+        first_range_access(table, "p:1", "p:2");
         point(table);
         ranges(table);
         ownership(table, config);
