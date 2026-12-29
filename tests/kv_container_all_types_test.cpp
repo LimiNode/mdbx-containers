@@ -3,7 +3,6 @@
 #include <thread>
 #include <mutex>
 #include <condition_variable>
-#include <atomic>
 #include "test_assert.hpp"
 #include <chrono>
 #include <vector>
@@ -77,7 +76,6 @@ private:
     }
 };
 
-inline SyncOStream sync_cout() { return SyncOStream(std::cout); }
 inline SyncOStream sync_cerr() { return SyncOStream(std::cerr); }
 
 // ---- thread runner that captures exceptions ----
@@ -641,92 +639,80 @@ int main() {
     {
         mdbxc::KeyValueTable<int, ConcurrentStruct> kv(conn, "concurrent_test");
 
+        mdbxc::KeyValueTable<int, ConcurrentStruct> read_kv(conn, "concurrent_test");
         std::mutex mtx;
         std::condition_variable cv;
-        std::size_t epoch = 0;
-        std::size_t last_seen = 0;
-        std::atomic<bool> failed(false);
-        std::atomic<bool> done(false);
-        ConcurrentStruct written;
+        const int rounds = 1000;
+        int committed = 0;
+        int pinned = 0;
+        bool failed = false;
         std::exception_ptr w_ex, r_ex;
 
-        auto writer = make_thread_catching([&kv, &failed, &mtx, &written, &epoch, &cv, &done] {
+        auto cancel = [&mtx, &cv, &failed] {
+            std::lock_guard<std::mutex> lock(mtx);
+            failed = true;
+            cv.notify_all();
+        };
+        auto writer = make_thread_catching([&kv, &mtx, &cv, &committed, &pinned, &failed, &cancel] {
             try {
-                for (int i = 0; i < 1000; ++i) {
-                    if (failed) break;
-                    ConcurrentStruct w(i);
-                    {
-                        std::lock_guard<std::mutex> lock(mtx);
-                        kv.insert_or_assign(1, w);
-                        written = w;
-                        ++epoch;
+                for (int i = 1; i <= rounds; ++i) {
+                    std::unique_lock<std::mutex> lock(mtx);
+                    if (!cv.wait_for(lock, std::chrono::seconds(10), [&failed, &pinned, i] {
+                        return failed || pinned == i - 1;
+                    })) {
+                        throw std::runtime_error("writer timeout waiting for pinned reader");
                     }
+                    if (failed) return;
+                    lock.unlock();
+                    kv.insert_or_assign(1, ConcurrentStruct(i));
+                    lock.lock();
+                    committed = i;
                     cv.notify_one();
-                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 }
-                done.store(true, std::memory_order_release);
-                cv.notify_all();
-                sync_cout() << "[writer] done\n";
-            } catch (const std::exception& ex) {
-                sync_cerr() << "[error] writer: " << ex.what() << "\n";
-                failed = true;
-                done.store(true, std::memory_order_release);
-                cv.notify_all();
             } catch (...) {
-                sync_cerr() << "[error] writer: unknown\n";
-                failed = true;
-                done.store(true, std::memory_order_release);
-                cv.notify_all();
+                cancel();
+                throw;
             }
         }, w_ex);
 
-        auto reader = make_thread_catching([&mtx, &cv, &epoch, &last_seen, &done, &failed, &written, &kv] {
+        auto reader = make_thread_catching([&conn, &read_kv, &mtx, &cv, &committed, &pinned, &failed, &cancel] {
             try {
-                for (;;) {
+                for (int i = 1; i <= rounds; ++i) {
                     std::unique_lock<std::mutex> lock(mtx);
-                    bool ok = cv.wait_for(lock, std::chrono::seconds(2), [&epoch, &last_seen, &done] {
-                        return epoch > last_seen || done.load(std::memory_order_acquire);
-                    });
-                    if (!ok) {
-                        sync_cerr() << "[error] reader timeout (epoch=" << epoch
-                                    << ", last_seen=" << last_seen << ")\n";
-                        failed = true;
-                        break;
+                    if (!cv.wait_for(lock, std::chrono::seconds(10), [&failed, &committed, i] {
+                        return failed || committed == i;
+                    })) {
+                        throw std::runtime_error("reader timeout waiting for commit");
                     }
-                    if (done.load(std::memory_order_acquire) && epoch == last_seen) {
-                        break;
+                    if (failed) return;
+                    const ConcurrentStruct expected(committed);
+                    auto read = conn->transaction(mdbxc::TransactionMode::READ_ONLY);
+                    pinned = i;
+                    cv.notify_one();
+                    // Force a newer commit before reading from this snapshot.
+                    // The last iteration verifies the final state in a fresh reader.
+                    if (i < rounds && !cv.wait_for(lock, std::chrono::seconds(10), [&failed, &committed, i] {
+                        return failed || committed == i + 1;
+                    })) {
+                        throw std::runtime_error("reader timeout waiting for concurrent commit");
                     }
-                    last_seen = epoch;
-                    ConcurrentStruct expected = written;
+                    if (failed) return;
                     lock.unlock();
 
 #                   if __cplusplus >= 201703L
-                    auto val = kv.find(1);
+                    const auto val = read_kv.find(1, read);
                     if (!val || *val != expected) {
-                        sync_cerr() << "[error] mismatch: got "
-                                    << (val ? val->value : -1)
-                                    << ", expected " << expected.value << "\n";
-                        failed = true;
-                        break;
-                    }
 #                   else
-                    auto val = kv.find_compat(1);
+                    const auto val = read_kv.find_compat(1, read);
                     if (!val.first || val.second != expected) {
-                        sync_cerr() << "[error] mismatch: got "
-                                    << val.second.value
-                                    << ", expected " << expected.value << "\n";
-                        failed = true;
-                        break;
-                    }
 #                   endif
+                        sync_cerr() << "[error] snapshot mismatch at commit " << expected.value << "\n";
+                        throw std::runtime_error("reader snapshot mismatch");
+                    }
                 }
-                sync_cout() << "[reader] done\n";
-            } catch (const std::exception& ex) {
-                sync_cerr() << "[error] reader: " << ex.what() << "\n";
-                failed = true;
             } catch (...) {
-                sync_cerr() << "[error] reader: unknown\n";
-                failed = true;
+                cancel();
+                throw;
             }
         }, r_ex);
 
