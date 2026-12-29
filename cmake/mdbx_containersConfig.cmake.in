@@ -1,10 +1,14 @@
 # Config file for mdbx_containers
 @PACKAGE_INIT@
 
+set(mdbx_containers_VERSION_STRING "@MDBXC_VERSION_STRING@")
+set(mdbx_containers_VERSION_SUFFIX "@MDBXC_VERSION_SUFFIX@")
+
 # Public include dir of the package
 set(mdbx_containers_INCLUDE_DIRS "@PACKAGE__PKG_INCLUDE_INSTALL_DIR@")
 
 include(CMakeFindDependencyMacro)
+find_dependency(Threads)
 find_package(MDBX CONFIG QUIET)
 if(NOT MDBX_FOUND)
     find_dependency(mdbx CONFIG)

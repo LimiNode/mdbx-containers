@@ -7,6 +7,36 @@
 - libmdbx, provided through `MDBXC_DEPS_MODE`.
 - Windows users should use MinGW-w64 or Clang; MSVC is not supported yet.
 
+## Release channels
+
+Use an exact release tag on `stable` for production. `main` is development,
+possibly alpha or beta. Pin the full reviewed commit and use a separate
+install prefix per revision. In particular, `2.0.0-dev` is **not** release
+`2.0.0`. The numeric CMake project version is not a release identifier.
+
+Development packages intentionally reject versioned requests (including
+ranges and `EXACT`) and unpinned prefix discovery. A cached
+`mdbx_containers_DIR` is not consent to switch from stable to development.
+For an installed development build, opt in **and** name its directory:
+
+```sh
+cmake -S consumer -B tmp/consumer \
+  -DMDBXC_ALLOW_PRERELEASE=ON \
+  -Dmdbx_containers_DIR=/opt/pinned-build/lib/cmake/mdbx_containers \
+  -DCMAKE_PREFIX_PATH=/opt/libmdbx
+```
+
+Use `find_package(mdbx_containers CONFIG REQUIRED)` without a version and
+link `mdbx_containers::mdbx_containers`. Inspect
+`mdbx_containers_VERSION_STRING` and `mdbx_containers_CONFIG`; CMake may
+otherwise select another installed package when a path is missing. Use
+a fresh build directory when changing pins. Both command-line settings
+persist in the CMake cache. For a project-local opt-in, use
+`set(MDBXC_ALLOW_PRERELEASE ON)` before `find_package` instead of caching
+the flag. Do not reuse a mutable prefix: consent enables a channel, it
+does not verify a commit or [stored key format](numeric-key-compatibility.md).
+Rebuild all consumers. See [release readiness](../RELEASE_READINESS.md).
+
 ## CMake Options
 
 All project options use the `MDBXC_` prefix.
@@ -53,6 +83,11 @@ The returned targets are `mdbx_containers::simple_web_http_transport`,
 `mdbx_containers::kurlyk_http_transport`. They enable `MDBXC_SYNC_ENABLED`,
 link `mdbx_containers::mdbx_containers`, fetch or find the optional backend
 dependencies, and propagate the matching `MDBXC_HAS_*_TRANSPORT` macro.
+
+The build-tree and installed `mdbx_containers::mdbx_containers` targets
+propagate `Threads::Threads` for the public C++ headers, even with Sync off.
+If you bypass the target, supply your toolchain's threading flags yourself;
+do not rely on the native MDBX provider to supply them.
 
 Installed `mdbx-containers` packages first look for `MDBXConfig.cmake` and then
 fall back to lowercase `mdbxConfig.cmake`. The installed config normalizes

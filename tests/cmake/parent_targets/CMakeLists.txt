@@ -53,6 +53,12 @@ if(NOT TARGET mdbx_containers::mdbx_containers)
     message(FATAL_ERROR "mdbx_containers::mdbx_containers target was not created")
 endif()
 
+# The parent's MDBX target may not link a threading runtime.
+get_target_property(links mdbx_containers::mdbx_containers INTERFACE_LINK_LIBRARIES)
+if(NOT "Threads::Threads" IN_LIST links)
+    message(FATAL_ERROR "Build target must supply its own thread dependency")
+endif()
+
 if(NOT TARGET mdbx::mdbx)
     message(FATAL_ERROR "Canonical mdbx::mdbx target was not created")
 endif()

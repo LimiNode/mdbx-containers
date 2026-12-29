@@ -1,5 +1,10 @@
 cmake_minimum_required(VERSION 3.18)
-project(mdbx_containers VERSION 1.0.2 LANGUAGES CXX)
+project(mdbx_containers VERSION 2.0.0 LANGUAGES CXX)
+
+# CMake's project version must be numeric. This is source metadata, not
+# a build option: only a release change on stable clears the suffix.
+set(MDBXC_VERSION_SUFFIX "-dev")
+set(MDBXC_VERSION_STRING "${PROJECT_VERSION}${MDBXC_VERSION_SUFFIX}")
 
 include(CheckCXXCompilerFlag)
 include(CheckLinkerFlag)
@@ -184,6 +189,9 @@ endif()
 set(_PKG_TARGET mdbx_containers)
 set(_PKG_EXPORT_TARGET mdbx_containers_export)
 
+# The public headers use threading primitives independently of libmdbx.
+find_package(Threads REQUIRED)
+
 add_library(${_PKG_TARGET} INTERFACE)
 target_include_directories(${_PKG_TARGET} INTERFACE
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -199,6 +207,7 @@ endif()
 target_link_libraries(${_PKG_TARGET} INTERFACE
     $<BUILD_INTERFACE:${_MDBXC_BUILD_MDBX_TARGET}>
     $<INSTALL_INTERFACE:mdbx::mdbx>
+    Threads::Threads
 )
 
 # Namespace alias for consumers
@@ -215,6 +224,7 @@ target_include_directories(${_PKG_EXPORT_TARGET} INTERFACE
 target_compile_features(${_PKG_EXPORT_TARGET} INTERFACE cxx_std_11)
 target_link_libraries(${_PKG_EXPORT_TARGET} INTERFACE
     $<INSTALL_INTERFACE:$<1:mdbx::mdbx>>
+    Threads::Threads
 )
 if(WIN32)
     # Snapshot session IDs use the Windows system RNG in header-only sync code.
@@ -696,11 +706,16 @@ configure_package_config_file(
     NO_CHECK_REQUIRED_COMPONENTS_MACRO
 )
 
-write_basic_package_version_file(
-    ${CMAKE_CURRENT_BINARY_DIR}/mdbx_containersConfigVersion.cmake
-    VERSION ${PROJECT_VERSION}
-    COMPATIBILITY SameMajorVersion
-)
+if(MDBXC_VERSION_SUFFIX)
+    configure_file(cmake/prerelease-version.cmake.in
+        "${CMAKE_CURRENT_BINARY_DIR}/mdbx_containersConfigVersion.cmake" @ONLY)
+else()
+    write_basic_package_version_file(
+        "${CMAKE_CURRENT_BINARY_DIR}/mdbx_containersConfigVersion.cmake"
+        VERSION ${PROJECT_VERSION}
+        COMPATIBILITY SameMajorVersion
+    )
+endif()
 
 install(EXPORT mdbx_containersTargets
     FILE mdbx_containersTargets.cmake
