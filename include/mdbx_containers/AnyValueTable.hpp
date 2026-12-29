@@ -372,6 +372,8 @@ namespace mdbxc {
             MDBX_val raw_val = serialize_value(value, sc_value);
             MDBX_val db_val = wrap_with_type_tag<T>(raw_val, sc_tagged_value);
             MDBX_put_flags_t flags = upsert ? MDBX_UPSERT : MDBX_NOOVERWRITE;
+            SerializeScratch owner;
+            if (!m_builtin_order && upsert) dbi_detail::preserve_key(txn, m_dbi, db_key, owner);
             int rc = mdbx_put(txn, m_dbi, &db_key, &db_val, flags);
             if (!upsert && rc == MDBX_KEYEXIST) {
                 return false;

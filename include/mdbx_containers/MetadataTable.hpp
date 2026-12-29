@@ -612,6 +612,8 @@ namespace mdbxc {
             MDBX_val db_value;
             db_value.iov_base = encoded.data();
             db_value.iov_len = encoded.size();
+            SerializeScratch owner;
+            if (!m_builtin_order) dbi_detail::preserve_key(txn, m_dbi, db_key, owner);
             check_mdbx(mdbx_put(txn, m_dbi, &db_key, &db_value, MDBX_UPSERT),
                        "Failed to write metadata value");
 #       if MDBXC_SYNC_ENABLED
@@ -651,6 +653,8 @@ namespace mdbxc {
         bool db_erase(const std::string& key, MDBX_txn* txn) {
             SerializeScratch key_scratch;
             MDBX_val db_key = make_key(key, key_scratch);
+            SerializeScratch owner;
+            if (!m_builtin_order) dbi_detail::preserve_key(txn, m_dbi, db_key, owner);
             const int rc = mdbx_del(txn, m_dbi, &db_key, nullptr);
             if (rc == MDBX_NOTFOUND) {
                 return false;

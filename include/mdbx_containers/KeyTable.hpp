@@ -1249,6 +1249,8 @@ namespace mdbxc {
         bool db_erase(const KeyT& key, MDBX_txn* txn) {
             SerializeScratch sc_key;
             MDBX_val db_key = serialize_key<Options::safe_integer_key>(key, sc_key);
+            SerializeScratch owner;
+            if (!m_builtin_order) dbi_detail::preserve_key(txn, m_dbi, db_key, owner);
             int rc = mdbx_del(txn, m_dbi, &db_key, nullptr);
             if (rc == MDBX_SUCCESS) {
 #               if MDBXC_SYNC_ENABLED

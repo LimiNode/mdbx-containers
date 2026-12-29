@@ -580,18 +580,20 @@ namespace mdbxc {
             return std::memcmp(stored_raw.iov_base, raw_value.iov_base, stored_raw.iov_len) == 0;
         }
 
-        std::uint64_t next_order(const KeyT& key, MDBX_txn* txn) const {
+        std::uint64_t next_order(MDBX_val& key, SerializeScratch& owner, MDBX_txn* txn) const {
             CursorGuard cursor;
             check_mdbx(mdbx_cursor_open(txn, m_dbi, cursor.out()), "Failed to open MDBX cursor");
 
-            SerializeScratch sc_key;
-            MDBX_val db_key = serialize_key<Options::safe_integer_key>(key, sc_key);
+            MDBX_val db_key = key;
             MDBX_val db_val;
             int rc = mdbx_cursor_get(cursor.get(), &db_key, &db_val, MDBX_SET_KEY);
             if (rc == MDBX_NOTFOUND) {
                 return 0;
             }
             check_mdbx(rc, "Failed to seek key");
+            if (!m_builtin_order && (key.iov_len != db_key.iov_len ||
+                (key.iov_len && std::memcmp(key.iov_base, db_key.iov_base, key.iov_len) != 0)))
+                key = dbi_detail::own_key(db_key, owner);
             rc = mdbx_cursor_get(cursor.get(), &db_key, &db_val, MDBX_LAST_DUP);
             check_mdbx(rc, "Failed to seek last ordered value");
             const std::uint64_t last = decode_order(db_val);
@@ -652,8 +654,8 @@ namespace mdbxc {
         void db_append_one(const KeyT& key, const ValueT& value, MDBX_txn* txn) {
             SerializeScratch sc_key;
             SerializeScratch sc_value;
-            const std::uint64_t order = next_order(key, txn);
             MDBX_val db_key = serialize_key<Options::safe_integer_key>(key, sc_key);
+            const std::uint64_t order = next_order(db_key, sc_key, txn);
             MDBX_val db_val = make_stored_value(order, value, sc_value);
             check_dupsort_value_size(db_val);
             check_mdbx(mdbx_put(txn, m_dbi, &db_key, &db_val, MDBX_UPSERT),

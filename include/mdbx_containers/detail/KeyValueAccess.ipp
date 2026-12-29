@@ -251,6 +251,7 @@
                 }
             }
             m_strict_order = true;
+            m_builtin_order = true;
         }
 
         static void require_string_codec() {
@@ -293,6 +294,9 @@
         static bool put_entry(const BaseTable& table, MDBX_val k, MDBX_val v,
                               MDBX_put_flags_t flags, MDBX_txn* txn) {
             // Strict calls preflight before mutation. Ordinary no-ops must not invalidate the writer.
+            SerializeScratch owner;
+            if (!table.m_builtin_order && flags != MDBX_NOOVERWRITE)
+                dbi_detail::preserve_key(txn, table.m_dbi, k, owner);
             const int rc = mdbx_put(txn, table.m_dbi, &k, &v, flags);
             if ((rc == MDBX_KEYEXIST && flags == MDBX_NOOVERWRITE) ||
                 (rc == MDBX_NOTFOUND && flags == MDBX_CURRENT)) return false;
@@ -303,6 +307,8 @@
             return true;
         }
         static bool erase_entry(const BaseTable& table, MDBX_val k, MDBX_txn* txn) {
+            SerializeScratch owner;
+            if (!table.m_builtin_order) dbi_detail::preserve_key(txn, table.m_dbi, k, owner);
             const int rc = mdbx_del(txn, table.m_dbi, &k, nullptr);
             if (rc == MDBX_NOTFOUND) return false;
             check_mdbx(rc, "Failed key-value erase");

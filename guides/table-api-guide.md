@@ -356,6 +356,15 @@ Write methods:
   the source.
 - `clear()` removes all pairs.
 
+For comparison-equal keys the first stored physical key survives until
+deletion or clear. The last upsert supplies its value. This also applies
+within one batch and after a reentrant update callback. On an unverified
+order the writer looks up the current representative and owns its bytes
+through mutation and capture. A fresh built-in bind, a strict open or a
+tracked built-in binding avoids this extra lookup. Flags alone do not.
+Provision the same comparator before reopening a custom table on each
+peer. See [raw capture and replay](sync-table-coverage.md#supported-capture-contract).
+
 Read/meta methods:
 
 - `at(key)` returns a value or throws `std::out_of_range`.

@@ -2132,13 +2132,7 @@ namespace mdbxc {
             for (const auto& pair : container) {
                 MDBX_val db_key = serialize_key<Options::safe_integer_key>(pair.first, sc_key);
                 MDBX_val db_val = serialize_value(pair.second, sc_value);
-                check_mdbx(
-                    mdbx_put(txn_handle, m_dbi, &db_key, &db_val, MDBX_UPSERT),
-                    "Failed to write record"
-                );
-#               if MDBXC_SYNC_ENABLED
-                record_op_from_views(txn_handle, sync::ChangeOpType::Put, db_key, db_val);
-#               endif
+                put_entry(*this, db_key, db_val, MDBX_UPSERT, txn_handle);
             }
         }
         
@@ -2154,13 +2148,7 @@ namespace mdbxc {
             for (const auto& [key, value] : container) {
                 MDBX_val db_key = serialize_key<Options::safe_integer_key>(key, sc_key);
                 MDBX_val db_val = serialize_value(value, sc_value);
-                check_mdbx(
-                    mdbx_put(txn_handle, m_dbi, &db_key, &db_val, MDBX_UPSERT),
-                    "Failed to write record"
-                );
-#               if MDBXC_SYNC_ENABLED
-                record_op_from_views(txn_handle, sync::ChangeOpType::Put, db_key, db_val);
-#               endif
+                put_entry(*this, db_key, db_val, MDBX_UPSERT, txn_handle);
             }
 #           else
             for (typename std::vector<std::pair<KeyT, ValueT> >::const_iterator it = container.begin();
@@ -2169,13 +2157,7 @@ namespace mdbxc {
                 const ValueT& value = it->second;
                 MDBX_val db_key = serialize_key<Options::safe_integer_key>(key, sc_key);
                 MDBX_val db_val = serialize_value(value, sc_value);
-                check_mdbx(
-                    mdbx_put(txn_handle, m_dbi, &db_key, &db_val, MDBX_UPSERT),
-                    "Failed to write record"
-                );
-#               if MDBXC_SYNC_ENABLED
-                record_op_from_views(txn_handle, sync::ChangeOpType::Put, db_key, db_val);
-#               endif
+                put_entry(*this, db_key, db_val, MDBX_UPSERT, txn_handle);
             }
 #           endif
         }
@@ -2216,13 +2198,7 @@ namespace mdbxc {
                 MDBX_val db_key = serialize_key<Options::safe_integer_key>(pair.first, sc_key);
                 new_keys.insert(copy_serialized_key(db_key));
                 MDBX_val db_val = serialize_value(pair.second, sc_value);
-                check_mdbx(
-                    mdbx_put(txn_handle, m_dbi, &db_key, &db_val, MDBX_UPSERT),
-                    "Failed to write record"
-                );
-#               if MDBXC_SYNC_ENABLED
-                record_op_from_views(txn_handle, sync::ChangeOpType::Put, db_key, db_val);
-#               endif
+                put_entry(*this, db_key, db_val, MDBX_UPSERT, txn_handle);
             }
 
             // 2. Iterate over existing keys in the DB and remove the extras
@@ -2265,13 +2241,7 @@ namespace mdbxc {
                 MDBX_val db_key = serialize_key<Options::safe_integer_key>(key, sc_key);
                 new_keys.insert(copy_serialized_key(db_key));
                 MDBX_val db_val = serialize_value(value, sc_value);
-                check_mdbx(
-                    mdbx_put(txn_handle, m_dbi, &db_key, &db_val, MDBX_UPSERT),
-                    "Failed to write record"
-                );
-#               if MDBXC_SYNC_ENABLED
-                record_op_from_views(txn_handle, sync::ChangeOpType::Put, db_key, db_val);
-#               endif
+                put_entry(*this, db_key, db_val, MDBX_UPSERT, txn_handle);
             }
 
             // 2. Delete stale keys from DB

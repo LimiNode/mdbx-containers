@@ -65,6 +65,7 @@ namespace sync {
         LwwPolicyDisabled,        ///< A registered LWW DBI requires LastWriterWins policy.
         UnexpectedLwwRevision,    ///< A normal DBI received source-version metadata.
         ReceiverModeConflict,     ///< Full-global and selective raw apply were mixed.
+        PhysicalKeyMismatch,     ///< Destination stores a different comparison-equal key.
     };
 
     /// \brief Detailed result for callers that need conflict diagnostics.
@@ -125,6 +126,12 @@ namespace sync {
             std::uint64_t last_seq;
             bool has_last_seq;
         };
+
+        struct ApplyBinding {
+            MDBX_dbi dbi = 0;
+            bool builtin = false;
+        };
+        using ApplyCache = std::unordered_map<std::string, ApplyBinding>;
 
         struct FullSnapshotContinuation {
             std::size_t next_operation = 0u;
@@ -1553,7 +1560,8 @@ namespace sync {
         /// \details This is the diagnostic form of \c apply_batch(). It keeps
         /// the same write semantics while exposing whether a conflict was a
         /// sequence gap, an inconsistent batch schema, or a destination DBI
-        /// flag mismatch.
+        /// flag mismatch. Roll back on conflict. PhysicalKeyMismatch may
+        /// follow partial work and marks the caller's writer abort-only.
         ApplyOutcome apply_batch_ex(MDBX_txn* txn, const ChangeBatch& batch) {
             txn = checked_external_txn(txn, "SyncEngine::apply_batch_ex");
             ApplyOutcome outcome = make_apply_outcome(ApplyResult::Applied, batch, 0);
@@ -1588,7 +1596,7 @@ namespace sync {
             std::vector<BatchDbiFlags> batch_dbis;
             if (!collect_batch_dbi_flags(batch, batch_dbis, &outcome)) return outcome;
 
-            std::unordered_map<std::string, MDBX_dbi> dbi_cache;
+            ApplyCache dbi_cache;
             if (!preflight_batch_user_dbis(txn, batch_dbis, dbi_cache, &outcome)) {
                 return outcome;
             }
@@ -1611,11 +1619,17 @@ namespace sync {
             }
             for (std::size_t i = 0u; i < batch.ops.size(); ++i) {
                 const ChangeOp& op = batch.ops[i];
-                if (versioned_ops[i]) {
-                    apply_lww_one_op(txn, op, batch.origin_node_id,
-                                     batch.seq, dbi_cache, identity_index);
-                } else {
-                    apply_one_op(txn, op, dbi_cache);
+                const bool ok = versioned_ops[i]
+                    ? apply_lww_one_op(txn, op, batch.origin_node_id, batch.seq, dbi_cache, identity_index)
+                    : apply_one_op(txn, op, dbi_cache);
+                if (!ok) {
+                    // This conflict can depend on earlier operations in the
+                    // very same batch. A caller-owned writer must not commit.
+                    check_mdbx(mdbx_txn_break(txn), "Reject incompatible raw key");
+                    outcome.result = ApplyResult::Conflict;
+                    outcome.conflict_reason = ApplyConflictReason::PhysicalKeyMismatch;
+                    outcome.dbi_name = op.dbi_name;
+                    return outcome;
                 }
             }
             applied.set_last_applied_seq(txn, batch.origin_node_id, batch.seq);
@@ -1648,6 +1662,8 @@ namespace sync {
                     return "unexpected_lww_revision";
                 case ApplyConflictReason::ReceiverModeConflict:
                     return "receiver_mode_conflict";
+                case ApplyConflictReason::PhysicalKeyMismatch:
+                    return "physical_key_mismatch";
             }
             return "unknown";
         }
@@ -2002,7 +2018,7 @@ namespace sync {
                             SelectiveReplicationErrorCode::OutOfScopeOperation,
                             false);
                     }
-                    std::unordered_map<std::string, MDBX_dbi> dbi_cache;
+                    ApplyCache dbi_cache;
                     if (!preflight_batch_user_dbis(
                             txn.handle(), batch_dbis, dbi_cache, &preflight)) {
                         txn.rollback();
@@ -2015,7 +2031,11 @@ namespace sync {
                     }
                     for (std::size_t op_index = 0u;
                          op_index < raw.ops.size(); ++op_index) {
-                        apply_one_op(txn.handle(), raw.ops[op_index], dbi_cache);
+                        if (!apply_one_op(txn.handle(), raw.ops[op_index], dbi_cache)) {
+                            txn.rollback();
+                            return scoped_push_failure(out.scope_id, scoped_applied_sequence(out.scope_id),
+                                "physical_key_mismatch", SelectiveReplicationErrorCode::ScopeDescriptorMismatch, false);
+                        }
                         add_unique_dbi_name(
                             affected_dbi_names, raw.ops[op_index].dbi_name);
                     }
@@ -3787,9 +3807,10 @@ namespace sync {
                 }
                 const std::size_t applied_operations = session.operations.size();
 
-                std::unordered_map<std::string, MDBX_dbi> dbi_cache;
+                ApplyCache dbi_cache;
                 for (std::size_t i = 0u; i < session.operations.size(); ++i) {
-                    apply_one_op(txn.handle(), session.operations[i], dbi_cache);
+                    if (!apply_one_op(txn.handle(), session.operations[i], dbi_cache))
+                        throw std::runtime_error("Snapshot physical key mismatch");
                 }
 
                 if (session.replacement_scope ==
@@ -4015,8 +4036,8 @@ namespace sync {
                 }
                 message += ", mdbx_error_code=" +
                            std::to_string(outcome.mdbx_error_code) + ")";
-            } else if (outcome.conflict_reason ==
-                       ApplyConflictReason::ReservedDbiName) {
+            } else if (outcome.conflict_reason == ApplyConflictReason::ReservedDbiName ||
+                       outcome.conflict_reason == ApplyConflictReason::PhysicalKeyMismatch) {
                 message += " (dbi='" + outcome.dbi_name + "')";
             }
             return message;
@@ -4243,7 +4264,7 @@ namespace sync {
                                     const std::string& name,
                                     std::uint32_t dbi_flags,
                                     MDBX_dbi& dbi,
-                                    int& error_code) const {
+                                    int& error_code, bool* builtin = nullptr) const {
             error_code = MDBX_SUCCESS;
             const std::uint32_t open_dbi_flags = persistent_dbi_flags(dbi_flags);
             const auto existing = dbi_detail::lookup_named_dbi(txn, name);
@@ -4260,7 +4281,7 @@ namespace sync {
                 error_code = MDBX_INCOMPATIBLE;
                 return false;
             }
-            const int rc = m_conn->open_sync_user_dbi(txn, name, existing.flags, dbi);
+            const int rc = m_conn->open_sync_user_dbi(txn, name, existing.flags, dbi, builtin);
             if (rc == MDBX_INCOMPATIBLE || rc == MDBX_EINVAL) {
                 dbi = 0;
                 error_code = rc;
@@ -4286,13 +4307,14 @@ namespace sync {
 
         bool preflight_batch_user_dbis(MDBX_txn* txn,
                                        const std::vector<BatchDbiFlags>& dbis,
-                                       std::unordered_map<std::string, MDBX_dbi>& cache,
+                                       ApplyCache& cache,
                                        ApplyOutcome* outcome) const {
             for (std::vector<BatchDbiFlags>::const_iterator it = dbis.begin();
                  it != dbis.end(); ++it) {
                 MDBX_dbi dbi = 0;
                 int error_code = MDBX_SUCCESS;
-                if (!open_existing_user_dbi(txn, it->name, it->flags, dbi, error_code)) {
+                ApplyBinding binding;
+                if (!open_existing_user_dbi(txn, it->name, it->flags, dbi, error_code, &binding.builtin)) {
                     if (outcome != nullptr) {
                         outcome->result = ApplyResult::Conflict;
                         outcome->conflict_reason =
@@ -4308,7 +4330,8 @@ namespace sync {
                     return false;
                 }
                 if (dbi != 0) {
-                    cache[it->name] = dbi;
+                    binding.dbi = dbi;
+                    cache[it->name] = binding;
                 }
             }
             return true;
@@ -4664,19 +4687,19 @@ namespace sync {
             return cur;
         }
 
-        MDBX_dbi resolve_user_dbi(MDBX_txn* txn,
+        ApplyBinding resolve_user_dbi(MDBX_txn* txn,
                                   const std::string& name,
                                   std::uint32_t dbi_flags,
-                                  std::unordered_map<std::string, MDBX_dbi>& cache) const {
+                                  ApplyCache& cache) const {
             auto it = cache.find(name);
-            if (it != cache.end() && it->second != 0) {
+            if (it != cache.end()) {
                 return it->second;
             }
-            MDBX_dbi dbi = 0;
+            ApplyBinding binding;
             const std::uint32_t open_dbi_flags = persistent_dbi_flags(dbi_flags);
             const MDBX_db_flags_t open_flags = static_cast<MDBX_db_flags_t>(
                 open_dbi_flags | static_cast<std::uint32_t>(MDBX_CREATE));
-            int rc = m_conn->open_sync_user_dbi(txn, name, open_flags, dbi);
+            int rc = m_conn->open_sync_user_dbi(txn, name, open_flags, binding.dbi, &binding.builtin);
             if (rc == MDBX_INCOMPATIBLE &&
                 (open_dbi_flags & static_cast<std::uint32_t>(MDBX_INTEGERKEY)) == 0) {
                 // Compatibility path for batches produced before dbi_flags
@@ -4685,29 +4708,29 @@ namespace sync {
                 const MDBX_db_flags_t integer_flags = static_cast<MDBX_db_flags_t>(
                     static_cast<std::uint32_t>(open_flags) |
                     static_cast<std::uint32_t>(MDBX_INTEGERKEY));
-                rc = m_conn->open_sync_user_dbi(txn, name, integer_flags, dbi);
+                rc = m_conn->open_sync_user_dbi(txn, name, integer_flags, binding.dbi, &binding.builtin);
             }
             check_mdbx(rc, "SyncEngine: failed to open user DBI '" + name + "'");
-            cache[name] = dbi;
-            return dbi;
+            cache[name] = binding;
+            return binding;
         }
 
-        void apply_lww_one_op(
+        bool apply_lww_one_op(
                 MDBX_txn* txn,
                 const ChangeOp& op,
                 const NodeId& origin,
                 std::uint64_t sequence,
-                std::unordered_map<std::string, MDBX_dbi>& cache,
+                ApplyCache& cache,
                 IdentityIndexStore& identity_index) const {
             IdentityIndexValue current;
             if (identity_index.get(txn, op.dbi_name, op.storage_key, current)) {
-                if (op.revision_key < current.revision_key) return;
+                if (op.revision_key < current.revision_key) return true;
                 if (op.revision_key == current.revision_key &&
                     compare_node_id(origin, current.origin_node_id) <= 0) {
-                    return;
+                    return true;
                 }
             }
-            apply_one_op(txn, op, cache);
+            if (!apply_one_op(txn, op, cache)) return false;
             IdentityIndexValue marker;
             marker.storage_key = op.storage_key;
             marker.origin_node_id = origin;
@@ -4718,6 +4741,7 @@ namespace sync {
             } else {
                 identity_index.put(txn, op.dbi_name, op.storage_key, marker);
             }
+            return true;
         }
 
         bool validate_versioned_dbi_batch(
@@ -4780,38 +4804,38 @@ namespace sync {
             return true;
         }
 
-        void apply_one_op(MDBX_txn* txn,
+        bool apply_one_op(MDBX_txn* txn,
                           const ChangeOp& op,
-                          std::unordered_map<std::string, MDBX_dbi>& cache) const {
-            MDBX_dbi dbi = resolve_user_dbi(txn, op.dbi_name, op.dbi_flags, cache);
+                          ApplyCache& cache) const {
+            const auto binding = resolve_user_dbi(txn, op.dbi_name, op.dbi_flags, cache);
+            const auto dbi = binding.dbi;
+            MDBX_val k = SerializeScratch::view(op.storage_key.data(), op.storage_key.size());
+            if (!binding.builtin && op.op_type != ChangeOpType::ClearTable) {
+                MDBX_val stored;
+                if (dbi_detail::different_representative(txn, dbi, k, stored)) return false;
+            }
             switch (op.op_type) {
                 case ChangeOpType::Put: {
-                    MDBX_val k = { op.storage_key.empty() ? nullptr
-                                                           : const_cast<std::uint8_t*>(op.storage_key.data()),
-                                   op.storage_key.size() };
                     MDBX_val v = { op.value.empty() ? nullptr
                                                      : const_cast<std::uint8_t*>(op.value.data()),
                                    op.value.size() };
                     check_mdbx(mdbx_put(txn, dbi, &k, &v, MDBX_UPSERT),
                                "SyncEngine: mdbx_put failed for DBI '" + op.dbi_name + "'");
-                    return;
+                    return true;
                 }
                 case ChangeOpType::Delete: {
-                    MDBX_val k = { op.storage_key.empty() ? nullptr
-                                                           : const_cast<std::uint8_t*>(op.storage_key.data()),
-                                   op.storage_key.size() };
                     const int rc = mdbx_del(txn, dbi, &k, nullptr);
                     if (rc != MDBX_SUCCESS && rc != MDBX_NOTFOUND) {
                         check_mdbx(rc, "SyncEngine: mdbx_del failed for DBI '" + op.dbi_name + "'");
                     }
                     // Delete and clear keep the DBI alive. Reopening an empty table with
                     // legacy flags can silently replace its preflighted integer order.
-                    return;
+                    return true;
                 }
                 case ChangeOpType::ClearTable: {
                     check_mdbx(mdbx_drop(txn, dbi, 0),
                                "SyncEngine: mdbx_drop failed for DBI '" + op.dbi_name + "'");
-                    return;
+                    return true;
                 }
             }
             throw std::logic_error("SyncEngine: unknown ChangeOpType");

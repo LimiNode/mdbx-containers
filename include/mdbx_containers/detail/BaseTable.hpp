@@ -72,16 +72,19 @@ namespace mdbxc {
             );
             m_generation = m_connection->environment_generation();
             if (m_connection->m_config->track_table_bindings) {
-                m_connection->bind_table(m_name, txn, open_flags, false, m_dbi);
+                m_connection->bind_table(m_name, txn, open_flags, false, m_dbi, &m_builtin_order);
             } else {
                 check_mdbx(mdbx_dbi_open(txn.handle(), m_name.c_str(), open_flags, &m_dbi),
                            "Failed to open table");
             }
-            unsigned dbi_flags = 0;
+            unsigned dbi_flags = 0, state = 0;
             check_mdbx(
-                mdbx_dbi_flags(txn.handle(), m_dbi, &dbi_flags),
+                mdbx_dbi_flags_ex(txn.handle(), m_dbi, &dbi_flags, &state),
                 "Failed to read table flags"
             );
+            // This constructor owns the entire transaction. Only a fresh
+            // default bind or tracked provenance proves the active comparator.
+            if (state & MDBX_DBI_FRESH) m_builtin_order = true;
             m_dbi_flags = static_cast<std::uint32_t>(dbi_flags);
             txn.commit();
         }
@@ -182,6 +185,7 @@ namespace mdbxc {
         MDBX_dbi                     m_dbi{};         ///< DBI handle for the opened table.
         std::uint32_t                m_dbi_flags{};   ///< Persistent MDBX DBI flags for sync capture.
         std::string                  m_name;          ///< DBI name (used for sync capture).
+        bool                         m_builtin_order = false;
 
         bool has_current_binding() const noexcept {
             return m_generation == m_connection->environment_generation();
