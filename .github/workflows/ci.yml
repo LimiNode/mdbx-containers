@@ -116,11 +116,12 @@ jobs:
       - name: Install current headers and build the historical writer separately
         run: |
           set -euo pipefail
-          test "$(git -C tag-src rev-parse HEAD:libs/libmdbx)" = "$(git -C tag-native rev-parse HEAD)"
+          python3 tests/storage_checked_open/restore_native_tag.py
           cmake -S tag-native -B old -DMDBX_C_STANDARD=17 -DMDBX_BUILD_CXX=OFF \
             -DMDBX_ENABLE_TESTS=OFF -DMDBX_BUILD_TOOLS=OFF -DMDBX_BUILD_SHARED_LIBRARY=OFF \
             -DCMAKE_BUILD_TYPE=Release
           cmake --build old --parallel 2 --target mdbx-static
+          python3 tests/storage_checked_open/restore_native_tag.py --check-built old/VERSION.json
           cmake -S tests/cmake/installed_channel/provider -B provider \
             -DMDBX_SOURCE="$PWD/native-src" -DCMAKE_INSTALL_PREFIX="$PWD/native"
           cmake --build provider --parallel 2 --target install
