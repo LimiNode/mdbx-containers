@@ -43,16 +43,38 @@ function(render source channel destination)
 
     set(work "${OUTPUT}/${channel}")
     file(MAKE_DIRECTORY "${work}" "${destination}")
-    file(READ "${source}/docs/mainpage.dox" page)
+    # Keep every INPUT below the same root. An out-of-tree mainpage leaks
+    # absolute paths into titles and changes the directory graph.
+    set(stage "${work}/source")
+    file(COPY "${source}/include" "${source}/examples" "${source}/tests"
+        DESTINATION "${stage}")
+    file(COPY "${source}/docs" DESTINATION "${stage}"
+        PATTERN "html" EXCLUDE PATTERN "latex" EXCLUDE)
+    file(COPY "${source}/.github/doxygen-awesome-css" DESTINATION "${stage}/.github"
+        FILES_MATCHING PATTERN "*.css" PATTERN "*.js" PATTERN ".git" EXCLUDE)
+    file(READ "${stage}/docs/mainpage.dox" page)
     string(REPLACE "VERSION_PLACEHOLDER" "${label}\n\n${other}" page "${page}")
-    file(WRITE "${work}/mainpage.dox" "${page}")
+    file(WRITE "${stage}/docs/mainpage.dox" "${page}")
+    # GitHub needs the original .cpp URLs. Only Doxygen's input copy
+    # links to its local source listings.
+    file(GLOB guides "${stage}/docs/*.md")
+    foreach(guide IN LISTS guides)
+        file(READ "${guide}" markdown)
+        foreach(example IN ITEMS sync_01_lifecycle_direct_peer sync_07_worker_observer
+                                 sync_22_node_session_minimal sync_23_key_value_logical_frame)
+            string(REPLACE "_" "__" encoded "${example}")
+            string(REPLACE "(../examples/${example}.cpp)" "(${encoded}_8cpp_source.html)"
+                markdown "${markdown}")
+        endforeach()
+        file(WRITE "${guide}" "${markdown}")
+    endforeach()
     file(READ "${source}/Doxyfile" config)
-    string(REPLACE "./docs/mainpage.dox" "\"${work}/mainpage.dox\"" config "${config}")
     file(WRITE "${work}/Doxyfile" "${config}\n"
+        "HTML_HEADER = \"${CMAKE_CURRENT_LIST_DIR}/../.github/doxygen-custom/header.html\"\n"
         "OUTPUT_DIRECTORY = \"${work}\"\nHTML_OUTPUT = \"${destination}\"\n"
         "PROJECT_NUMBER = \"${label}\"\nGENERATE_LATEX = NO\nQUIET = YES\n")
     execute_process(COMMAND "${DOXYGEN}" "${work}/Doxyfile"
-        WORKING_DIRECTORY "${source}" RESULT_VARIABLE result)
+        WORKING_DIRECTORY "${stage}" RESULT_VARIABLE result)
     if(NOT result STREQUAL "0")
         message(FATAL_ERROR "Doxygen (${channel}): ${result}")
     endif()
@@ -66,5 +88,22 @@ function(render source channel destination)
 endfunction()
 
 render("${STABLE_ROOT}" stable "${OUTPUT}/site")
+# Doxygen 1.9.8 omits the old Related Pages index (one entry on v1.0.1)
+# and the crawler helper. Keep their published URLs, never stale output.
+if(NOT EXISTS "${OUTPUT}/site/pages.html")
+    file(WRITE "${OUTPUT}/site/pages.html"
+        "<!doctype html><meta charset=\"utf-8\"><title>Related Pages</title>\n"
+        "<a href=\"index.html\">MDBX Containers</a>\n"
+        "<h1>Related Pages</h1><a href=\"config_page.html\">Database Configuration</a>\n")
+endif()
+if(NOT EXISTS "${OUTPUT}/site/doxygen_crawl.html")
+    file(GLOB pages RELATIVE "${OUTPUT}/site" "${OUTPUT}/site/*.html")
+    set(index "<!doctype html><meta charset=\"utf-8\"><title>Validator / crawler helper</title>\n")
+    foreach(path IN LISTS pages)
+        string(APPEND index "<a href=\"${path}\">${path}</a>\n")
+    endforeach()
+    file(WRITE "${OUTPUT}/site/doxygen_crawl.html" "${index}")
+endif()
+
 render("${DEV_ROOT}" dev "${OUTPUT}/site/dev")
 file(WRITE "${OUTPUT}/site/.nojekyll" "")
