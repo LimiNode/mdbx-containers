@@ -7,10 +7,15 @@ on:
     branches: [main]
     paths:
       - .github/workflows/publish.yaml
+      - .github/doxygen-custom/**
+      - .github/scripts/check-documentation.py
       - cmake/BuildDocumentation.cmake
       - CMakeLists.txt
       - Doxyfile
       - docs/**
+      - examples/**
+      - include/**
+      - tests/**
   workflow_dispatch:
 
 permissions:
@@ -63,6 +68,21 @@ jobs:
           path: render/site/
           include-hidden-files: true
           if-no-files-found: error
+      - uses: actions/checkout@v4
+        with:
+          ref: gh-pages
+          path: published
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: documentation
+          path: preview
+      - name: Check downloaded site, navigation and published stable URLs
+        run: |
+          set -euo pipefail
+          diff -qr render/site preview
+          git -C published ls-tree -r --name-only HEAD |
+            python3 development/.github/scripts/check-documentation.py preview --published -
 
   deploy:
     needs: build
