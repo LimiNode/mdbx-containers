@@ -1547,7 +1547,6 @@ namespace mdbxc {
                 budget.refuse();
                 return ReadStatus::LimitExceeded;
             }
-            if (to && mdbx_cmp(txn.handle(), m_dbi, &first, &last) > 0) return ReadStatus::Complete;
             return scan(m_dbi, first, to ? MDBX_SET_RANGE : MDBX_FIRST, false, to ? nullptr : &first,
                         to ? &last : nullptr, !to, budget, visitor, txn, activation);
         }
@@ -1560,6 +1559,8 @@ namespace mdbxc {
                                TransactionActivationId activation) {
             CursorGuard cursor;
             check_mdbx(mdbx_cursor_open(txn.handle(), dbi, cursor.out()), "Failed bounded cursor open");
+            // The cursor imports the DBI into a fresh transaction before the first comparison.
+            if (last && mdbx_cmp(txn.handle(), dbi, &k, last) > 0) return ReadStatus::Complete;
             MDBX_val v{};
             for (;;) {
                 if (!budget.probe()) return ReadStatus::LimitExceeded;

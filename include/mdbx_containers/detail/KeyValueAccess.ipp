@@ -124,6 +124,44 @@
         }
 
         /// \memberof mdbxc::KeyValueTable
+        /// \brief Seek within a physical byte prefix, in either direction.
+        /// \tparam Visitor Callable returning false to stop.
+        /// \param prefix Physical prefix. Empty selects scan_from() semantics.
+        /// \param from Full physical key, not a suffix. It need not exist.
+        /// \param budget Shared physical read budget.
+        /// \param visitor Synchronous consumer of borrowed key and value.
+        /// \param txn Active local guard.
+        /// \param reverse Walk towards lower keys.
+        /// \param exclusive Skip an equal continuation key, if any.
+        /// \return As for scan_from(); a nonempty prefix requires the proven
+        ///         byte order of open_existing() or returns ReadStatus::IncompatibleTable.
+        /// \throws std::invalid_argument for a null nonempty span or a key outside the prefix.
+        /// \throws std::length_error for a seek key beyond the environment limit.
+        /// \warning Keep both input spans valid and unchanged until this call returns.
+        /// \note The continuation length limits are checked before comparing its bytes.
+        /// \note Use scan_prefix() without a start key for the first page. A boundary
+        /// probe costs no records or bytes, but still requires an available probe.
+        template<class Visitor>
+        ReadStatus scan_prefix(MappedBytes prefix, MappedBytes from, ReadBudget& budget,
+                               Visitor&& visitor, const Transaction& txn,
+                               bool reverse = false, bool exclusive = false) const {
+            const auto status = admit_bytes(txn, budget);
+            if (status != ReadStatus::Complete) return status;
+            const auto bytes = input(prefix);
+            const auto k = input(from);
+            if (from.size < prefix.size)
+                throw std::invalid_argument("Continuation key is outside the prefix");
+            if (prefix.size && !m_strict_order) return ReadStatus::IncompatibleTable;
+            // A valid continuation includes the entire prefix, so one size check covers both.
+            if (!within_limit(k, budget)) return ReadStatus::LimitExceeded;
+            if (prefix.size && std::memcmp(from.data, prefix.data, prefix.size) != 0)
+                throw std::invalid_argument("Continuation key is outside the prefix");
+            detail::BoundedReadScope scope;
+            return scan(m_dbi, k, seek_op(reverse, exclusive), reverse, &bytes, nullptr, false,
+                        budget, visitor, txn, txn.activation_id());
+        }
+
+        /// \memberof mdbxc::KeyValueTable
         /// \brief Visit a byte-key suffix or reversed prefix, starting at an arbitrary key.
         /// \tparam Visitor Callable returning false to stop.
         /// \param from Physical key used for the seek.
@@ -140,11 +178,9 @@
             if (status != ReadStatus::Complete) return status;
             const auto k = input(from);
             if (!within_limit(k, budget)) return ReadStatus::LimitExceeded;
-            const auto op = reverse ?
-                (exclusive ? MDBX_TO_KEY_LESSER_THAN : MDBX_TO_KEY_LESSER_OR_EQUAL) :
-                (exclusive ? MDBX_SET_UPPERBOUND : MDBX_SET_RANGE);
             detail::BoundedReadScope scope;
-            return scan(m_dbi, k, op, reverse, nullptr, nullptr, false, budget, visitor, txn, txn.activation_id());
+            return scan(m_dbi, k, seek_op(reverse, exclusive), reverse, nullptr, nullptr, false,
+                        budget, visitor, txn, txn.activation_id());
         }
 
         /// \memberof mdbxc::KeyValueTable
@@ -171,6 +207,11 @@
     private:
         bool m_strict_order = false;
         KeyValueTable() = default;
+
+        static MDBX_cursor_op seek_op(bool reverse, bool exclusive) noexcept {
+            if (reverse) return exclusive ? MDBX_TO_KEY_LESSER_THAN : MDBX_TO_KEY_LESSER_OR_EQUAL;
+            return exclusive ? MDBX_SET_UPPERBOUND : MDBX_SET_RANGE;
+        }
 
         void open_strict(std::shared_ptr<Connection> conn, const std::string& name,
                          const Transaction& txn, bool create) {
