@@ -66,6 +66,13 @@ tagging stable. An untagged stable tip stops publication. The hosting
 source is the root of `gh-pages`, a generated branch (retain any CNAME).
 The deploy job requires branch write and Pages build permissions.
 
+The Linux build checks the downloaded artifact against the staged output
+and the published stable HTML paths before deploy. Inspect a preview
+without extracting case-only pairs such as `Config` and `config`
+on Windows: `python3 .github/scripts/check-documentation.py documentation.zip`.
+This checks static links and anchors, not external URLs or JavaScript execution.
+Use a case-sensitive filesystem to extract the site.
+
 Verify the published tree SHA against the Pages build and check both
 live version labels. A successful Doxygen invocation is not a deployment.
 Inspect owned-header warnings separately. No release, tag or branch
