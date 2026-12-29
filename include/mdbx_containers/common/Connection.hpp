@@ -76,6 +76,7 @@ namespace mdbxc {
         class ILogicalDbiCapture;
         class ISyncApplyObserver;
         class SyncCaptureScope;
+        class ThreadLocalChangeAccumulator;
         class SyncEngine;
         class VectorStoreLogicalAdapter;
     }
@@ -140,6 +141,11 @@ namespace mdbxc {
         /// path-based pool. Reuse an existing connection to the same database.
         static std::shared_ptr<Connection> create(const Config& config);
 
+        /// Qualify a backed-up, offline copy. Requires StorageMode::Checked.
+        /// A successful call closes its private exclusive connection. Exact
+        /// retries verify the recorded claim; they never replace the lineage.
+        static void adopt_v101_copy(const Config& config, const V101Inventory& inventory);
+
         /// \brief Sets the MDBX configuration (must be called before connect()).
         /// \param config New configuration to apply.
         /// \warning Lifecycle-only. Do not call concurrently with table
@@ -153,6 +159,11 @@ namespace mdbxc {
         
         /// \brief Sets configuration and connects in one step.
         /// \param config Configuration to use.
+        /// \note On an open connection a matching storage mode is a no-op;
+        /// no other settings are reapplied. InitializeEmpty becomes Checked
+        /// after successful initialization. Change policy on a new Connection.
+        /// \throws MdbxException with MDBX_INCOMPATIBLE if the requested
+        /// storage mode differs from the effective mode of the open connection.
         /// \warning Lifecycle-only. Call before concurrent table activity.
         void connect(const Config& config);
 
@@ -203,6 +214,9 @@ namespace mdbxc {
         /// \brief Checks whether the environment is configured read-only.
         /// \return true if the current configuration opens MDBX with MDBX_RDONLY.
         bool is_read_only() const;
+
+        /// True only after successful checked initialization/open.
+        bool checked_storage() const noexcept { return m_checked_open.load(std::memory_order_acquire); }
 
         /// \brief Creates a RAII transaction object.
         /// \param mode Transaction mode to open (default: WRITABLE).
@@ -415,6 +429,16 @@ namespace mdbxc {
                                    bool* builtin = nullptr);
         void on_bindings_finished(std::uint64_t creator, bool committed) noexcept override;
 
+        detail::storage_v1::Catalog m_catalog;
+        bool m_storage_mode_set = false;
+        bool m_checked_connection = false;
+        std::atomic<bool> m_checked_open{false};
+        static detail::storage_v1::Catalog open_catalog(
+            MDBX_env* env, StorageMode mode, const V101Inventory* adoption);
+        detail::storage_v1::Association bind_checked_map(
+            const std::string& name, const Transaction& txn, MDBX_db_flags_t flags,
+            const detail::storage_v1::MapFormat& format, bool create_only, MDBX_dbi& dbi);
+
         // A DBI number (even the environment address) can be reused after close.
         // Shutdown can retire the generation before automatic transaction admission.
         std::atomic<std::uint64_t> m_environment_generation{1};
@@ -432,6 +456,11 @@ namespace mdbxc {
 
         MDBX_env *m_env = nullptr;          ///< Pointer to the MDBX environment handle.
         mutable std::mutex m_mdbx_mutex;    ///< Protects lifecycle state and manual transaction map.
+        // Checked setup owns a private handle. Serialize lifecycle changes
+        // without holding the admission mutex over native writer acquisition.
+        bool m_opening_catalog = false;
+        std::condition_variable m_open_completed;
+        std::unique_lock<std::mutex> lifecycle_lock();
         std::unordered_map<std::thread::id, std::shared_ptr<Transaction>> m_transactions;
         bool m_shutdown_requested = false;  ///< Rejects new transactions during coordinated shutdown.
 
@@ -447,7 +476,7 @@ namespace mdbxc {
         config_t m_config;                  ///< Database configuration object.
 
         /// \brief Initializes the MDBX environment.
-        void initialize();
+        void initialize(std::unique_lock<std::mutex>& lock, const V101Inventory* adoption = nullptr);
         
         /// \brief Close under the lifecycle lock. Only MDBX_BUSY retains the handle.
         int cleanup();
@@ -457,7 +486,7 @@ namespace mdbxc {
         bool request_shutdown();
 
         /// \brief Initializes and opens the MDBX environment.
-        void db_init();
+        void db_init(MDBX_env*& env);
 
 #       if MDBXC_SYNC_ENABLED
         std::uint64_t sync_capture_token() const;
@@ -570,6 +599,8 @@ namespace mdbxc {
             const std::vector<std::string>& affected_dbi_names);
 
         friend class sync::SyncEngine;
+        friend class sync::ThreadLocalChangeAccumulator;
+        void require_unchecked_sync();
         friend class sync::VectorStoreLogicalAdapter;
         friend class VectorStore;
         int open_sync_user_dbi(MDBX_txn* txn, const std::string& name, MDBX_db_flags_t flags,

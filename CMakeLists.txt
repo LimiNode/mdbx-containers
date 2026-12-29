@@ -482,6 +482,7 @@ if(MDBXC_BUILD_TESTS)
         inspection_no_sync_test
         header_sync_disabled_test
         storage_descriptor_no_sync_test
+        storage_catalog_no_sync_test
         bounded_read_no_sync_test
         transaction_no_sync_test
         explicit_transaction_no_sync_test
@@ -570,6 +571,12 @@ if(MDBXC_BUILD_TESTS)
 
     mdbxc_add_test_target(inspection_no_sync_test tests/inspection_test.cpp)
     mdbxc_add_test_target(storage_descriptor_no_sync_test tests/storage_descriptor_test.cpp)
+    mdbxc_add_test_target(storage_catalog_no_sync_test tests/storage_catalog_test.cpp)
+    foreach(target IN ITEMS storage_catalog_test storage_catalog_no_sync_test)
+        target_compile_definitions(${target} PRIVATE MDBXC_TEST_INJECT_TRANSACTION_COMMIT_FAILURE=1
+            MDBXC_TEST_INJECT_CATALOG_FAILURE=1)
+        set_tests_properties(${target} PROPERTIES TIMEOUT 60)
+    endforeach()
     mdbxc_add_test_target(transaction_table_no_sync_test tests/transaction_table_test.cpp)
     mdbxc_add_test_target(equivalent_key_no_sync_test tests/equivalent_key_test.cpp)
     mdbxc_add_test_target(transaction_no_sync_test tests/transaction_test.cpp)

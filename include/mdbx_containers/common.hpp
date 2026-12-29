@@ -9,6 +9,11 @@
 
 // --- Standard includes (self-contained header) ---
 #include <string>
+#include <utility>
+#include <exception>
+#if defined(MDBXC_TEST_INJECT_CATALOG_FAILURE)
+#   include <functional>
+#endif
 #include <vector>
 #include <deque>
 #include <list>
@@ -56,6 +61,9 @@
 #include "detail/utils.hpp"
 #include "detail/StoredKey.hpp"
 #include "detail/NamedDbiLookup.hpp"
+#include "detail/os_random.hpp"
+#include "detail/storage_descriptor.hpp"
+#include "detail/storage_catalog.hpp"
 #include "common/Transaction.hpp"
 #include "detail/path_utils.hpp"
 #if MDBXC_SYNC_ENABLED

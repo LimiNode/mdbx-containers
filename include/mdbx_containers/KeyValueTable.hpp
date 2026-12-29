@@ -10,7 +10,6 @@
 
 #include "common.hpp"
 #include "detail/result_containers.hpp"
-#include "detail/storage_descriptor.hpp"
 #include <initializer_list>
 #include <map>
 #include <set>
@@ -56,7 +55,9 @@ namespace mdbxc {
                       MDBX_db_flags_t flags = MDBX_DB_DEFAULTS | MDBX_CREATE)
             : BaseTable(std::move(connection),
                         std::move(name),
-                        flags | get_mdbx_flags<KeyT>()) {}
+                        flags | get_mdbx_flags<KeyT>(),
+                        &detail::storage_v1::MapExpectation<Options>::template describe<KeyT, ValueT>,
+                        detail::storage_v1::MapExpectation<Options>::requires_checked) {}
 
         /// \brief Open a new connection and a named table.
         /// \note Convenient for a standalone table. For several tables or an
@@ -69,7 +70,9 @@ namespace mdbxc {
                                MDBX_db_flags_t flags = MDBX_DB_DEFAULTS | MDBX_CREATE)
             : BaseTable(Connection::create(config),
                         std::move(name),
-                        flags | get_mdbx_flags<KeyT>()) {}
+                        flags | get_mdbx_flags<KeyT>(),
+                        &detail::storage_v1::MapExpectation<Options>::template describe<KeyT, ValueT>,
+                        detail::storage_v1::MapExpectation<Options>::requires_checked) {}
 
         /// \brief Destructor.
         ~KeyValueTable() override final = default;

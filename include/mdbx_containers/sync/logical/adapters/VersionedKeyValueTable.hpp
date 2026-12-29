@@ -129,6 +129,8 @@ namespace sync {
         void register_table() {
             // An existing registry entry is not proof of the wrapper's lifetime.
             m_table.require_current_binding();
+            if (m_table.connection()->checked_storage())
+                throw MdbxException("MXCT: versioned maps are not qualified", MDBX_INCOMPATIBLE);
             std::shared_ptr<Connection> connection = m_table.connection();
             auto txn = connection->transaction(TransactionMode::WRITABLE);
             VersionedDbiStore registry(connection->env_handle());

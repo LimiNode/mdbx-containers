@@ -315,8 +315,8 @@ namespace detail {
     /// Codec tags are part of the logical schema contract; changing them
     /// requires a new schema id, or an explicit schema-marker migration.
     /// Incoming logical apply suppresses local raw capture for the supplied
-    /// transaction. It is used only when a caller explicitly invokes
-    /// \c LogicalTableRegistry::preflight_then_apply().
+    /// transaction. Checked MXCT maps refuse logical capture, preflight
+    /// and apply, including direct calls without a SyncEngine.
     template<class KeyT, class ValueT,
              class KeyCodec, class ValueCodec,
              class Options = DefaultTableOptions>
@@ -412,7 +412,7 @@ namespace detail {
             explicit LogicalCaptureSession(
                     const KeyValueTableLogicalAdapter& adapter)
                 : detail::CapturedLogicalTransaction(
-                      *adapter.m_table.connection()),
+                      adapter.capture_connection()),
                   m_adapter(adapter) {
                 const LogicalApplyResult marker_result =
                     validate_logical_adapter_marker(

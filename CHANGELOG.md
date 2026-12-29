@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+- Storage (experimental): [checked maps](guides/table-api-guide.md#checked-map-setup)
+  require an exclusive, marked store. Unchecked opens do not validate
+  unmarked legacy data. Rebuild consumers; assignment through `BaseTable&`
+  is no longer public. Manual Windows builds using `Connection` need
+  `bcrypt` even with Sync disabled.
+- Custom comparators: preserve stored key bytes on ordinary upserts and
+  capture. Inconsistent raw representatives reject the writer; see
+  [replication limits](guides/sync-table-coverage.md).
+
 - Tables: resume a bounded `KeyValueTable<std::string, std::string>` prefix
   scan from a full key in either direction. On a strict binding, the boundary
   probe does not charge a neighboring row against record or byte limits.

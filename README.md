@@ -223,8 +223,9 @@
    `MDBXC_DEPS_MODE`, including `BUNDLED`.
 3. Use a C++11 (or later) compiler.
 
-On Windows, manual builds that use the sync engine must also link the system
-`bcrypt` library. The CMake target supplies this dependency automatically; see
+On Windows, manual builds that open a connection must also link the system
+`bcrypt` library, even with Sync disabled: catalog initialization needs it.
+The CMake target supplies this dependency automatically; see
 [build and test](guides/build-and-test.md#cmake-options).
 
 ### Build with CMake
@@ -260,6 +261,19 @@ a read or write transaction.
 For an atomic update or a consistent snapshot, pass one RAII guard to all
 participating tables. See the [example](examples/single_transaction_demo.cpp)
 and [lifetime guide](guides/table-api-guide.md#storage-lifetime).
+
+### Checked storage (experimental)
+
+The default `StorageMode::Unchecked` does **not** make unmarked databases
+safe to upgrade. Never try it as a fallback after a failed checked open.
+For a new, empty store set `config.storage_mode = mdbxc::StorageMode::InitializeEmpty;`
+once. For subsequent opens, including read-only, use `mdbxc::StorageMode::Checked`.
+On an open connection, `connect(config)` ignores other settings but rejects
+a different storage mode with `MDBX_INCOMPATIBLE`. After initialization the
+active mode is `Checked`. Use a new connection to change storage policy.
+This exclusive profile admits a limited set of `KeyValueTable` maps and
+reserves one extra DBI. Sync and other families are not supported in it.
+See [checked map setup](guides/table-api-guide.md#checked-map-setup).
 
 ### Basic key-value table
 

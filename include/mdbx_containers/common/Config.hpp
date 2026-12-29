@@ -9,6 +9,29 @@
 
 namespace mdbxc {
 
+    /// Experimental MXCT v1 admission. Initialization is explicit and
+    /// consumes one named DBI. Checked access currently requires exclusive
+    /// ownership, supported single-value maps and no sync engine.
+    enum class StorageMode { Unchecked, Checked, InitializeEmpty };
+
+    /// Explicit operator attestation for a private, backed-up v1.0.1 copy.
+    /// Only same-ABI native uint32/64 -> uint32 maps, built-in comparator,
+    /// no other writers or DBIs. Supply the entire independently known
+    /// inventory, not guesses derived from the file being admitted.
+    struct V101Inventory {
+        enum class Abi { Unknown, LittleLP64, LittleLLP64, BigLP64, BigLLP64 };
+        enum class Keys { U32, U64 };
+        struct Map {
+            std::string name;
+            Keys keys;
+            // Strictly increasing native unsigned keys and exact values.
+            std::vector<std::pair<std::uint64_t, std::uint32_t>> rows;
+        };
+        Abi abi = Abi::Unknown;
+        std::string evidence; ///< Unique external audit reference (not a secret).
+        std::vector<Map> tables;
+    };
+
     /// \class Config
     /// \ingroup mdbxc_core
     /// \brief Parameters used by \ref Connection to create the MDBX environment.
@@ -53,6 +76,7 @@ namespace mdbxc {
         /// if the DBI will later need a strict typed wrapper. Native binding
         /// changes are not supported while sharing this Connection.
         bool track_table_bindings = false;
+        StorageMode storage_mode = StorageMode::Unchecked;
         
         /// \brief Validate the MDBX configuration.
         /// \return True if the configuration is valid, false otherwise.
