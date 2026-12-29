@@ -15,6 +15,37 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  checked-reads:
+    name: Checked bounded reads (libmdbx ${{ matrix.version }}, C++${{ matrix.std }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: 0.13.12
+            ref: 5315e9905b525a0a183b76fc787317c51076f944
+            std: 11
+          - version: 0.14.4
+            ref: a032e40c1c06eaf695a163cfc32d4a01ffb8b26c
+            std: 17
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: erthink/libmdbx
+          ref: ${{ matrix.ref }}
+          path: checked-libmdbx
+          persist-credentials: false
+      - name: Run first-access regressions with native assertions
+        run: |
+          set -euo pipefail
+          cmake -S tests/cmake/checked_mdbx -B build-checked \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=${{ matrix.std }} \
+            -DMDBXC_CHECKED_SOURCE="$PWD/checked-libmdbx"
+          cmake --build build-checked --parallel 2 --target bounded_read_test bounded_read_no_sync_test
+          ctest --test-dir build-checked --output-on-failure --no-tests=error -R '^bounded_read(_no_sync)?_test$'
+
   parent-targets:
     name: Parent MDBX target smoke (${{ matrix.target_case }})
     runs-on: ubuntu-latest
