@@ -2,6 +2,10 @@
 
 Version: VERSION_PLACEHOLDER
 
+\warning Do not attach old stores without checking the
+key codec. A read-only typed lookup can return another row. Rebuild consumers
+together; recompilation does not migrate stored data.
+
 \section intro_sec Introduction
 mdbx-containers bridges standard STL containers with high-performance [libmdbx](https://github.com/erthink/libmdbx) storage. It transparently persists data in a transactional database while exposing familiar container-like interfaces.
 
