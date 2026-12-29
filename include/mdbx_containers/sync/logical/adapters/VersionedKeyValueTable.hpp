@@ -63,6 +63,7 @@ namespace sync {
             std::shared_ptr<Connection> connection = m_table.connection();
             auto txn = connection->transaction(TransactionMode::WRITABLE);
             const std::vector<std::uint8_t> storage_key = encode_key(key);
+            require_canonical_key(txn.handle(), storage_key);
             const std::vector<std::uint8_t> storage_value = encode_value(value);
             const NodeId local_node = require_local_node(txn.handle());
             IdentityIndexStore index(connection->env_handle());
@@ -102,6 +103,7 @@ namespace sync {
             std::shared_ptr<Connection> connection = m_table.connection();
             auto txn = connection->transaction(TransactionMode::WRITABLE);
             const std::vector<std::uint8_t> storage_key = encode_key(key);
+            require_canonical_key(txn.handle(), storage_key);
             const NodeId local_node = require_local_node(txn.handle());
             IdentityIndexStore index(connection->env_handle());
             index.open(txn.handle());
@@ -269,6 +271,14 @@ namespace sync {
                                      MDBX_DB_ACCEDE, &dbi),
                        "VersionedKeyValueTable failed to open table DBI");
             return dbi;
+        }
+
+        void require_canonical_key(MDBX_txn* txn, const std::vector<std::uint8_t>& key) const {
+            if (m_table.m_builtin_order) return;
+            const auto requested = SerializeScratch::view(key.data(), key.size());
+            MDBX_val stored;
+            if (dbi_detail::different_representative(txn, m_table.m_dbi, requested, stored))
+                throw std::invalid_argument("VersionedKeyValueTable requires one canonical physical key");
         }
 
         void write_value(MDBX_txn* txn,

@@ -43,8 +43,10 @@ jobs:
           cmake -S tests/cmake/checked_mdbx -B build-checked \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=${{ matrix.std }} \
             -DMDBXC_CHECKED_SOURCE="$PWD/checked-libmdbx"
-          cmake --build build-checked --parallel 2 --target bounded_read_test bounded_read_no_sync_test
-          ctest --test-dir build-checked --output-on-failure --no-tests=error -R '^bounded_read(_no_sync)?_test$'
+          cmake --build build-checked --parallel 2 --target bounded_read_test bounded_read_no_sync_test \
+            composite_key_test equivalent_key_test equivalent_key_no_sync_test
+          ctest --test-dir build-checked --output-on-failure --no-tests=error \
+            -R '^((bounded_read|equivalent_key)(_no_sync)?|composite_key)_test$'
 
   checked-sanitizers:
     name: Native and C++ ASan/UBSan (Linux C++${{ matrix.std }})

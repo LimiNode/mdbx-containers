@@ -54,6 +54,7 @@
 #include "common/TransactionTracker.hpp"
 #include "detail/bounded_read.hpp"
 #include "detail/utils.hpp"
+#include "detail/StoredKey.hpp"
 #include "detail/NamedDbiLookup.hpp"
 #include "common/Transaction.hpp"
 #include "detail/path_utils.hpp"

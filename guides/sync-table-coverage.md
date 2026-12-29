@@ -73,6 +73,21 @@ Raw replay preserves bytes, not necessarily logical keys. Prerequisites
 include compatible codecs and value domains on both peers. See the
 [numeric key matrix and replay fixtures](numeric-key-compatibility.md).
 
+For comparison-equal keys, ordinary `KeyValueTable` upserts and deletes
+capture the existing **physical** key, not another spelling. `KeyTable`
+deletes use the same rule. Any-value, metadata and multi-value writes
+also reuse the stored representative. Versioned mutations reject a
+different spelling of an existing key; logical capture needs canonical
+identities supplied by the application. A raw receiver finding different bytes for an
+equal key rejects the put or delete; global apply reports
+`PhysicalKeyMismatch`. Roll back the entire writer on conflict: detection
+can depend on earlier operations and leaves the writer abort-only. An ACK
+cannot prove equivalent comparators: provision identical ordering on both
+peers before access, including after reopen. Do not mix historical batches
+with inconsistent representatives. Versioned identities require one
+canonical byte string even after deletion (tombstones); custom equivalence
+is not a versioned identity policy. See `equivalent_key_test`.
+
 For supported wrappers, application CRUD code does not need per-method sync
 calls. Attach capture to the writing connection, preferably through
 `SyncCaptureScope`, then use the normal table API:

@@ -408,9 +408,11 @@ namespace mdbxc {
         std::condition_variable m_binding_cv;
         std::unordered_map<std::string, Binding> m_bindings;
         TableOpenStatus bind_table(const std::string& name, const Transaction& txn,
-                                   MDBX_db_flags_t flags, bool strict, MDBX_dbi& dbi);
+                                   MDBX_db_flags_t flags, bool strict, MDBX_dbi& dbi,
+                                   bool* builtin = nullptr);
         TableOpenStatus bind_table(const std::string& name, MDBX_txn* txn, std::uint64_t activation,
-                                   bool* pending, MDBX_db_flags_t flags, bool strict, MDBX_dbi& dbi);
+                                   bool* pending, MDBX_db_flags_t flags, bool strict, MDBX_dbi& dbi,
+                                   bool* builtin = nullptr);
         void on_bindings_finished(std::uint64_t creator, bool committed) noexcept override;
 
         // A DBI number (even the environment address) can be reused after close.
@@ -570,7 +572,8 @@ namespace mdbxc {
         friend class sync::SyncEngine;
         friend class sync::VectorStoreLogicalAdapter;
         friend class VectorStore;
-        int open_sync_user_dbi(MDBX_txn* txn, const std::string& name, MDBX_db_flags_t flags, MDBX_dbi& dbi);
+        int open_sync_user_dbi(MDBX_txn* txn, const std::string& name, MDBX_db_flags_t flags,
+                               MDBX_dbi& dbi, bool* builtin = nullptr);
 #           if __cplusplus >= 201703L
         using SyncApplyMutex = std::shared_mutex;
         using SyncApplyReadGuard = std::shared_lock<SyncApplyMutex>;

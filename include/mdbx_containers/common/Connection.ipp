@@ -337,15 +337,18 @@ namespace mdbxc {
 #endif
 
     inline TableOpenStatus Connection::bind_table(const std::string& name, const Transaction& txn,
-                                                  MDBX_db_flags_t flags, bool strict, MDBX_dbi& dbi) {
+                                                  MDBX_db_flags_t flags, bool strict, MDBX_dbi& dbi,
+                                                  bool* builtin) {
         bool* pending = txn.mode() == TransactionMode::WRITABLE ? &txn.pending_writer_bindings() : nullptr;
         return bind_table(name, txn.handle(), static_cast<std::uint64_t>(txn.activation_id()),
-                          pending, flags, strict, dbi);
+                          pending, flags, strict, dbi, builtin);
     }
 
     inline TableOpenStatus Connection::bind_table(const std::string& name, MDBX_txn* txn,
                                                   std::uint64_t activation, bool* pending,
-                                                  MDBX_db_flags_t flags, bool strict, MDBX_dbi& dbi) {
+                                                  MDBX_db_flags_t flags, bool strict, MDBX_dbi& dbi,
+                                                  bool* builtin) {
+        if (builtin) *builtin = false;
         if (name.empty() || name.find('\0') != std::string::npos) {
             throw std::invalid_argument("Invalid tracked DBI name");
         }
@@ -384,6 +387,8 @@ namespace mdbxc {
             if (known->second.dbi != dbi) {
                 m_bindings.erase(known);
                 if (strict) return TableOpenStatus::UnverifiedComparator;
+            } else if (builtin) {
+                *builtin = true;
             }
             return TableOpenStatus::Opened;
         }
@@ -436,12 +441,14 @@ namespace mdbxc {
         binding.flags = expected;
         binding.creator = present ? 0 : activation;
         if (!present) *pending = true;
+        if (builtin) *builtin = true;
         return TableOpenStatus::Opened;
     }
 
 #if MDBXC_SYNC_ENABLED
     inline int Connection::open_sync_user_dbi(MDBX_txn* txn, const std::string& name,
-                                               MDBX_db_flags_t flags, MDBX_dbi& dbi) {
+                                               MDBX_db_flags_t flags, MDBX_dbi& dbi, bool* builtin) {
+        if (builtin) *builtin = false;
         // A caller-owned native transaction has no managed completion hook.
         // Preserve native apply, but never certify its comparator.
         WriterBindings* writer = nullptr;
@@ -450,7 +457,7 @@ namespace mdbxc {
         }
         try {
             bind_table(name, txn, writer ? writer->activation : 0, writer ? &writer->pending : nullptr,
-                       flags, false, dbi);
+                       flags, false, dbi, builtin);
         } catch (const MdbxException& error) {
             // Sync preflight translates these two native codes to conflicts.
             if (error.error_code() != MDBX_INCOMPATIBLE && error.error_code() != MDBX_EINVAL) throw;

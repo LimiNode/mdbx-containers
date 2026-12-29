@@ -477,6 +477,7 @@ if(MDBXC_BUILD_TESTS)
         test_sync_stress
     )
     set(MDBXC_SYNC_DISABLED_TESTS
+        equivalent_key_no_sync_test
         transaction_table_no_sync_test
         inspection_no_sync_test
         header_sync_disabled_test
@@ -570,6 +571,7 @@ if(MDBXC_BUILD_TESTS)
     mdbxc_add_test_target(inspection_no_sync_test tests/inspection_test.cpp)
     mdbxc_add_test_target(storage_descriptor_no_sync_test tests/storage_descriptor_test.cpp)
     mdbxc_add_test_target(transaction_table_no_sync_test tests/transaction_table_test.cpp)
+    mdbxc_add_test_target(equivalent_key_no_sync_test tests/equivalent_key_test.cpp)
     mdbxc_add_test_target(transaction_no_sync_test tests/transaction_test.cpp)
     mdbxc_add_test_target(explicit_transaction_no_sync_test tests/explicit_transaction_test.cpp)
     target_sources(transaction_test PRIVATE tests/support/transaction_consumer.cpp)
