@@ -165,6 +165,31 @@ On Windows, the repository includes helper scripts such as
 `build-mingw-17-tests.bat`, `build-mingw-11-tests.bat`, and
 `build-mingw-17-examples.bat`.
 
+## Native checked ASan/UBSan (Linux)
+
+Use the isolated checked-provider project, not the top-level
+`MDBXC_USE_ASAN` switch (which only covers C++ targets). Use a fresh
+directory per compiler, standard and native checkout. For example:
+
+```bash
+cmake -S tests/cmake/checked_mdbx -B tmp/san-11 \
+    -DCMAKE_CXX_STANDARD=11 -DMDBXC_CHECKED_SANITIZERS=ON
+cmake --build tmp/san-11 --parallel 2 --target bounded_read_test bounded_read_no_sync_test \
+    transaction_table_test transaction_table_no_sync_test storage_descriptor_test \
+    storage_descriptor_no_sync_test numeric_decode_test numeric_key_contract_test kv_container_all_types_test
+ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:decorate_proc_maps=0:verbosity=0 \
+UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+ctest --test-dir tmp/san-11 --no-tests=error --output-on-failure --timeout 120 \
+    -R '^((bounded_read|transaction_table|storage_descriptor)(_no_sync)?_test|numeric_decode_test|numeric_key_contract_test|kv_container_all_types_test|agent_policy_checks)$'
+```
+
+Repeat with C++17. The profile uses native assertions, ASan and fatal
+UBSan for both languages. Only the C provider receives `ENABLE_UBSAN=1`
+to select its alignment-safe implementation. Set `MDBXC_CHECKED_SOURCE`
+to another amalgamation directory to test a specific revision. Disabling
+mapping labels avoids a libasan mapping diagnostic failure; it does not
+disable leak checking. Report host runtime failures separately.
+
 ## Stress Tests
 
 Long stress tests are compiled with the normal test targets, but are not

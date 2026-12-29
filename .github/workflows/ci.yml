@@ -46,6 +46,33 @@ jobs:
           cmake --build build-checked --parallel 2 --target bounded_read_test bounded_read_no_sync_test
           ctest --test-dir build-checked --output-on-failure --no-tests=error -R '^bounded_read(_no_sync)?_test$'
 
+  checked-sanitizers:
+    name: Native and C++ ASan/UBSan (Linux C++${{ matrix.std }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        std: [11, 17]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Run checked provider and C++ regression suite
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1:decorate_proc_maps=0:verbosity=0
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: |
+          set -euo pipefail
+          cmake -S tests/cmake/checked_mdbx -B build-san \
+            -DCMAKE_CXX_STANDARD=${{ matrix.std }} -DMDBXC_CHECKED_SANITIZERS=ON
+          cmake --build build-san --parallel 2 --target bounded_read_test bounded_read_no_sync_test \
+            transaction_table_test transaction_table_no_sync_test storage_descriptor_test \
+            storage_descriptor_no_sync_test numeric_decode_test numeric_key_contract_test kv_container_all_types_test
+          ctest --test-dir build-san -j 2 --no-tests=error --output-on-failure --timeout 120 \
+            -R '^((bounded_read|transaction_table|storage_descriptor)(_no_sync)?_test|numeric_decode_test|numeric_key_contract_test|kv_container_all_types_test|agent_policy_checks)$'
+
   parent-targets:
     name: Parent MDBX target smoke (${{ matrix.target_case }})
     runs-on: ubuntu-latest
