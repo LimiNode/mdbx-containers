@@ -10,6 +10,7 @@
 
 #include "common.hpp"
 #include "detail/result_containers.hpp"
+#include "detail/storage_descriptor.hpp"
 #include <initializer_list>
 #include <map>
 #include <set>

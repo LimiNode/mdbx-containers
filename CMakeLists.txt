@@ -470,6 +470,7 @@ if(MDBXC_BUILD_TESTS)
         transaction_table_no_sync_test
         inspection_no_sync_test
         header_sync_disabled_test
+        storage_descriptor_no_sync_test
         bounded_read_no_sync_test
         transaction_no_sync_test
         explicit_transaction_no_sync_test
@@ -557,6 +558,7 @@ if(MDBXC_BUILD_TESTS)
     endforeach()
 
     mdbxc_add_test_target(inspection_no_sync_test tests/inspection_test.cpp)
+    mdbxc_add_test_target(storage_descriptor_no_sync_test tests/storage_descriptor_test.cpp)
     mdbxc_add_test_target(transaction_table_no_sync_test tests/transaction_table_test.cpp)
     mdbxc_add_test_target(transaction_no_sync_test tests/transaction_test.cpp)
     mdbxc_add_test_target(explicit_transaction_no_sync_test tests/explicit_transaction_test.cpp)
