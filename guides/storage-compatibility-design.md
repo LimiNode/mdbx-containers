@@ -216,6 +216,244 @@ of historical evidence. Disabling sync cannot authorize such a replacement.
   re-entry. Unmanaged inspection/export must remain explicit and isolated;
   unmanaged writes void guarantees until requalification.
 
+### Phase B: proposed checked-open contract
+
+**Design only.** Phase A answers “what would this process write?”.
+B must answer “who established that this DBI uses it?” before the first
+read, not just before a write. In a separate Linux x86-64 upgrade probe
+(C++11/17, writer v1.0.1 with libmdbx 0.13.7 or 0.13.12; reader
+`579c4c76` with 0.13.12), an `int32_t → uint32_t` map stored
+`0 → 111, INT32_MIN → 222`. Both a plain read and
+`open_existing` + `find_bounded` returned **222, 111** in a read-only
+environment. Both bounded requests completed. This is a negative control,
+not a claim about all old stores. Reproduce in separate processes with
+copies of the same file and check that read-only access leaves it unchanged.
+
+#### Candidate catalog v1
+
+One reserved named DBI `_mdbxc_formats`, flags zero, proven built-in
+forward byte order, no duplicates. Budget **one** additional DBI, including
+with sync off. Bind once during exclusive checked connect. Create only
+on explicit empty initialization or verified offline adoption. No user
+binding, capture, raw replacement or recursive registration of the catalog.
+A raw peer cannot supply or rewrite this evidence.
+
+All numbers below are unsigned big-endian. Hex literals are octets.
+`name` is the exact nonempty DBI name, no NUL or reserved prefix, no
+normalization. Allow only lengths representable by u32 and the native name,
+catalog key and record limits, checked **before** mutation. Using the name
+alone as the mapping key avoids adding bytes to a maximum-length name.
+
+| Key | Exact value |
+| --- | --- |
+| `00` | ASCII `MXCT`, `01`, 16-byte nonzero lineage, u64 last allocated ID (initially zero); 29 bytes. |
+| `name` | u64 active ID, u32 current revision; 12 bytes. |
+| `00 01` + u64 ID + u32 revision | u32 name length, name, optional 24-byte application contract below, then exactly 20 bytes of [MXFD v1](storage-descriptor-v1.md). Immutable. |
+| `00 02` + u64 ID | Reserved for retirement. Any such record is incompatible with the first slice. |
+| `00 03` | Offline v1.0.1 adoption only: ASCII `MXA`, `01`, ABI byte (1/2 = little LP64/LLP64; 3/4 = big LP64/LLP64), 1–255 non-NUL bytes referencing the external audit. |
+
+The lineage is local to a store, not a sync origin. Generate it once from
+the OS on explicit initialization; refuse failure or known reuse. Allocate
+`last + 1` under the writer, never wrap, never overwrite a history record.
+Revision 1 is the only supported revision here; changing a format requires
+a new incarnation. A never-published aborted allocation may be retried.
+After restore, use an old lineage only with proof that no published
+allocation or retirement was lost; otherwise require a new verified lineage
+and replication baseline. A copied catalog cannot provide this proof.
+
+Bound lengths before addition, access or allocation. Reject bad magic,
+unknown versions, malformed or trailing bytes, ID zero or above the header
+limit, a missing or misnamed revision, conflicting retirement or invalid
+MXFD. At exclusive enrollment/restore audit **all** records, mappings and
+DBIs in both directions, including duplicate claims, holes and unknown
+record types. Ordinary access checks the referenced chain, not every
+other DBI. This guards managed transitions, not arbitrary native edits.
+
+#### Entry points and atomicity
+
+- Use the existing `KeyValueTable<K,V>` constructors, `open_existing` and
+  `create_only` as the **target** ordinary checked API for the supported
+  map subset. Check both constructor paths **before** the base can
+  open/create unconditionally. `MDBX_CREATE` allows creation on verified
+  absence only. No fallback through flags, `MDBX_DB_ACCEDE`, custom order,
+  missing MXFD or disabled tracking. Unsupported layouts require a separate
+  explicit unmanaged path; do not silently select it by template type.
+  Do not flip defaults in A or claim coverage of other table families.
+- **Registration protects the physical DBI, not just the registering type.**
+  On an otherwise fresh database created by the same version,
+  `KeyValueTable<int32_t,uint32_t>` can store `0 → 111, INT32_MIN → 222`.
+  Today `KeyValueTable<uint32_t,uint32_t>::open_existing` accepts that DBI
+  and reads 222 at zero, and this map or `KeyTable<uint32_t>` can erase
+  the signed minimum. `track_table_bindings` does not prevent this. This
+  is a mismatched user-selected representation, not a change to the codec
+  or a requirement to stop using `MDBX_INTEGERKEY`.
+- In B, **every library-managed access** to a registered DBI needs matching
+  evidence for its family, descriptor and incarnation; a wrapper without
+  a supported expectation must refuse (`MDBX_INCOMPATIBLE`, with context).
+  Check regardless of `track_table_bindings`, including a cached wrapper
+  first bound before enrollment, read-only opens, managed/raw signatures,
+  auto/thread-bound/caller writers and readers, and companion DBIs such as
+  an index or sequence. Check exact names (reject NUL and reserved names
+  before using C-string opens). Do not rely solely on a constructor or
+  `bind_table`: ordinary opens can bypass tracking and cached handles can
+  be used without opening again. Validate every referenced DBI without
+  scanning unrelated tables. Unmanaged inspection/export is separate;
+  native handles, old binaries and native operations in user-defined
+  wrappers are not enforceable. Require exclusive participation for a
+  registered store: no writers bypassing the catalog and no downgrade in
+  place. Clear/drop, including indirect DBI replacement, are not exemptions.
+- Distinguish missing, already present, unmarked, damaged, incompatible,
+  unsupported and capacity errors. No callback, decoding, row probe,
+  mutation or “empty result” on failed admission. Metadata lookups do not
+  spend the caller's row budget. An existing unmarked **empty** DBI is
+  still unmarked. Structural mismatch is not a cache miss.
+- First creation requires a verifiably fresh environment under exclusive
+  initialization or explicit inventory of an existing one. Never rebuild a
+  missing catalog implicitly. Reject a reserved-name collision, including
+  an empty DBI. Do not silently adopt unrelated tables when adding one.
+  Allow offline adoption only with the independent evidence above; retain
+  its audit record outside the DB, tied to lineage, ID and revision. If
+  evidence is insufficient, export with the historical codec into a new
+  environment. A backup or a successful scan alone is not evidence.
+- In one managed writer recheck the name and catalog, reserve the ID,
+  create the DBI, insert revision and association without overwrite,
+  update the header and initialize seeds. Use pending bindings and publish
+  only after successful native commit. On any failure abort the internal
+  writer or enforce [abort-only](../include/mdbx_containers/common/Transaction.ipp)
+  on the caller's active writer, as in [create_only](../include/mdbx_containers/detail/KeyValueAccess.ipp).
+  Failure to mark must itself prevent commit. Never commit for the caller.
+- On first access per managed activation compare the expected descriptor,
+  stored revision, binding identity and native flags/order in **that same
+  snapshot**. Start without a cross-transaction cache. A reused proof must
+  also match owner, environment generation, activation and the transaction's
+  catalog change counter. Reset, renew, abort, move to a new activation or
+  rebind cannot carry proof across that boundary. Invalidate affected
+  proofs on writer edits. Old readers cannot use a later binding.
+  Clear retains identity. Until coordinated retirement exists, refuse drop,
+  native replacement and in-place format change.
+- Do not let a checked table enter an unqualified raw capture, replay or
+  snapshot path. A local marker does not bind historical bytes. Either
+  qualify those paths separately or reject the combination, including
+  direct apply, before data or progress changes. Merely switching capture
+  off does not authorize an unchecked writer.
+
+#### Equivalent physical representatives: a separate write policy
+
+An identical codec is necessary but not sufficient when a custom comparator
+equates different byte strings. The current native and raw experiments use
+`long-key` and `left-key`: an equal-length upsert can retain the first
+name locally while capture uses the second name. A bytewise receiver can
+acknowledge a second row or a missed delete. Different-length equivalents
+can additionally trigger a native assertion with an equal-length value.
+These are different from a fork and from numeric domain disagreement.
+
+A candidate local policy is to preserve the first stored representative
+until deletion. In the actual writer, use `mdbx_get_ex` and copy the returned
+key before mutation; use those same owned bytes for the write and capture.
+Do not pass a mapped key to a mutation and later read it for capture.
+For a missing key use the requested bytes. For a known built-in order keep
+the existing fast path: recorded, still-valid comparator provenance, not
+DBI flags or `mdbx_get_keycmp(flags)`, which returns a default comparator.
+
+This needs one qualified mutation helper for point, byte, bulk and
+reconcile paths, not only a patch to `insert_or_assign`. Retain no-op
+semantics for failed insert/replace/delete and discard capture on rollback.
+A bulk operation must resolve after earlier changes in its writer.
+An `update` callback may throw or alter the row; either revalidate its
+representative after the callback or separately approve a non-reentrant
+contract. A pre-callback lookup alone is not sufficient proof.
+
+The copied-key experiment shows a useful control, not support for unlike
+comparators on peers. Preserve the prerequisite of compatible order and
+domains, including comparison-equal keys and future inserts; a matching ACK
+does not prove it. MXFD v1 does not describe custom order. For the first
+enabled B slice, rejecting sync on registered environments is an acceptable
+explicit boundary until all apply/export/import paths are qualified.
+Check ongoing sessions and resumed staging, not only engine creation;
+reject before optional stores, data, progress or notifications change.
+Do not silently omit a registered user DBI from a complete snapshot.
+No native dependency, write policy or wire change is implemented here.
+
+#### First B implementation and acceptance gates
+
+One opt-in review unit, separate from the descriptor and comparator PRs.
+This specification does not enable checked access on its own.
+
+- `Config::storage_mode` is `StorageMode::Unchecked` for existing callers
+  in this development slice. Check for the reserved catalog at connect and
+  refuse marked stores even in read-only mode. **Unmarked 1.x files are
+  still unsafe here.** Do not change defaults without qualifying every
+  supported family, upgrading users and reviewing the migration path.
+- `InitializeEmpty` requires a writable empty MainDB, no existing catalog
+  and exclusive ownership. Initialize the catalog atomically. After success
+  the saved mode becomes `Checked`; reopening with `connect()` does not
+  initialize again. On a live connection `connect()` is a no-op, as is
+  `connect(config)` with the effective mode: no settings are reapplied.
+  Any other explicit mode, including `InitializeEmpty`, must fail with
+  `MDBX_INCOMPATIBLE` without changing the environment, configuration or
+  bindings. Use a new connection to change storage policy.
+  `Checked` requires an existing store with
+  the catalog and exclusively audits the complete inventory once at open.
+  No application rows in MainDB, no other metadata, unregistered tables,
+  missing IDs or retirement records. Opening a checked store cannot create
+  a missing file. Serialize configuration changes, connect and close while
+  setup owns a private, unpublished environment. Do not hold the admission
+  mutex over acquisition of a native writer: an ordinary writer may take
+  that mutex at commit. Only publish under the mutex after the setup guard
+  has ended. Failure closes the private environment and wakes lifecycle
+  waiters; no other transaction can enter during setup.
+- Every map operation validates the association in its managed snapshot
+  (including raw signatures passed that exact managed handle). Other native
+  handles are outside the contract. No global CRUD mutex, second open of
+  the DBI per operation or catalog scan at transaction start. A typed
+  constructor or strict open with the wrong descriptor fails, even when
+  names, flags and counts match. Families without a descriptor must refuse.
+  No native drop/recreate, closing handles, uncoordinated native access,
+  old process, mixed writers, or registration while other handles are
+  alive. An out-of-band same-name replacement can be indistinguishable.
+- For application-owned canonical **binary** encodings only, use
+  `KeyValueTable<std::string,std::string,EncodedMapOptions<Hi,Lo,Rev>>`.
+  Require checked mode and a bytewise string/string MXFD plus **exactly**
+  ASCII `MXC`, `01`, two big-endian u64 halves of a nonzero stable ID
+  and a nonzero u32 revision. Prefix the MXFD so truncation cannot be
+  mistaken for an ordinary string/string record. No prefix is never
+  a wildcard. The ID names the whole agreement: key/value encoding,
+  domains, comparison and evolution. The application owns the encoders,
+  validation, stable assignment and revision changes. This is not a
+  registration mechanism for arbitrary C++ layouts or custom comparators.
+- `Connection::adopt_v101_copy` is for an offline disposable **copy**,
+  durable and writable with `Checked`, same ABI and native byte order.
+  Accept only v1.0.1 built-in unsigned fixed-width 32/64 → unsigned 32
+  maps, no additional DBIs. Require a `V101Inventory` from trusted history:
+  ABI, immutable unique evidence reference, ordered list of tables and
+  all expected key/value pairs in ascending key order. Check actual DBIs,
+  flags, widths, order, counts and bytes in one exclusive writer. Record
+  a new lineage, one ID per table in list order and the evidence reference.
+  A retry must match all of it and all rows. Never infer unsigned intent
+  from bytes or treat a reference as proof. Keep the audit and original
+  outside the copy; pre-adoption backup is the rollback path.
+- For all other legacy formats **no automatic admission**. Follow the
+  offline export rules below. No reuse of sync progress, and no propagation
+  of local MXCT records. In this slice checked environments refuse engine
+  creation, capture, versioned writes and raw replication. Refuse direct
+  logical map preflight and apply before decoding (including registry
+  calls), capture sessions and suppression scopes. Building a payload
+  alone is not permission to apply it. The current
+  unchecked wire cannot establish peer codec, table ID or history. Do not
+  present the future protocol below as implemented.
+
+The implementation fixture `tests/storage_checked_open` requires an
+installed package. Run C++11/17 with Sync both on/off, both binding modes,
+three incompatible entry points × four operations (48 refusals before
+access), plus eight compatible controls. Separate negative observation
+(`REQUIRE_CHECKED_OPEN=OFF`, `OBSERVE_UNCHECKED_ALIAS=ON`) is **not**
+acceptance. With `TAG_ROOT`, `TAG_NATIVE_INCLUDE` and `TAG_NATIVE_LIBRARY`
+also run the v1.0.1 / libmdbx 0.13.7 writer in its own process. Test
+partial registration and commit failures, malformed records, exhaustion,
+competing creators, read-only, cached handles, stale snapshots, unsupported
+wrappers, restart, clear and identity isolation. Development only until
+these gates, the supported defaults and the rollout policy are qualified.
+
 ### Admission cost
 
 **Local measurements, not a forecast of the implementation.** [Harness](../benchmarks/format_admission_benchmark.cpp)
@@ -310,6 +548,8 @@ restart and converge. The opt-in observation asserts today's **unsafe**
 results on disposable data, not acceptance for a fix. Both cases use
 `backup_to` (normal and compact), real capture, direct peers and read-only
 reopen. CTest leaves unique fixtures under the build directory.
+For an installed development package requiring prerelease consent,
+also pass `-DMDBXC_ALLOW_PRERELEASE=ON`.
 
 **Proposed admission rules, not present today:**
 
@@ -344,6 +584,31 @@ reopen. CTest leaves unique fixtures under the build directory.
   disjoint scopes. Preserve untouched streams and the rejection rules below.
   Detecting a coordinated rollback of all copies and all evidence is
   outside this model. No protocol encoding or external witness is selected.
+
+#### Which continuity evidence would be enough?
+
+Keep the existing continuous-writer prerequisite while evaluating these
+alternatives. A changed epoch can **reject** a known replacement; a
+matching, copied epoch cannot prove continuity. Comparing a single retained
+batch also fails the identical-third-change control.
+
+A candidate for a future protocol is a committed baseline identity plus
+ordered prefix checkpoints per origin and immutable stream/scope. Extend
+the proof over the previous checkpoint and the complete canonical atomic
+change, including the table identities and revisions in effect **then**.
+Compare at the receiver's exact boundary. If checkpoints are sparse,
+reconstruct from a trusted common anchor and the intervening ordered
+changes; never round progress up or down. Retain the floor checkpoint
+with its history references before pruning. If the required interval is
+gone, stop for a verified baseline. Never splice in a global checkpoint
+for a scoped stream, or certify an entire logical-aware publication from
+its raw subset. This option needs durable state on both sides, versioned
+negotiation and failure tests; no new wire field is assumed here.
+
+Until that exists, require an operationally fenced handover with evidence
+covering published progress, or rebootstrap. Treat an unverified restore
+as unsupported for incremental continuation. Keep this release decision
+independent of the local checked-open work.
 
 ### From capture to publication
 
@@ -471,4 +736,7 @@ scoped replay with unrelated DBIs, direct apply, historical flags and both
 snapshot modes including empty tables, staged restart and final recheck.
 Assert data, associations, progress, durable replay state, callbacks and
 acks after reopen; include compatible controls. Repeat across supported
-ABIs, installed C++11/17 consumers and libmdbx versions before any RC.
+ABIs, installed C++11/17 consumers and libmdbx versions before an RC
+claiming these paths. Explicitly exclude unqualified paths; do not
+introduce checked defaults or new storage rules between the RC and
+stable without a new candidate and fresh qualification.
