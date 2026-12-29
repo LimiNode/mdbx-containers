@@ -10,6 +10,8 @@
 
 > **Development branch — 2.0.0-dev, not a release.** Use a reviewed commit
 > of `main` for development and an exact tag on `stable` for releases.
+> [Release documentation](https://liminode.github.io/mdbx-containers/) ·
+> [Development documentation](https://liminode.github.io/mdbx-containers/dev/) ·
 > [Package selection](guides/build-and-test.md#release-channels).
 > Installed development packages require both `MDBXC_ALLOW_PRERELEASE=ON`
 > and `mdbx_containers_DIR` with an unversioned `find_package`.

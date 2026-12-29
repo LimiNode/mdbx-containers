@@ -10,6 +10,8 @@
 
 > **Ветка разработки — 2.0.0-dev, не релиз.** Для разработки закрепляйте
 > проверенный коммит `main`, для выпуска — точный тег на `stable`.
+> [Документация выпуска](https://liminode.github.io/mdbx-containers/) ·
+> [Документация разработки](https://liminode.github.io/mdbx-containers/dev/) ·
 > [Выбор пакета](guides/build-and-test.md#release-channels).
 > Для установленной сборки разработки нужны и `MDBXC_ALLOW_PRERELEASE=ON`,
 > и `mdbx_containers_DIR`; вызывайте `find_package` без версии.

@@ -2,32 +2,142 @@ name: publish
 
 on:
   push:
-    branches:
-      - main
+    branches: [main, stable]
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/publish.yaml
+      - cmake/BuildDocumentation.cmake
+      - CMakeLists.txt
+      - Doxyfile
+      - docs/**
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.event.pull_request.number || 'site' }}
+  cancel-in-progress: false
+
 jobs:
-  deploy:
-    runs-on: ubuntu-22.04
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      development: ${{ steps.render.outputs.development }}
+      release: ${{ steps.render.outputs.release }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
-          submodules: "true"
+          path: development
+          # A manual run on a stacked branch is a preview of that exact SHA.
+          # Only stable needs a separate development checkout from main.
+          ref: ${{ github.ref == 'refs/heads/stable' && 'main' || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: release
+          ref: stable
           fetch-depth: 0
-      - name: Inject version into mainpage.dox
+          persist-credentials: false
+      - name: Build stable and development together
+        id: render
         run: |
-          TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "0.0.0-untagged")
-          TAG=$(echo "$TAG" | sed 's/^v//')
-          echo "Using version: $TAG"
-          test -f docs/mainpage.dox || { echo "mainpage.dox not found!"; exit 1; }
-          sed -i "0,/VERSION_PLACEHOLDER/s//$TAG/" docs/mainpage.dox
-      - name: Generate Documentation
-        uses: mattnotmitt/doxygen-action@edge
-      - name: Publish generated content to GitHub Pages
-        uses: tsunematsu21/actions-publish-gh-pages@v1.0.2
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y doxygen
+          for root in development release; do
+            git -C "$root" submodule update --init -- .github/doxygen-awesome-css
+          done
+          tag=$(git -C release tag --points-at HEAD | grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+')
+          cmake -DSTABLE_ROOT=release -DDEV_ROOT=development "-DSTABLE_TAG=$tag" \
+            "-DDEV_SHA=$(git -C development rev-parse HEAD)" -DOUTPUT=render \
+            -P development/cmake/BuildDocumentation.cmake
+          for root in development release; do
+            echo "$root=$(git -C "$root" rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          done
+      - uses: actions/upload-artifact@v4
         with:
-          dir: docs/html
-          branch: gh-pages
-          token: ${{ secrets.ACCESS_TOKEN }}
-        continue-on-error: true
+          name: documentation
+          path: render/site/
+          include-hidden-files: true
+          if-no-files-found: error
+
+  deploy:
+    needs: build
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stable')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      contents: write
+      pages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: gh-pages
+          path: published
+      - uses: actions/download-artifact@v4
+        with:
+          name: documentation
+          path: site
+      - name: Publish one complete site and verify both live versions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEV_SHA: ${{ needs.build.outputs.development }}
+          STABLE_SHA: ${{ needs.build.outputs.release }}
+        run: |
+          set -euo pipefail
+          pages="repos/$GITHUB_REPOSITORY/pages"
+          url=$(gh api "$pages" --jq 'select(.build_type=="legacy" and .source.branch=="gh-pages" and .source.path=="/") | .html_url')
+          test -n "$url"
+          test -s site/index.html
+          test -s site/dev/index.html
+          test -s site/version.txt
+          test -s site/dev/version.txt
+          test -f site/.nojekyll
+          for branch in main stable; do
+            current=$(gh api "repos/$GITHUB_REPOSITORY/branches/$branch" --jq .commit.sha)
+            source="$DEV_SHA"
+            if [[ "$branch" == stable ]]; then source="$STABLE_SHA"; fi
+            if [[ "$current" != "$source" ]]; then
+              echo "::error::$branch changed during the build. Refusing stale documentation."
+              exit 1
+            fi
+          done
+          if test -f published/CNAME; then cp published/CNAME site/; fi
+          # Index the fresh artifact, not the previous site's stale files.
+          publish_git() {
+            git --git-dir="$GITHUB_WORKSPACE/published/.git" --work-tree="$GITHUB_WORKSPACE/site" "$@"
+          }
+          publish_git add -f -A
+          if ! publish_git diff --cached --quiet; then
+            publish_git -c 'user.name=github-actions[bot]' \
+              -c 'user.email=41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -m "docs(pages): refresh both channels" -m "Built by run $GITHUB_RUN_ID."
+            publish_git push origin HEAD:gh-pages
+          fi
+          expected=$(publish_git rev-parse HEAD)
+          # A GITHUB_TOKEN push alone does not trigger a branch Pages build.
+          gh api --method POST "$pages/builds" --silent
+          for attempt in {1..30}; do
+            built=$(gh api "$pages/builds/latest" --jq 'select(.status=="built") | .commit')
+            if [[ "$built" == "$expected" ]]; then
+              ready=1
+              for path in '' 'dev/'; do
+                label=$(cat "site/${path}version.txt")
+                if ! curl -fsSL --connect-timeout 5 --max-time 10 "${url%/}/${path}index.html?rev=$expected-$attempt" -o live.html ||
+                   ! grep -Fq "Version: $label</p>" live.html; then
+                  ready=0
+                fi
+              done
+              if [[ "$ready" == 1 ]]; then
+                echo "Verified $expected at $url"
+                exit 0
+              fi
+            fi
+            echo "Waiting for Pages build $expected ($attempt/30)"
+            sleep 10
+          done
+          echo "::error::Pages did not build $expected"
+          exit 1
