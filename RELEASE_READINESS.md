@@ -1,51 +1,57 @@
 # Release readiness
 
-## Decision
+**Development only. Do not tag 2.0.0-rc.1 or upgrade existing stores in place.**
+The earlier corrective-branch checklist (including #334) was not evidence
+of compatibility with v1.0.1. Historical milestone 1.0.2 is not a release.
 
-`BLOCKED_PENDING_CORRECTIVE_MERGE`
+## Channels
 
-The baseline should not be released as an infrastructure dependency until the P1 corrective changes are reviewed and merged. The corrective branch itself passes the local supported Linux matrix described below, but it is not a release because no merge, tag, or release action was performed.
+- `stable` carries releases. Pin the exact release tag, currently `v1.0.1`.
+  Preserve the 1.x line while qualifying 2.0. Do not infer the current
+  release from the nearest reachable tag on `main`.
+- `main` carries development builds. A numeric CMake version and a source
+  suffix identify `2.0.0-dev`. Pin an exact reviewed commit and follow
+  [package selection](guides/build-and-test.md#release-channels).
+- Clear the suffix only as part of a reviewed stable release. Match the
+  project version, changelog, package checks and exact stable tag. Stable
+  version files use SameMajorVersion; prereleases must not satisfy a
+  stable version request. Require both `MDBXC_ALLOW_PRERELEASE=ON` and
+  the package directory for an unversioned development lookup. Test
+  competing prefixes and a cached release path replaced by development.
 
-## Supported local contract
+## Before any 2.0 release candidate
 
-| Dimension | Verified locally | Status |
-| --- | --- | --- |
-| Linux GCC 14.2, C++11 Debug | 233/233 CTest | Ready locally |
-| Linux GCC 14.2, C++17 Debug | 234/234 CTest | Ready locally |
-| Linux GCC 14.2, C++17 Release benchmarks | All four benchmark targets built and run | Ready locally |
-| Installed CMake package | Consumer built and ran with fake external MDBX config | Ready locally |
-| AddressSanitizer | Manual scalar and absent-DBI probe passed | Partial, full CMake sanitizer option unavailable |
-| UBSan | Not run in this restored worktree | Pending |
-| Clang | Toolchain unavailable | Pending CI |
-| MinGW | Toolchain unavailable | Pending CI |
-| MSVC | Toolchain and external MDBX combination not available | Classify in CI before support claim |
-| macOS | Runner unavailable locally | Pending CI |
-| Doxygen | Binary unavailable locally | Pending CI |
-| GitHub exact-head Archcheck | Run 372 for verification head `15536de` | Passed |
-| GitHub exact-head CI | Run 804 for verification head `15536de` | Passed |
-| Real process raw HTTP smoke | `sync_18_http_node_fleet` master-replica and mesh | Passed |
+1. Freeze the supported checked access paths, including ordinary opens,
+   read-only access and writes. Verify rejection of unknown, unmarked,
+   corrupt and incompatible data **before** typed access. Flag equality,
+   matching physical width and a valid descriptor for a C++ type alone
+   cannot establish a table's origin. See [storage proposal #369](https://github.com/LimiNode/mdbx-containers/pull/369).
+2. Repeat [numeric upgrade fixtures](guides/numeric-key-compatibility.md)
+   against the actual candidate, including LP64, LLP64 and both C++ modes.
+   For legacy signed 32-bit keys check that zero and the minimum do not
+   silently exchange meanings. Include signed zero, out-of-domain ranks,
+   duplicate layouts and tagged versus raw heterogeneous values.
+3. Document backed-up, offline conversion with the original key codec
+   and ABI. Reconcile collisions explicitly; verify identities, indexes,
+   metadata and queries after reopen. Keep the original for rollback.
+   Require a full consumer rebuild; this is not a data conversion.
+4. Qualify or explicitly exclude every unsupported replication path.
+   Sync is experimental. Wire compatibility is not storage compatibility.
+   Require proof of the source history before incremental handover after
+   a restore or clone. Without proof, rebootstrap; do not reuse a cursor.
+   Cover raw apply and snapshots independently before promising either.
+5. On the exact candidate run CI, native checked reads, sanitizer suites,
+   installed consumers and supported libmdbx versions on the documented
+   platforms. Record versions, commands, logs and failures, not just
+   workflow colors. Run post-merge CI on the integrated revision too.
 
-## Blockers
+### Open qualification finding: custom key equality
 
-1. Review and merge F-001, F-002, and F-003 corrective code with their regression tests.
-2. Merge PR #334 after review. Its exact-head CI and Archcheck are green.
-3. Run the repository Doxygen job and inspect owned-header warnings.
-4. Verify the external MDBX package mode used by the release consumer. The local consumer used a fake config because the bundled build does not install an external MDBX package config.
-
-## Non-blocking follow-ups
-
-- Selective replication HTTP/WebSocket routing, scoped snapshot/resume, and retention
-- Persisted logical recovery resume from PR #332
-- Stale repository links in README and Doxygen, addressed by the follow-up documentation batch
-- Sync engine header decomposition
-- Reconciliation allocation profiling
-- Exact-vector search strategy for large collections
-- Additional allocation-failure and process-crash fault injection
-
-## Compatibility and migration
-
-The corrective branch does not alter persisted records, key encoding, DBI names, codec versions, or transport frames. No migration or compatibility fixture update is required.
-
-## Release acceptance criteria
-
-A release can proceed after the P1 branch is merged, exact-head CI is green on the supported platform matrix, and the documentation-only stale-link PR is either merged or explicitly tracked. The branch must remain free of unreviewed wire-format changes and release metadata changes.
+On Linux x86-64, the existing [composite key test](tests/composite_key_test.cpp)
+aborts in native `cursor_put` with assertions enabled in libmdbx 0.13.12
+and 0.14.4. The custom comparator equates `long-key` and `l`; replacing
+`old` with `new` via the shorter key also reproduces with plain
+`mdbx_put`. This is not a failure of the built-in numeric ordering or
+the bounded read APIs. Qualify how equivalent keys of different lengths
+are written, including the bytes used for capture, or explicitly exclude
+this case. A passing build with native assertions disabled is not proof.

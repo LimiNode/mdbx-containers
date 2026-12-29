@@ -19,6 +19,10 @@ All notable changes to this project will be documented in this file.
   bool), NaN ranks and the noncanonical negative-zero rank. Valid key bytes,
   ordering and flags are unchanged. This is not a storage-format check:
   raw replication and point lookups may not decode stored keys.
+- Packaging: `main` is now `2.0.0-dev`, not a 1.x update. Select a pinned
+  development installation with `mdbx_containers_DIR` and explicitly opt in
+  with `MDBXC_ALLOW_PRERELEASE=ON`; versioned requests still reject it.
+  See [release channels](guides/build-and-test.md#release-channels).
 - Tables: `KeyValueTable::create_only` creates named maps and small initial
   rows in one caller-owned writer. After commit, use `open_existing` with a
   reader and reuse the map. Raw incremental replication captures seed
@@ -278,7 +282,7 @@ All notable changes to this project will be documented in this file.
   and `+0.0` to one physical zero key and reject NaN keys. Existing
   development DBIs containing older `-0.0` or NaN keys must be rebuilt.
 
-## [v1.0.2] - 2026-05-02
+### Development milestone 1.0.2 — 2026-05-02 (not a release tag)
 - Added this changelog to track release history in a compact, release-oriented format.
 - Moved bundled dependency infrastructure from `libs/` to `external/`, including the `external/libmdbx` submodule path and related CMake references.
 - Removed the unused `MDBXC_BUILD_STATIC_LIB` option and made `mdbx_containers` always build as a header-only CMake `INTERFACE` target.

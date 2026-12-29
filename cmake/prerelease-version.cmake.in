@@ -1,0 +1,14 @@
+# A development build is neither a stable 2.0.0 nor a compatible 1.x.
+# CMake caches a successful search in <package>_DIR. The directory alone
+# is not consent when a release prefix is later replaced by a prerelease.
+set(PACKAGE_VERSION "@MDBXC_VERSION_STRING@")
+set(PACKAGE_VERSION_COMPATIBLE FALSE)
+set(PACKAGE_VERSION_EXACT FALSE)
+get_filename_component(_mdbxc_requested "${mdbx_containers_DIR}" REALPATH)
+get_filename_component(_mdbxc_candidate "${CMAKE_CURRENT_LIST_DIR}" REALPATH)
+string(TOUPPER "${MDBXC_ALLOW_PRERELEASE}" _mdbxc_opt_in)
+if(NOT _mdbxc_opt_in MATCHES "^(ON|TRUE|YES|1)$" OR
+   NOT "${PACKAGE_FIND_VERSION}" STREQUAL "" OR NOT mdbx_containers_DIR OR
+   NOT _mdbxc_requested STREQUAL _mdbxc_candidate)
+    set(PACKAGE_VERSION_UNSUITABLE TRUE)
+endif()

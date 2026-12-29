@@ -1,0 +1,20 @@
+cmake_minimum_required(VERSION 3.18)
+project(mdbxc_external_mdbx LANGUAGES C)
+
+# A relocatable external target backed by the pinned C library, not the
+# interface-only target used in the transport name-resolution tests.
+get_filename_component(root "${CMAKE_CURRENT_LIST_DIR}/../../../.." ABSOLUTE)
+set(MDBX_SOURCE "${root}/external/libmdbx" CACHE PATH "Amalgamated libmdbx source tree")
+add_library(mdbx STATIC "${MDBX_SOURCE}/mdbx.c")
+target_include_directories(mdbx PUBLIC "$<INSTALL_INTERFACE:include>")
+if(WIN32)
+    target_link_libraries(mdbx PUBLIC ntdll)
+    if(MINGW AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+        target_link_options(mdbx PUBLIC "-Wl,--undefined=_tls_used")
+    endif()
+elseif(UNIX)
+    target_link_libraries(mdbx PUBLIC pthread)
+endif()
+install(TARGETS mdbx EXPORT external ARCHIVE DESTINATION lib)
+install(FILES "${MDBX_SOURCE}/mdbx.h" DESTINATION include)
+install(EXPORT external NAMESPACE mdbx:: FILE mdbxConfig.cmake DESTINATION lib/cmake/mdbx)

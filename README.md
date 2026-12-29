@@ -8,6 +8,18 @@
 
 [Russian version](README-RU.md)
 
+> **Development branch — 2.0.0-dev, not a release.** Use a reviewed commit
+> of `main` for development and an exact tag on `stable` for releases.
+> [Package selection](guides/build-and-test.md#release-channels).
+> Installed development packages require both `MDBXC_ALLOW_PRERELEASE=ON`
+> and `mdbx_containers_DIR` with an unversioned `find_package`.
+>
+> **Before upgrading from 1.x:** even a read-only lookup can return another
+> row. Matching DBI flags and a successful `open_existing` do not identify
+> the key encoding. Do not write to an unverified store or replay its raw
+> history. Keep a backup and follow the [numeric key guide](guides/numeric-key-compatibility.md).
+> Rebuild all consumers together; recompiling does not convert the data.
+
 **mdbx-containers** is a lightweight header-only C++11/17 library that bridges [libmdbx](https://github.com/erthink/libmdbx) with familiar STL-style APIs. It persists key-value data in MDBX while providing high performance and transaction helpers.
 
 > Note  
