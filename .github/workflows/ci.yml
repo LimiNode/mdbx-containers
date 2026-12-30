@@ -135,7 +135,7 @@ jobs:
             -DTAG_ROOT="$PWD/tag-src" -DTAG_NATIVE_INCLUDE="$PWD/tag-native" \
             -DTAG_NATIVE_LIBRARY="$PWD/old/libmdbx.a"
           cmake --build admission --parallel 2
-          ctest --test-dir admission -N | grep -Fx 'Total Tests: 57'
+          ctest --test-dir admission -N | grep -Fx 'Total Tests: 58'
           ctest --test-dir admission --no-tests=error --output-on-failure -j 2
 
   parent-targets:
