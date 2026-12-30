@@ -6675,6 +6675,13 @@ void test_ordered_logical_delivery_enforces_receiver_frontier() {
     MDBXC_TEST_ASSERT(second_ack.acknowledged_through == 2u);
     MDBXC_TEST_ASSERT(apply_calls == 2);
 
+    mdbxc::sync::LogicalDeliveryEnvelope fourth = second;
+    fourth.origin_sequence = 4u;
+    fourth.frame_id = "ordered-4";
+    const auto later_gap = engine.apply_ordered_logical_delivery_envelope(fourth);
+    MDBXC_TEST_ASSERT(!later_gap.ok && later_gap.retryable);
+    MDBXC_TEST_ASSERT(later_gap.acknowledged_through == 2u);
+
     const mdbxc::sync::LogicalDeliveryAcknowledgement receiver_ahead_duplicate =
         engine.apply_ordered_logical_delivery_envelope(first);
     MDBXC_TEST_ASSERT(receiver_ahead_duplicate.ok);
@@ -6711,6 +6718,7 @@ void test_ordered_logical_delivery_enforces_receiver_frontier() {
         engine.apply_ordered_logical_delivery_envelope(first);
     MDBXC_TEST_ASSERT(!pruned_duplicate.ok);
     MDBXC_TEST_ASSERT(!pruned_duplicate.retryable);
+    MDBXC_TEST_ASSERT(pruned_duplicate.acknowledged_through == 0u);
     MDBXC_TEST_ASSERT(apply_calls == 2);
 
     mdbxc::sync::LogicalDeliveryEnvelope wrong_destination = second;
@@ -6884,6 +6892,76 @@ void test_cumulative_logical_delivery_acknowledgement_recovers_after_restart() {
     receiver_conn->disconnect();
     cleanup(sender_path);
     cleanup(receiver_path);
+}
+
+void test_failed_replay_preserves_cause_and_pending_prefix() {
+    using mdbxc::sync::LogicalDeliveryEnvelopeCodec;
+    using mdbxc::sync::SyncEngine;
+    const auto origin = make_node(0x43);
+    const auto receiver = make_node(0x44);
+    const auto db = make_node(0x45);
+    const std::string schema = "app.failed_replay";
+    mdbxc::Config source;
+    source.pathname = "failed_replay_sender.mdbx";
+    source.no_subdir = true;
+    source.max_dbs = 24;
+    mdbxc::Config target = source;
+    target.pathname = "failed_replay_receiver.mdbx";
+    cleanup(source.pathname);
+    cleanup(target.pathname);
+
+    std::vector<std::vector<std::uint8_t>> original;
+    int calls = 0;
+    // Test both kinds of refusal before and after reopening both sides:
+    // a matching delivery key with different bytes, then a pruned marker.
+    for (unsigned attempt = 0; attempt < 4; ++attempt) {
+        auto sender_conn = mdbxc::Connection::create(source);
+        auto receiver_conn = mdbxc::Connection::create(target);
+        SyncEngine sender(sender_conn);
+        SyncEngine replica(receiver_conn);
+        sender.initialize_local_identity(origin, db);
+        replica.initialize_local_identity(receiver, db);
+        if (attempt == 0) replica.register_logical_schema(schema, make_record("events"));
+        mdbxc::KeyValueTable<int, std::string> table(receiver_conn, "events");
+        CountingDeliveryLogicalAdapter adapter(table, schema, calls);
+        replica.register_logical_adapter(adapter);
+        if (attempt == 0) {
+            for (std::uint8_t i = 1u; i <= 2u; ++i) {
+                auto incoming = sender.enqueue_logical_delivery(
+                    db, receiver, make_outbox_test_frame(schema, i));
+                original.push_back(LogicalDeliveryEnvelopeCodec::encode(incoming));
+                if (i == 1u) incoming.frame.changes[0].payload[0] = 0x7Fu;
+                MDBXC_TEST_ASSERT(replica.apply_ordered_logical_delivery_envelope(incoming).ok);
+            }
+        }
+        if (attempt == 2) {
+            MDBXC_TEST_ASSERT(replica.prune_ordered_logical_delivery_markers(origin) == 2u);
+        }
+        const auto first = LogicalDeliveryEnvelopeCodec::decode(original.front());
+        const auto capabilities = sender.logical_delivery_hello().capabilities;
+        const auto rejected = replica.apply_ordered_logical_delivery_envelope(first, &capabilities);
+        MDBXC_TEST_ASSERT(!rejected.ok && !rejected.retryable);
+        MDBXC_TEST_ASSERT(rejected.acknowledged_through == 0u);
+        MDBXC_TEST_ASSERT(rejected.error.find(attempt < 2 ? "identity conflict" : "missing")
+                          != std::string::npos);
+        mdbxc::sync::DirectLogicalDeliveryPeer peer(replica);
+        const auto dispatch = sender.deliver_pending_logical_deliveries(peer, db, receiver, 1u);
+        MDBXC_TEST_ASSERT(!dispatch.ok && !dispatch.retryable && dispatch.delivered == 0u);
+        MDBXC_TEST_ASSERT(dispatch.error == rejected.error);
+        MDBXC_TEST_ASSERT(sender.logical_delivery_acknowledged_through(db, receiver) == 0u);
+        MDBXC_TEST_ASSERT(sender.logical_delivery_known_tail(db, receiver) == 2u);
+        const auto pending = sender.pending_logical_deliveries(db, receiver);
+        MDBXC_TEST_ASSERT(pending.size() == original.size());
+        for (std::size_t i = 0; i < pending.size(); ++i) {
+            MDBXC_TEST_ASSERT(LogicalDeliveryEnvelopeCodec::encode(pending[i]) == original[i]);
+        }
+        MDBXC_TEST_ASSERT(calls == 2 && table.at(90) == "2");
+        auto read = receiver_conn->transaction(mdbxc::TransactionMode::READ_ONLY);
+        mdbxc::sync::LogicalDeliveryOrderStore order(receiver_conn->env_handle());
+        MDBXC_TEST_ASSERT(order.last_applied(read.handle(), origin) == 2u);
+    }
+    cleanup(source.pathname);
+    cleanup(target.pathname);
 }
 
 void test_ordered_logical_delivery_loopback_cleans_outbox() {
@@ -7262,6 +7340,7 @@ int main() {
     test_ordered_logical_delivery_enforces_receiver_frontier();
     test_ordered_logical_delivery_dispatch_cleans_outbox_and_markers();
     test_cumulative_logical_delivery_acknowledgement_recovers_after_restart();
+    test_failed_replay_preserves_cause_and_pending_prefix();
     test_ordered_logical_delivery_loopback_cleans_outbox();
     test_ordered_logical_delivery_dispatch_rejects_invalid_acknowledgements();
     test_ordered_logical_delivery_rejects_fresh_receiver_route_gap();

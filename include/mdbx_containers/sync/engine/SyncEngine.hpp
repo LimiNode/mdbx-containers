@@ -1031,7 +1031,8 @@ namespace sync {
 
                 const std::uint64_t last = order.last_applied(
                     txn.handle(), envelope.origin_node_id);
-                acknowledgement.acknowledged_through = last;
+                // A failed replay cannot confirm the sender's history. Until
+                // its exact marker matches, leave the failure frontier at zero.
                 if (envelope.origin_sequence <= last) {
                     bool exact_replay = false;
                     try {
@@ -1069,6 +1070,7 @@ namespace sync {
                     txn.rollback();
                     return acknowledgement;
                 }
+                acknowledgement.acknowledged_through = last;
                 if (last == (std::numeric_limits<std::uint64_t>::max)() ||
                     envelope.origin_sequence != last + 1u) {
                     set_logical_delivery_acknowledgement_failure(
