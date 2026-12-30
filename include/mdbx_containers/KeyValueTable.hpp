@@ -21,8 +21,8 @@ namespace mdbxc {
     /// \brief Map-like table persisted in MDBX.
     /// \tparam KeyT Type of the keys.
     /// \tparam ValueT Type of the values.
-    /// \tparam Options Compile-time table policy. Does not change the database
-    ///         storage format.
+    /// \tparam Options Non-reference policy type. EncodedMapOptions additionally
+    ///         requires a matching application codec in the Checked catalog.
     /// \details
     /// Provides one stored value per key, similar to \c std::map. \c insert()
     /// succeeds only when the key is absent, while \c insert_or_assign() and
@@ -40,6 +40,8 @@ namespace mdbxc {
     ///          mutating behavior of \c std::map::operator[].
     template<class KeyT, class ValueT, class Options = DefaultTableOptions>
     class KeyValueTable final : public BaseTable {
+        static_assert(!std::is_reference<Options>::value,
+                      "KeyValueTable Options must not be a reference");
     public:
         typedef std::pair<KeyT, ValueT> value_type;
 

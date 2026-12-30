@@ -7,12 +7,14 @@
 
 namespace mdbxc {
 
-    /// Application-owned codec for pre-encoded string -> string maps.
-    /// High:Low identifies the entire byte contract (including order);
-    /// revision must change on any incompatible encoding change.
-    /// A declaration is a promise, not a validator or a serializer.
+    /// \brief Application-owned codec for pre-encoded string-to-string maps.
+    /// \tparam High Upper half of the nonzero ID for the entire byte contract, including order.
+    /// \tparam Low Lower half of that ID.
+    /// \tparam Revision Nonzero revision; change it for any incompatible encoding change.
+    /// \note Use a type alias, not inheritance. CV qualifiers do not change the contract.
+    /// This declaration neither validates nor converts the supplied bytes.
     template<std::uint64_t High, std::uint64_t Low, std::uint32_t Revision>
-    struct EncodedMapOptions : DefaultTableOptions {
+    struct EncodedMapOptions final : DefaultTableOptions {
         static_assert((High || Low) && Revision, "A stable nonzero codec ID and revision are required");
     };
 
@@ -99,7 +101,7 @@ namespace storage_v1 {
     }
 
     template<class Options>
-    struct MapExpectation {
+    struct MapExpectationImpl {
         static constexpr bool requires_checked = false;
         template<class K, class V>
         static bool describe(MapFormat& out) noexcept {
@@ -108,7 +110,7 @@ namespace storage_v1 {
     };
 
     template<std::uint64_t High, std::uint64_t Low, std::uint32_t Revision>
-    struct MapExpectation<EncodedMapOptions<High, Low, Revision>> {
+    struct MapExpectationImpl<EncodedMapOptions<High, Low, Revision>> {
         static constexpr bool requires_checked = true;
         template<class K, class V>
         static bool describe(MapFormat& out) noexcept {
@@ -121,6 +123,10 @@ namespace storage_v1 {
             return true;
         }
     };
+
+    // Both constructors and strict factories must recognize decltype(constexpr_options).
+    template<class Options>
+    using MapExpectation = MapExpectationImpl<typename std::remove_cv<Options>::type>;
 
     inline MapFormat decode_revision(MappedBytes bytes, const std::string& name) {
         require(bytes.data && bytes.size >= 24 && bytes.size - 24 >= name.size() &&

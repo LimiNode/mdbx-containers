@@ -49,6 +49,20 @@ Do not use native handles to modify the inventory, replace DBIs or change
 comparators. Assignment through `BaseTable&` is no longer public; assign
 like-typed maps instead. Rebuild consumers.
 
+Name an application codec with `using Format = mdbxc::EncodedMapOptions<11, 22, 1>;`
+(choose your own stable ID and revision). `const`, `volatile` and their
+combination denote the same contract, including `decltype` of a constexpr
+object. Do not derive from this final type or pass a reference as the map
+policy. Plain string maps and other IDs or revisions cannot open its DBI.
+
+Earlier experimental builds could record a qualified or derived codec as
+plain strings. That catalog entry cannot distinguish such bytes from a real
+plain map. Quarantine suspect stores, including unmarked ones. Recover the
+original codec from independent application records, verify an offline copy
+and re-export into a fresh Checked store with an explicit codec. If the
+identity is unknown, stop. Do not relabel an existing entry or infer its
+format from a successful read.
+
 The default unchecked profile rejects marked environments but cannot
 identify old unmarked codecs. Do not infer the format from flags or a
 successful read. `Connection::adopt_v101_copy` is restricted to an offline

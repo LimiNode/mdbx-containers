@@ -301,6 +301,96 @@ void application_codec() {
     denied([&cfg] { Typed unmarked(cfg, "bytes"); });
 }
 
+template<class Policy>
+using BytesMap = mdbxc::KeyValueTable<std::string, std::string, Policy>;
+
+void qualified_codec() {
+    using Format = mdbxc::EncodedMapOptions<11, 22, 1>;
+    using Other = mdbxc::EncodedMapOptions<12, 22, 1>;
+    using Next = mdbxc::EncodedMapOptions<11, 22, 2>;
+    constexpr Format codec{};
+    using Qualified = decltype(codec);
+    static_assert(std::is_same<Qualified, const Format>::value, "Reproduce constexpr policy");
+    const std::string key("k\0x", 3), value("v\0x", 3);
+    auto cfg = config("qualified.mdbx");
+    const auto conn = mdbxc::Connection::create(cfg);
+    {
+        auto write = conn->transaction();
+        BytesMap<Qualified>::create_only(conn, "rows", write, {{key, value}});
+        write.commit();
+    }
+    BytesMap<volatile Format> ordinary(conn, "ordinary");
+    ordinary.insert_or_assign(key, value);
+    MDBXC_TEST_ASSERT(BytesMap<Format>(conn, "ordinary").at(key) == value);
+    MDBXC_TEST_ASSERT(BytesMap<const volatile Format>(conn, "rows").at(key) == value);
+    denied([&conn] { BytesMap<const Other> wrong(conn, "ordinary"); });
+    denied([&conn] { BytesMap<volatile Next> wrong(conn, "rows"); });
+    denied([&conn] { Text wrong(conn, "ordinary"); });
+    denied([&conn] { mdbxc::KeyValueTable<int, std::string, Qualified> wrong(conn, "invalid"); });
+    {
+        auto write = conn->transaction();
+        denied([&conn, &write] {
+            mdbxc::KeyValueTable<std::string, int, volatile Format>::create_only(conn, "invalid", write);
+        });
+        write.rollback();
+    }
+    // Replace a valid revision within this snapshot after binding a wrapper.
+    // Storage must be rechecked before decoding, spending a probe or writing.
+    {
+        auto write = conn->transaction();
+        const std::string second_revision("\0\1\0\0\0\0\0\0\0\2\0\0\0\1", 14);
+        auto bytes = record(write.handle(), second_revision);
+        const std::size_t codec_offset = 4 + std::string("ordinary").size();
+        MDBXC_TEST_ASSERT(bytes.size() == codec_offset + 24 + mx::Descriptor{}.size());
+        MDBXC_TEST_ASSERT(mx::read_be(bytes.data() + codec_offset + 4, 8) == 11);
+        MDBXC_TEST_ASSERT(mx::read_be(bytes.data() + codec_offset + 12, 8) == 22);
+        MDBXC_TEST_ASSERT(mx::read_be(bytes.data() + codec_offset + 20, 4) == 1);
+        bytes[codec_offset + 23] = 2;
+        put(write.handle(), second_revision, bytes);
+        std::string out("sentinel");
+        mdbxc::ReadBudget budget(mdbxc::ReadLimits{});
+        denied([&ordinary, &key, &out, &budget, &write] { ordinary.find_bounded(key, out, budget, write); });
+        MDBXC_TEST_ASSERT(out == "sentinel" && !budget.usage().probes && !budget.usage().decoded_records);
+        denied([&ordinary, &key, &write] { ordinary.insert_or_assign(key, "changed", write); });
+        write.rollback();
+    }
+    conn->disconnect();
+    cfg.storage_mode = Mode::Checked;
+    cfg.read_only = true;
+    MDBXC_TEST_ASSERT(BytesMap<Qualified>(cfg, "ordinary").at(key) == value);
+    denied([&cfg] { BytesMap<const volatile Next> wrong(cfg, "rows"); });
+    conn->connect(cfg);
+    {
+        auto read = conn->transaction(TransactionMode::READ_ONLY);
+        MDBXC_TEST_ASSERT(conn->named_table_count(read) == 3);
+        MDBXC_TEST_ASSERT(record(read.handle(), "invalid").empty());
+        const auto header = record(read.handle(), std::string(1, 0));
+        MDBXC_TEST_ASSERT(mx::decode_header({header.data(), header.size()}).last == 2);
+        MDBXC_TEST_ASSERT(BytesMap<Format>::open_existing(conn, "rows", read).at(key, read) == value);
+        auto map = BytesMap<const volatile Format>::open_existing(conn, "rows", read);
+        std::string out;
+        mdbxc::ReadBudget budget(mdbxc::ReadLimits{});
+        MDBXC_TEST_ASSERT(map.find_bounded(key, out, budget, read) == mdbxc::ReadStatus::Complete);
+        MDBXC_TEST_ASSERT(out == value);
+        denied([&conn, &read] { BytesMap<const Next>::open_existing(conn, "rows", read); });
+        denied([&conn, &read] { BytesMap<const volatile Other>::open_existing(conn, "rows", read); });
+        denied([&conn, &read] { Text::open_existing(conn, "rows", read); });
+    }
+    conn->disconnect();
+    cfg.pathname = "qualified-unchecked.mdbx";
+    cfg.storage_mode = Mode::Unchecked;
+    cfg.read_only = false;
+    const auto legacy = mdbxc::Connection::create(cfg);
+    denied([&legacy] { BytesMap<Qualified> wrong(legacy, "rows"); });
+    denied([&legacy] { BytesMap<volatile Format> wrong(legacy, "rows"); });
+    auto write = legacy->transaction();
+    denied([&legacy, &write] { BytesMap<const volatile Format>::create_only(legacy, "rows", write); });
+    write.rollback();
+    auto read = legacy->transaction(TransactionMode::READ_ONLY);
+    denied([&legacy, &read] { BytesMap<Qualified>::open_existing(legacy, "rows", read); });
+    MDBXC_TEST_ASSERT(!legacy->named_table_count(read) && !mx::Catalog::present(read.handle()));
+}
+
 void absent_and_capacity() {
     auto legacy = config("legacy.mdbx");
     legacy.storage_mode = Mode::Unchecked;
@@ -582,6 +672,7 @@ int main() {
     codec();
     indirect_access();
     application_codec();
+    qualified_codec();
     rollback_and_retry();
     absent_and_capacity();
     repeated_connect(false);

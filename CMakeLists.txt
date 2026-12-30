@@ -577,6 +577,18 @@ if(MDBXC_BUILD_TESTS)
             MDBXC_TEST_INJECT_CATALOG_FAILURE=1)
         set_tests_properties(${target} PROPERTIES TIMEOUT 60)
     endforeach()
+    # Compile through the same provider and toolchain as a real consumer.
+    # Only the intended diagnostic is evidence of a rejected policy.
+    foreach(policy IN ITEMS reference derived)
+        set(probe storage_options_${policy})
+        add_library(${probe} OBJECT EXCLUDE_FROM_ALL tests/support/storage_options.cpp)
+        target_link_libraries(${probe} PRIVATE ${_PKG_TARGET})
+        target_compile_definitions(${probe} PRIVATE MDBXC_NEGATIVE_${policy}=1)
+        add_test(NAME ${probe}
+            COMMAND ${CMAKE_COMMAND} "-DBUILD_DIR=${CMAKE_BINARY_DIR}" "-DCONFIG=$<CONFIG>"
+                "-DPROBE=${probe}" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/support/storage_options.cmake")
+        set_tests_properties(${probe} PROPERTIES RUN_SERIAL TRUE TIMEOUT 120)
+    endforeach()
     mdbxc_add_test_target(transaction_table_no_sync_test tests/transaction_table_test.cpp)
     mdbxc_add_test_target(equivalent_key_no_sync_test tests/equivalent_key_test.cpp)
     mdbxc_add_test_target(transaction_no_sync_test tests/transaction_test.cpp)
