@@ -314,6 +314,15 @@ namespace mdbxc {
         return result;
     }
 
+    inline CheckedInventory Connection::inspect_checked_inventory(const Transaction& txn) const {
+        if (!owns_active_transaction(txn)) {
+            throw std::invalid_argument("Inventory inspection requires an active local transaction");
+        }
+        detail::storage_v1::require(checked_storage() && m_catalog.active(), "MXCT: no proven inventory");
+        const auto count = m_catalog.inspect_size(txn.handle());
+        return CheckedInventory{count.entries - count.internal, count.internal};
+    }
+
     inline std::uint64_t Connection::named_table_count(const Transaction& txn) const {
         if (!owns_active_transaction(txn)) {
             throw std::invalid_argument("Table count requires an active local transaction");
