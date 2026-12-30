@@ -55,6 +55,12 @@ namespace mdbxc {
         explicit BaseTable(std::shared_ptr<Connection> connection,
                         std::string name,
                         MDBX_db_flags_t flags)
+            : BaseTable(std::move(connection), std::move(name), flags, nullptr) {}
+
+    private:
+        using DescribeMap = bool (*)(detail::storage_v1::MapFormat&);
+        BaseTable(std::shared_ptr<Connection> connection, std::string name,
+                  MDBX_db_flags_t flags, DescribeMap describe, bool checked_only = false)
             : m_connection(std::move(connection)), m_name(std::move(name)) {
             if (!m_connection) {
                 throw std::invalid_argument("BaseTable requires a non-null Connection");
@@ -71,7 +77,14 @@ namespace mdbxc {
                 read_only ? TransactionMode::READ_ONLY : TransactionMode::WRITABLE
             );
             m_generation = m_connection->environment_generation();
-            if (m_connection->m_config->track_table_bindings) {
+            if (checked_only && !m_connection->checked_storage())
+                throw MdbxException("MXCT: codec contract needs checked storage", MDBX_INCOMPATIBLE);
+            if (m_connection->checked_storage()) {
+                detail::storage_v1::MapFormat format;
+                detail::storage_v1::require(describe && describe(format), "MXCT: unsupported table or codec");
+                m_association = m_connection->bind_checked_map(m_name, txn, open_flags, format, false, m_dbi);
+                m_builtin_order = true;
+            } else if (m_connection->m_config->track_table_bindings) {
                 m_connection->bind_table(m_name, txn, open_flags, false, m_dbi, &m_builtin_order);
             } else {
                 check_mdbx(mdbx_dbi_open(txn.handle(), m_name.c_str(), open_flags, &m_dbi),
@@ -89,6 +102,15 @@ namespace mdbxc {
             txn.commit();
         }
         
+        detail::storage_v1::Association m_association;
+        void verify_storage(MDBX_txn* txn) const {
+            if (!m_connection->checked_storage()) return;
+            if (!txn || txn != thread_txn() || (mdbx_txn_flags(txn) & MDBX_TXN_BLOCKED))
+                throw std::invalid_argument("MXCT: active managed transaction required");
+            m_connection->m_catalog.verify(txn, m_name, m_association, m_dbi);
+        }
+
+    public:
         virtual ~BaseTable() = default;
         
         /// \brief True while this table belongs to the current open environment.
@@ -178,6 +200,9 @@ namespace mdbxc {
         BaseTable() = default;
 
     protected:
+        // Never allow assignment through a public BaseTable& to change
+        // the binding under a differently typed wrapper.
+        BaseTable& operator=(const BaseTable&) = default;
         using CursorGuard = detail::MdbxCursorGuard;
 
         std::shared_ptr<Connection>  m_connection;   ///< Shared connection to MDBX environment.
@@ -232,7 +257,9 @@ namespace mdbxc {
                 txn,
                 m_connection->env_handle(),
                 "BaseTable external transaction");
+            verify_storage(checked);
 #       if MDBXC_SYNC_ENABLED
+            if (m_connection->checked_storage()) return checked; // MXCT refuses all capture.
             m_connection->ensure_sync_capture_txn_supported(
                 checked, "BaseTable external transaction");
             m_connection->ensure_sync_dbi_external_txn_supported(
@@ -258,12 +285,14 @@ namespace mdbxc {
             require_current_binding();
             txn = thread_txn();
             if (txn) {
+                verify_storage(txn);
                 action(txn);
                 return;
             }
 
             auto txn_guard = m_connection->transaction(mode);
             try {
+                verify_storage(txn_guard.handle());
                 action(txn_guard.handle());
                 txn_guard.commit();
             } catch (...) {
@@ -384,6 +413,7 @@ namespace mdbxc {
         template<class Bytes>
         void record_op_impl(MDBX_txn* txn, sync::ChangeOpType op_type,
                             const Bytes& storage_key, const Bytes& value) const {
+            if (m_connection->checked_storage()) return; // No sync stores in the checked inventory.
             try {
                 if (m_connection->is_read_only()) return;
                 m_connection->validate_sync_dbi_write(txn, m_name, op_type);

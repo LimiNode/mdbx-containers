@@ -94,10 +94,11 @@ fall back to lowercase `mdbxConfig.cmake`. The installed config normalizes
 common target names such as `mdbx`, `libmdbx::mdbx`, and static variants to the
 canonical `mdbx::mdbx` target used by the exported library target.
 
-On Windows, the sync engine uses the system `bcrypt` library to generate
-snapshot session IDs. The `mdbx_containers::mdbx_containers` target supplies
+On Windows, the system `bcrypt` library supplies random bytes for catalog
+lineages and snapshot sessions. Even an unchecked connection can reference
+this code when Sync is off. The `mdbx_containers::mdbx_containers` target supplies
 the link dependency in both the build tree and installed packages. When
-using the sync headers without this target, link `-lbcrypt` (MinGW/Clang
+opening connections without this target, link `-lbcrypt` (MinGW/Clang
 with the GNU linker interface) or `Bcrypt.lib` (Windows SDK linker interface)
 explicitly. This does not require OpenSSL or another third-party package.
 

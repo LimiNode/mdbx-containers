@@ -233,6 +233,10 @@ namespace sync {
               m_policy(policy),
               m_full_snapshot_options(full_snapshot_options) {
             validate_full_snapshot_export_options(m_full_snapshot_options);
+            if (!m_conn) throw std::invalid_argument("SyncEngine requires a connection");
+            // An engine may be constructed before connect(). Do not let a
+            // later connect/reconnect switch this object to checked storage.
+            m_conn->require_unchecked_sync();
         }
 
         /// \brief Initialises the local \c node_id and \c db_uuid.

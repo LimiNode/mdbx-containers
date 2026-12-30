@@ -1,0 +1,11 @@
+string(RANDOM LENGTH 16 serial)
+set(dir "${CMAKE_CURRENT_BINARY_DIR}/fixtures/${serial}")
+if(EXISTS "${dir}")
+    message(FATAL_ERROR "Refuse to reuse a storage fixture")
+endif()
+file(MAKE_DIRECTORY "${dir}")
+execute_process(COMMAND "${PROGRAM}" "${MODE}" "${KIND}" "${ACTION}" "${TRACKING}"
+    WORKING_DIRECTORY "${dir}" RESULT_VARIABLE status TIMEOUT 30)
+if(NOT status STREQUAL "0")
+    message(FATAL_ERROR "Storage case ${MODE} failed: ${status} (data retained in ${dir})")
+endif()

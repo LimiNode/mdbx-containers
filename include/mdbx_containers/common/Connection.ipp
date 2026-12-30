@@ -46,8 +46,31 @@ namespace mdbxc {
         return conn;
     }
 
+    inline void Connection::adopt_v101_copy(const Config& config, const V101Inventory& inventory) {
+        detail::storage_v1::require(config.storage_mode == StorageMode::Checked &&
+                !config.read_only && !config.writemap_mode && config.sync_durable,
+                "MXCT: adoption requires a checked durable writable copy");
+        Connection offline;
+        offline.configure(config);
+        {
+            auto locker = offline.lifecycle_lock();
+            offline.initialize(locker, &inventory);
+        }
+        offline.disconnect();
+    }
+
+    inline std::unique_lock<std::mutex> Connection::lifecycle_lock() {
+        std::unique_lock<std::mutex> lock(m_mdbx_mutex);
+#       if defined(MDBXC_TEST_INJECT_CATALOG_FAILURE)
+        if (m_opening_catalog && detail::storage_v1::setup_checkpoint())
+            detail::storage_v1::setup_checkpoint()();
+#       endif
+        m_open_completed.wait(lock, [this] { return !m_opening_catalog; });
+        return lock;
+    }
+
     inline void Connection::configure(const Config& config) {
-        std::lock_guard<std::mutex> locker(m_mdbx_mutex);
+        auto locker = lifecycle_lock();
         if (m_env) {
             throw std::logic_error(
                 "Connection::configure() must be called before connect()");
@@ -60,23 +83,28 @@ namespace mdbxc {
     }
 
     inline void Connection::connect() {
-        std::lock_guard<std::mutex> locker(m_mdbx_mutex);
+        auto locker = lifecycle_lock();
         if (m_env) return;
         if (!m_config) throw std::logic_error("No configuration provided.");
         m_shutdown_requested = false;
-        initialize();
+        initialize(locker);
     }
 
     inline void Connection::connect(const Config& config) {
-        std::lock_guard<std::mutex> locker(m_mdbx_mutex);
-        if (m_env) return;
+        auto locker = lifecycle_lock();
+        if (m_env) {
+            // Successful initialization normalizes InitializeEmpty to Checked.
+            detail::storage_v1::require(config.storage_mode == m_config->storage_mode,
+                    "MXCT: requested storage mode differs from the open connection");
+            return;
+        }
 #       if __cplusplus >= 201703L
         m_config = config;
 #       else
         m_config.reset(new Config(config));
 #       endif
         m_shutdown_requested = false;
-        initialize();
+        initialize(locker);
     }
 
     inline void Connection::disconnect() {
@@ -85,7 +113,7 @@ namespace mdbxc {
         LogicalDbiCaptureMap retired_captures;
 #       endif
         {
-            std::lock_guard<std::mutex> locker(m_mdbx_mutex);
+            auto locker = lifecycle_lock();
             rc = cleanup();
 #           if MDBXC_SYNC_ENABLED
             if (!m_env) retired_captures.swap(m_logical_dbi_captures);
@@ -486,8 +514,18 @@ namespace mdbxc {
     }
 
 #   if MDBXC_SYNC_ENABLED
+    inline void Connection::require_unchecked_sync() {
+        std::lock_guard<std::mutex> locker(m_mdbx_mutex);
+        detail::storage_v1::require(!m_checked_connection &&
+                (!m_config || m_config->storage_mode == StorageMode::Unchecked),
+                "MXCT: sync engine is not qualified");
+        m_storage_mode_set = true;
+    }
+
     inline void Connection::attach_sync_capture(sync::ISyncCaptureSink* sink) {
         std::lock_guard<std::mutex> locker(m_mdbx_mutex);
+        if (sink && (m_checked_connection || m_opening_catalog))
+            throw MdbxException("MXCT: sync capture is not qualified", MDBX_INCOMPATIBLE);
         m_sync_capture = sink;
         m_sync_capture_token = ++m_next_sync_capture_token;
     }
@@ -674,7 +712,8 @@ namespace mdbxc {
         sync::ISyncCaptureSink* restore_sink,
         std::uint64_t restore_token) {
         std::lock_guard<std::mutex> locker(m_mdbx_mutex);
-        if (m_sync_capture != expected_sink ||
+        if ((restore_sink && (m_checked_connection || m_opening_catalog)) ||
+            m_sync_capture != expected_sink ||
             m_sync_capture_token != expected_token) {
             return false;
         }
@@ -713,6 +752,8 @@ namespace mdbxc {
     // without depending on the lifetime or reuse of a native writer handle.
     inline void Connection::begin_suppression(
             MDBX_txn* txn, const void* owner, SuppressionKind kind) {
+        if (checked_storage())
+            throw MdbxException("MXCT: sync suppression is not qualified", MDBX_INCOMPATIBLE);
         if (txn == nullptr) throw std::invalid_argument("Null sync suppression transaction");
         checked_txn_env(txn, m_env, "Connection sync suppression");
         const auto flags = mdbx_txn_flags(txn);
@@ -919,6 +960,8 @@ namespace mdbxc {
         std::shared_ptr<sync::ILogicalDbiCapture> existing;
         {
             std::lock_guard<std::mutex> locker(m_mdbx_mutex);
+            if (m_checked_connection || m_opening_catalog)
+                throw MdbxException("MXCT: logical capture is not qualified", MDBX_INCOMPATIBLE);
             LogicalDbiCaptureMap::iterator it =
                 m_logical_dbi_captures.find(capture_name);
             if (it == m_logical_dbi_captures.end()) {
@@ -1268,18 +1311,126 @@ namespace mdbxc {
         }
     }
 
-    inline void Connection::initialize() {
+    inline detail::storage_v1::Catalog Connection::open_catalog(
+            MDBX_env* env, StorageMode mode, const V101Inventory* adoption) {
+        const bool checked = mode != StorageMode::Unchecked;
+        const bool fresh = mode == StorageMode::InitializeEmpty;
+        // Only this stack owns env. No operation on Connection can close it.
+        // This local tracker is destroyed only after its guard has ended.
+        // It must not dispatch the connection's capture or reset callbacks.
+        struct Setup : TransactionTracker {} setup;
+        Transaction txn(&setup, env, fresh || adoption ? TransactionMode::WRITABLE : TransactionMode::READ_ONLY);
+#       if defined(MDBXC_TEST_INJECT_CATALOG_FAILURE)
+        if (fresh && detail::storage_v1::setup_checkpoint())
+            detail::storage_v1::setup_checkpoint()();
+#       endif
+        detail::storage_v1::Catalog catalog;
+        if (!checked) {
+            detail::storage_v1::require(!detail::storage_v1::Catalog::present(txn.handle()), "MXCT: checked connection required");
+        } else {
+            if (fresh) {
+                MDBX_dbi main;
+                MDBX_stat stat;
+                check_mdbx(mdbx_dbi_open(txn.handle(), nullptr, MDBX_DB_DEFAULTS, &main), "Inspect fresh store");
+                check_mdbx(mdbx_dbi_stat(txn.handle(), main, &stat, sizeof(stat)), "Check empty store");
+                detail::storage_v1::require(!stat.ms_entries, "MXCT: initialization requires an empty inventory");
+            }
+            const bool register_copy = adoption && !detail::storage_v1::Catalog::present(txn.handle());
+            catalog = detail::storage_v1::Catalog::bind(txn.handle(), fresh || register_copy);
+            if (adoption) catalog.adopt(txn.handle(), *adoption, register_copy);
+            catalog.audit(txn.handle());
+        }
+        txn.commit();
+        return catalog;
+    }
+
+    inline detail::storage_v1::Association Connection::bind_checked_map(
+            const std::string& name, const Transaction& txn, MDBX_db_flags_t flags,
+            const detail::storage_v1::MapFormat& format, bool create_only, MDBX_dbi& dbi) {
+        const auto expected = detail::storage_v1::physical_flags(format);
+        detail::storage_v1::require((flags & ~MDBX_CREATE) == expected, "MXCT: unsupported flags");
+        auto association = m_catalog.lookup(txn.handle(), name);
+        const bool present = dbi_detail::catalog_contains(txn.handle(), name.data(), name.size());
+        detail::storage_v1::require(present == (association.id != 0), "MXCT: unmarked or orphaned DBI");
+        if (present) {
+            detail::storage_v1::require(format == association.format, "MXCT: physical format mismatch");
+            if (create_only) throw MdbxException("Table already exists", MDBX_KEYEXIST);
+        } else if (!(flags & MDBX_CREATE)) {
+            throw MdbxException("Table does not exist", MDBX_NOTFOUND);
+        }
+        const auto status = bind_table(name, txn, present ? expected : flags, true, dbi);
+        detail::storage_v1::require(status == TableOpenStatus::Opened, "MXCT: unverified user DBI");
+        if (!present) association = m_catalog.associate(txn.handle(), name, format);
+        m_catalog.verify(txn.handle(), name, association, dbi);
+        if (present && expected == MDBX_INTEGERKEY) {
+            // Validate a contradictory physical width before the first
+            // integer comparison, including through ordinary constructors.
+            detail::MdbxCursorGuard cursor;
+            check_mdbx(mdbx_cursor_open(txn.handle(), dbi, cursor.out()), "Inspect MXCT integer keys");
+            MDBX_val first{}, value{};
+            const int rc = mdbx_cursor_get(cursor.get(), &first, &value, MDBX_FIRST);
+            if (rc != MDBX_NOTFOUND) {
+                check_mdbx(rc, "Read first MXCT integer key");
+                detail::storage_v1::require(first.iov_len == format.physical[
+                        detail::storage_v1::Key + detail::storage_v1::Width],
+                        "MXCT: incompatible integer key width");
+            }
+        }
+        return association;
+    }
+
+    inline void Connection::initialize(std::unique_lock<std::mutex>& lock, const V101Inventory* adoption) {
         if (!environment_generation()) {
             throw std::overflow_error("Connection environment generations exhausted");
         }
+        const auto mode = m_config->storage_mode;
+        const bool checked = mode != StorageMode::Unchecked;
+        detail::storage_v1::require(!checked || mode == StorageMode::Checked ||
+                mode == StorageMode::InitializeEmpty, "MXCT: unknown storage mode");
+        detail::storage_v1::require(!m_storage_mode_set || checked == m_checked_connection,
+                "MXCT: use a new connection to change storage policy");
+        detail::storage_v1::require(mode != StorageMode::InitializeEmpty || !m_config->read_only,
+                "MXCT: cannot initialize read-only storage");
+#       if MDBXC_SYNC_ENABLED
+        detail::storage_v1::require(!checked || (!m_sync_capture && m_logical_dbi_captures.empty()),
+                "MXCT: detach capture before initialization");
+#       endif
+        MDBX_env* pending = nullptr;
+        detail::storage_v1::Catalog catalog;
+        // Opening may acquire the writer lock. Conversely, an ordinary
+        // commit can acquire m_mdbx_mutex while holding the writer lock.
+        // Serialize config/close with the open state, not that lock pair.
+        if (checked) {
+            m_opening_catalog = true;
+            lock.unlock();
+        }
         try {
-            db_init();
+            db_init(pending);
+            catalog = open_catalog(pending, mode, adoption);
         } catch (...) {
-            if (m_env && mdbx_env_close(m_env) != MDBX_BUSY) {
-                m_env = nullptr;
+            if (pending) {
+                const int rc = mdbx_env_close(pending);
+                assert(rc != MDBX_BUSY && "private environment retained a transaction");
+                (void)rc;
+            }
+            if (checked) {
+                lock.lock();
+                m_opening_catalog = false;
+                m_open_completed.notify_all();
             }
             throw;
         }
+        if (checked) {
+            lock.lock();
+            m_opening_catalog = false;
+            m_open_completed.notify_all();
+            m_config->storage_mode = StorageMode::Checked;
+        }
+        m_catalog = catalog;
+        m_storage_mode_set = true;
+        m_checked_connection = checked;
+        m_env = pending;
+        m_checked_open.store(checked, std::memory_order_release);
     }
 
     inline int Connection::cleanup() {
@@ -1294,6 +1445,8 @@ namespace mdbxc {
         if (rc == MDBX_BUSY) return rc;
         m_env = nullptr;
         m_environment_generation.fetch_add(1, std::memory_order_relaxed);
+        m_catalog = detail::storage_v1::Catalog{};
+        m_checked_open.store(false, std::memory_order_release);
         m_bindings.clear();
         m_shutdown_requested = false;
 #       if MDBXC_SYNC_ENABLED
@@ -1303,7 +1456,7 @@ namespace mdbxc {
     }
 
     inline bool Connection::request_shutdown() {
-        std::lock_guard<std::mutex> locker(m_mdbx_mutex);
+        auto locker = lifecycle_lock();
         if (!m_env) {
             m_shutdown_requested = false;
             return false;
@@ -1315,20 +1468,20 @@ namespace mdbxc {
         return true;
     }
     
-    inline void Connection::db_init() {
+    inline void Connection::db_init(MDBX_env*& env) {
 #       if __cplusplus >= 201703L
         namespace fs = std::filesystem;
 #       endif
 
         int rc = 0;
         check_mdbx(
-            mdbx_env_create(&m_env),
+            mdbx_env_create(&env),
             "Failed to create environment"
         );
 
         check_mdbx(
             mdbx_env_set_geometry(
-                m_env,
+                env,
                 m_config->size_lower,
                 m_config->size_now,
                 m_config->size_upper,
@@ -1340,7 +1493,7 @@ namespace mdbxc {
         );
 
         check_mdbx(
-            mdbx_env_set_maxdbs(m_env, m_config->max_dbs),
+            mdbx_env_set_maxdbs(env, m_config->max_dbs),
             "Failed to set max databases"
         );
 
@@ -1348,11 +1501,12 @@ namespace mdbxc {
             ? static_cast<int>(m_config->max_readers)
             : static_cast<int>(std::thread::hardware_concurrency()) * 2;
         check_mdbx(
-            mdbx_env_set_maxreaders(m_env, readers),
+            mdbx_env_set_maxreaders(env, readers),
             "Failed to set max readers"
         );
 
         MDBX_env_flags_t env_flags = MDBX_ACCEDE;
+        if (m_config->storage_mode != StorageMode::Unchecked) env_flags |= MDBX_EXCLUSIVE;
         if (m_config->no_subdir)     env_flags |= MDBX_NOSUBDIR;
         if (m_config->sync_durable)  env_flags |= MDBX_SYNC_DURABLE;
         if (m_config->read_only)     env_flags |= MDBX_RDONLY;
@@ -1378,7 +1532,8 @@ namespace mdbxc {
 #           endif
 #       endif
         }
-        if (!m_config->read_only) {
+        const auto permissions = m_config->storage_mode == StorageMode::Checked ? 0 : 0664;
+        if (permissions && !m_config->read_only) {
             create_directories(pathname);
         }
 
@@ -1392,21 +1547,21 @@ namespace mdbxc {
 #       endif
         file_path = file_path.lexically_normal();
         check_mdbx(
-            mdbx_env_openW(m_env, file_path.c_str(), env_flags, 0664),
+            mdbx_env_openW(env, file_path.c_str(), env_flags, permissions),
             "Failed to open environment"
         );
 #   else
         pathname = lexically_normal_compat(pathname);
         std::wstring wide_path = utf8_to_wide(pathname);
         check_mdbx(
-            mdbx_env_openW(m_env, wide_path.c_str(), env_flags, 0664),
+            mdbx_env_openW(env, wide_path.c_str(), env_flags, permissions),
             "Failed to open environment"
         );
 #   endif
 
 #else
         check_mdbx(
-            mdbx_env_open(m_env, pathname.c_str(), env_flags, 0664),
+            mdbx_env_open(env, pathname.c_str(), env_flags, permissions),
             "Failed to open environment"
         );
 #endif

@@ -64,8 +64,19 @@
                 ValueCodec::decode(encoded_value));
         }
 
+        Connection& capture_connection() const {
+            const auto conn = m_table.connection();
+            if (conn->checked_storage())
+                throw MdbxException("MXCT: logical capture is not qualified", MDBX_INCOMPATIBLE);
+            return *conn;
+        }
+
         LogicalApplyResult validate_payload(
                 const LogicalChange& change) const {
+            // Both the registry and direct callers enter here. Resolve the
+            // current table, not a policy cached when the adapter was built.
+            if (m_table.connection()->checked_storage())
+                return LogicalApplyResult::failure("MXCT: logical apply is not qualified");
             try {
                 if (change.opcode == opcode_value(KeyValueTableLogicalOpcode::Upsert)) {
                     (void)decode_upsert(change.payload);

@@ -10,7 +10,6 @@
 
 #include "common.hpp"
 #include "detail/result_containers.hpp"
-#include "detail/storage_descriptor.hpp"
 #include <initializer_list>
 #include <map>
 #include <set>
@@ -22,8 +21,8 @@ namespace mdbxc {
     /// \brief Map-like table persisted in MDBX.
     /// \tparam KeyT Type of the keys.
     /// \tparam ValueT Type of the values.
-    /// \tparam Options Compile-time table policy. Does not change the database
-    ///         storage format.
+    /// \tparam Options Non-reference policy type. EncodedMapOptions additionally
+    ///         requires a matching application codec in the Checked catalog.
     /// \details
     /// Provides one stored value per key, similar to \c std::map. \c insert()
     /// succeeds only when the key is absent, while \c insert_or_assign() and
@@ -41,6 +40,8 @@ namespace mdbxc {
     ///          mutating behavior of \c std::map::operator[].
     template<class KeyT, class ValueT, class Options = DefaultTableOptions>
     class KeyValueTable final : public BaseTable {
+        static_assert(!std::is_reference<Options>::value,
+                      "KeyValueTable Options must not be a reference");
     public:
         typedef std::pair<KeyT, ValueT> value_type;
 
@@ -56,7 +57,9 @@ namespace mdbxc {
                       MDBX_db_flags_t flags = MDBX_DB_DEFAULTS | MDBX_CREATE)
             : BaseTable(std::move(connection),
                         std::move(name),
-                        flags | get_mdbx_flags<KeyT>()) {}
+                        flags | get_mdbx_flags<KeyT>(),
+                        &detail::storage_v1::MapExpectation<Options>::template describe<KeyT, ValueT>,
+                        detail::storage_v1::MapExpectation<Options>::requires_checked) {}
 
         /// \brief Open a new connection and a named table.
         /// \note Convenient for a standalone table. For several tables or an
@@ -69,7 +72,9 @@ namespace mdbxc {
                                MDBX_db_flags_t flags = MDBX_DB_DEFAULTS | MDBX_CREATE)
             : BaseTable(Connection::create(config),
                         std::move(name),
-                        flags | get_mdbx_flags<KeyT>()) {}
+                        flags | get_mdbx_flags<KeyT>(),
+                        &detail::storage_v1::MapExpectation<Options>::template describe<KeyT, ValueT>,
+                        detail::storage_v1::MapExpectation<Options>::requires_checked) {}
 
         /// \brief Destructor.
         ~KeyValueTable() override final = default;

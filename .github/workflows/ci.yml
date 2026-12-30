@@ -71,9 +71,72 @@ jobs:
             -DCMAKE_CXX_STANDARD=${{ matrix.std }} -DMDBXC_CHECKED_SANITIZERS=ON
           cmake --build build-san --parallel 2 --target bounded_read_test bounded_read_no_sync_test \
             transaction_table_test transaction_table_no_sync_test storage_descriptor_test \
-            storage_descriptor_no_sync_test numeric_decode_test numeric_key_contract_test kv_container_all_types_test
+            storage_descriptor_no_sync_test numeric_decode_test numeric_key_contract_test kv_container_all_types_test \
+            storage_catalog_test storage_catalog_no_sync_test equivalent_key_test equivalent_key_no_sync_test \
+            composite_key_test test_sync_table_bindings
           ctest --test-dir build-san -j 2 --no-tests=error --output-on-failure --timeout 120 \
-            -R '^((bounded_read|transaction_table|storage_descriptor)(_no_sync)?_test|numeric_decode_test|numeric_key_contract_test|kv_container_all_types_test|agent_policy_checks)$'
+            -R '^((bounded_read|transaction_table|storage_descriptor|storage_catalog|equivalent_key)(_no_sync)?_test|numeric_decode_test|numeric_key_contract_test|kv_container_all_types_test|agent_policy_checks|composite_key_test|test_sync_table_bindings)$'
+
+  storage-admission:
+    name: Installed MXCT and v1.0.1 (libmdbx ${{ matrix.version }}, C++${{ matrix.std }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: 0.13.12
+            ref: 5315e9905b525a0a183b76fc787317c51076f944
+            std: 11
+          - version: 0.14.4
+            ref: a032e40c1c06eaf695a163cfc32d4a01ffb8b26c
+            std: 17
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: erthink/libmdbx
+          ref: ${{ matrix.ref }}
+          path: native-src
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 1cc8ab7d9f568e77f710404163305bfa951ad8aa
+          path: tag-src
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: erthink/libmdbx
+          ref: 566b0f93c7c9a3bdffb8fb3dc0ce8ca42641bd72
+          path: tag-native
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install current headers and build the historical writer separately
+        run: |
+          set -euo pipefail
+          python3 tests/storage_checked_open/restore_native_tag.py
+          cmake -S tag-native -B old -DMDBX_C_STANDARD=17 -DMDBX_BUILD_CXX=OFF \
+            -DMDBX_ENABLE_TESTS=OFF -DMDBX_BUILD_TOOLS=OFF -DMDBX_BUILD_SHARED_LIBRARY=OFF \
+            -DCMAKE_BUILD_TYPE=Release
+          cmake --build old --parallel 2 --target mdbx-static
+          python3 tests/storage_checked_open/restore_native_tag.py --check-built old/VERSION.json
+          cmake -S tests/cmake/installed_channel/provider -B provider \
+            -DMDBX_SOURCE="$PWD/native-src" -DCMAKE_INSTALL_PREFIX="$PWD/native"
+          cmake --build provider --parallel 2 --target install
+          cmake -S . -B export -DMDBXC_BUILD_TESTS=OFF -DMDBXC_BUILD_EXAMPLES=OFF \
+            -DMDBXC_DEPS_MODE=SYSTEM -DCMAKE_PREFIX_PATH="$PWD/native" \
+            -DCMAKE_INSTALL_PREFIX="$PWD/headers"
+          cmake --install export
+          cmake -S tests/storage_checked_open -B admission -DCMAKE_CXX_STANDARD=${{ matrix.std }} \
+            -DCMAKE_PREFIX_PATH="$PWD/native" -DMDBXC_ALLOW_PRERELEASE=ON \
+            -Dmdbx_containers_DIR="$PWD/headers/lib/cmake/mdbx_containers" \
+            -DTAG_ROOT="$PWD/tag-src" -DTAG_NATIVE_INCLUDE="$PWD/tag-native" \
+            -DTAG_NATIVE_LIBRARY="$PWD/old/libmdbx.a"
+          cmake --build admission --parallel 2
+          ctest --test-dir admission -N | grep -Fx 'Total Tests: 57'
+          ctest --test-dir admission --no-tests=error --output-on-failure -j 2
 
   parent-targets:
     name: Parent MDBX target smoke (${{ matrix.target_case }})

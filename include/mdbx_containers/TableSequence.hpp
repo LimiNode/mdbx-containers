@@ -36,7 +36,10 @@ namespace mdbxc {
         explicit TableSequence(const BaseTable& table)
             : m_connection(table.connection())
             , m_generation(table.m_generation)
-            , m_dbi(table.handle()) {}
+            , m_dbi(table.handle()) {
+            detail::storage_v1::require(!m_connection->checked_storage(),
+                                        "MXCT: sequence metadata is not qualified");
+        }
 
         /// \brief Returns the current sequence value in a caller-owned transaction.
         /// \param txn Read-only or writable transaction for the bound connection.

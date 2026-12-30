@@ -73,6 +73,11 @@ Raw replay preserves bytes, not necessarily logical keys. Prerequisites
 include compatible codecs and value domains on both peers. See the
 [numeric key matrix and replay fixtures](numeric-key-compatibility.md).
 
+The experimental [checked map profile](table-api-guide.md#checked-map-setup)
+does not admit Sync. This includes direct logical map preflight, apply,
+capture sessions and suppression scopes, even without an engine. Do not
+fall back to raw handles or unchecked open. See `storage_catalog_test`.
+
 For comparison-equal keys, ordinary `KeyValueTable` upserts and deletes
 capture the existing **physical** key, not another spelling. `KeyTable`
 deletes use the same rule. Any-value, metadata and multi-value writes

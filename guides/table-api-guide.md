@@ -10,6 +10,65 @@ For exact signatures, still check the relevant header under
 `include/mdbx_containers/`. Generated copies under `build-*/include` are not a
 source of truth.
 
+## Checked map setup
+
+The experimental MXCT profile is opt-in. This example initializes an empty
+store once; **do not** retry an open in a less restrictive mode.
+
+```cpp
+mdbxc::Config cfg;
+cfg.pathname = "new-checked.mdbx";
+cfg.max_dbs = 4;  // includes one private catalog
+cfg.storage_mode = mdbxc::StorageMode::InitializeEmpty;
+using Map = mdbxc::KeyValueTable<std::int32_t, std::uint32_t>;
+{
+    auto conn = mdbxc::Connection::create(cfg);
+    auto txn = conn->transaction();
+    Map::create_only(conn, "rows", txn, {{1, 2}});
+    txn.commit();
+}
+cfg.storage_mode = mdbxc::StorageMode::Checked;
+cfg.read_only = true;
+auto reader = mdbxc::Connection::create(cfg);
+Map rows(reader, "rows");  // same admission as strict open
+```
+
+On an open connection, `connect()` is a no-op. `connect(cfg)` is also
+a no-op if the storage mode matches; it does not reapply any other settings.
+After initialization the effective mode is `Checked`, not `InitializeEmpty`.
+A different requested mode fails with `MDBX_INCOMPATIBLE` without closing
+the environment or replacing its configuration. Use a new connection to
+change storage policy.
+
+Checked connections require exclusive ownership and the private inventory.
+Only built-in MXFD map profiles and explicitly pre-encoded string maps
+(`EncodedMapOptions<High, Low, Revision>`) are admitted. The latter declare
+an application-owned byte contract, not an automatic conversion. Unknown
+formats, unmanaged transactions, Sync and other table families are refused.
+Do not use native handles to modify the inventory, replace DBIs or change
+comparators. Assignment through `BaseTable&` is no longer public; assign
+like-typed maps instead. Rebuild consumers.
+
+Name an application codec with `using Format = mdbxc::EncodedMapOptions<11, 22, 1>;`
+(choose your own stable ID and revision). `const`, `volatile` and their
+combination denote the same contract, including `decltype` of a constexpr
+object. Do not derive from this final type or pass a reference as the map
+policy. Plain string maps and other IDs or revisions cannot open its DBI.
+
+Earlier experimental builds could record a qualified or derived codec as
+plain strings. That catalog entry cannot distinguish such bytes from a real
+plain map. Quarantine suspect stores, including unmarked ones. Recover the
+original codec from independent application records, verify an offline copy
+and re-export into a fresh Checked store with an explicit codec. If the
+identity is unknown, stop. Do not relabel an existing entry or infer its
+format from a successful read.
+
+The default unchecked profile rejects marked environments but cannot
+identify old unmarked codecs. Do not infer the format from flags or a
+successful read. `Connection::adopt_v101_copy` is restricted to an offline
+copy with complete independent evidence for same-ABI v1.0.1 unsigned
+32/64-bit keys and unsigned 32-bit values. Never adopt signed keys this way.
+
 ## Storage Lifetime
 
 For a service or desktop application, separate setup from operations:

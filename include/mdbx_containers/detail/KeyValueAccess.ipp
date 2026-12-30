@@ -223,9 +223,27 @@
             m_connection = std::move(conn);
             m_generation = m_connection->environment_generation();
             m_name = name;
-            checked_external_txn(txn.handle());
             const auto flags = get_mdbx_flags<KeyT>();
             m_dbi_flags = flags;
+            using Expected = detail::storage_v1::MapExpectation<Options>;
+            if (m_connection->checked_storage()) {
+                detail::storage_v1::MapFormat format;
+                detail::storage_v1::require(Expected::template describe<KeyT, ValueT>(format),
+                                            "MXCT: unsupported key/value codec");
+                m_association = m_connection->bind_checked_map(
+                    name, txn, create ? flags | MDBX_CREATE : flags, format, create, m_dbi);
+            } else {
+                detail::storage_v1::require(!Expected::requires_checked, "MXCT: codec contract needs checked storage");
+                open_unchecked_strict(name, txn, create, flags);
+                check_binding_width(txn, create, flags);
+            }
+            m_strict_order = true;
+            m_builtin_order = true;
+        }
+
+        void open_unchecked_strict(const std::string& name, const Transaction& txn, bool create,
+                                   MDBX_db_flags_t flags) {
+            checked_external_txn(txn.handle());
 #           if MDBXC_SYNC_ENABLED
             if (create) m_connection->validate_sync_dbi_write(txn.handle(), name, sync::ChangeOpType::Put);
 #           endif
@@ -237,6 +255,9 @@
                 throw MdbxException("Table already exists", MDBX_KEYEXIST);
             if (status != TableOpenStatus::Opened)
                 throw MdbxException("Unverified order or incompatible flags", MDBX_INCOMPATIBLE);
+        }
+
+        void check_binding_width(const Transaction& txn, bool create, MDBX_db_flags_t flags) {
             if (!create && (flags & MDBX_INTEGERKEY)) {
                 CursorGuard cursor;
                 check_mdbx(mdbx_cursor_open(txn.handle(), m_dbi, cursor.out()), "Inspect key width");
@@ -250,8 +271,6 @@
                         throw MdbxException("Incompatible integer key width", MDBX_INCOMPATIBLE);
                 }
             }
-            m_strict_order = true;
-            m_builtin_order = true;
         }
 
         static void require_string_codec() {

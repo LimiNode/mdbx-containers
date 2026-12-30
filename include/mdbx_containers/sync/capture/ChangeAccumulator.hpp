@@ -49,7 +49,9 @@ namespace sync {
               m_change_log(m_env),
               m_selective_scopes(m_env),
               m_scoped_change_log(m_env),
-              m_scoped_progress(m_env) {}
+              m_scoped_progress(m_env) {
+            conn->require_unchecked_sync();
+        }
 
         bool supports_selective_scope_capture() const override {
             return true;

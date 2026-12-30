@@ -482,6 +482,7 @@ if(MDBXC_BUILD_TESTS)
         inspection_no_sync_test
         header_sync_disabled_test
         storage_descriptor_no_sync_test
+        storage_catalog_no_sync_test
         bounded_read_no_sync_test
         transaction_no_sync_test
         explicit_transaction_no_sync_test
@@ -570,6 +571,24 @@ if(MDBXC_BUILD_TESTS)
 
     mdbxc_add_test_target(inspection_no_sync_test tests/inspection_test.cpp)
     mdbxc_add_test_target(storage_descriptor_no_sync_test tests/storage_descriptor_test.cpp)
+    mdbxc_add_test_target(storage_catalog_no_sync_test tests/storage_catalog_test.cpp)
+    foreach(target IN ITEMS storage_catalog_test storage_catalog_no_sync_test)
+        target_compile_definitions(${target} PRIVATE MDBXC_TEST_INJECT_TRANSACTION_COMMIT_FAILURE=1
+            MDBXC_TEST_INJECT_CATALOG_FAILURE=1)
+        set_tests_properties(${target} PROPERTIES TIMEOUT 60)
+    endforeach()
+    # Compile through the same provider and toolchain as a real consumer.
+    # Only the intended diagnostic is evidence of a rejected policy.
+    foreach(policy IN ITEMS reference derived)
+        set(probe storage_options_${policy})
+        add_library(${probe} OBJECT EXCLUDE_FROM_ALL tests/support/storage_options.cpp)
+        target_link_libraries(${probe} PRIVATE ${_PKG_TARGET})
+        target_compile_definitions(${probe} PRIVATE MDBXC_NEGATIVE_${policy}=1)
+        add_test(NAME ${probe}
+            COMMAND ${CMAKE_COMMAND} "-DBUILD_DIR=${CMAKE_BINARY_DIR}" "-DCONFIG=$<CONFIG>"
+                "-DPROBE=${probe}" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/support/storage_options.cmake")
+        set_tests_properties(${probe} PROPERTIES RUN_SERIAL TRUE TIMEOUT 120)
+    endforeach()
     mdbxc_add_test_target(transaction_table_no_sync_test tests/transaction_table_test.cpp)
     mdbxc_add_test_target(equivalent_key_no_sync_test tests/equivalent_key_test.cpp)
     mdbxc_add_test_target(transaction_no_sync_test tests/transaction_test.cpp)
