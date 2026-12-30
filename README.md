@@ -273,6 +273,19 @@ a different storage mode with `MDBX_INCOMPATIBLE`. After initialization the
 active mode is `Checked`. Use a new connection to change storage policy.
 This exclusive profile admits a limited set of `KeyValueTable` maps and
 reserves one extra DBI. Sync and other families are not supported in it.
+Use `inspect_checked_inventory(txn)` to distinguish registered maps (including
+empty maps) from internal named DBIs in that snapshot. It does not enumerate
+tables or identify the owner of an application's schema; it refuses Unchecked.
+`catalog_entries` still counts physical MainDB entries, and
+`named_table_count(txn)` still counts all named DBIs. Neither reports free slots.
+Reserve one named DBI for MXCT in `Config::max_dbs`. Check the effective
+`page_size` and `max_key_bytes` with `inspect_environment(txn)`, not the
+requested geometry, especially after reopening a file.
+Opening is not permission to create or repair an application schema. Have an
+explicit intent to create on new storage, attach to a verified complete schema,
+or resume creation for a known interrupted initialization with no user maps.
+Check the names and profile in a managed transaction; never repair a partial
+schema automatically.
 See [checked map setup](guides/table-api-guide.md#checked-map-setup).
 
 ### Basic key-value table

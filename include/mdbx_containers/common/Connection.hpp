@@ -48,6 +48,12 @@ namespace mdbxc {
         std::uint64_t catalog_last_modification;
     };
 
+    /// Counts in one managed Checked snapshot; not ownership of application schema.
+    struct CheckedInventory {
+        std::uint64_t user_maps;      ///< Registered application maps, including empty maps.
+        std::uint64_t internal_dbis;  ///< Named DBIs reserved by the Checked storage profile.
+    };
+
     enum class TableStatus {
         Missing,       ///< No named table with these exact name bytes in the snapshot.
         Incompatible,  ///< The persistent flags do not match.
@@ -264,6 +270,17 @@ namespace mdbxc {
         /// \brief Count persisted named tables, not client rows or open handle slots.
         /// Explicitly scans the catalog. For a conservative O(1) bound use catalog_entries.
         std::uint64_t named_table_count(const Transaction& txn) const;
+
+        /// \brief Count application maps and internal named DBIs in an audited Checked profile.
+        /// \param txn Active local managed transaction, read or write.
+        /// \return Counts from the caller's snapshot, including its own pending registrations.
+        /// \throws std::invalid_argument if the transaction is not active and local.
+        /// \throws MdbxException on Unchecked, inconsistent counts or MDBX failure.
+        /// \complexity A bounded number of catalog point reads and stat calls; no enumeration.
+        /// \thread_safety Conditionally thread-safe: use a local guard per calling thread.
+        /// \note Not a schema-ownership check or a fresh full audit. Requires the Checked
+        /// exclusive-ownership contract: do not modify DBIs, MainDB or MXCT via native handles.
+        CheckedInventory inspect_checked_inventory(const Transaction& txn) const;
 
         /// \brief Inspect the caller's catalog without opening a named DBI.
         /// \param name Exact application DBI name, not a path or a key alias.
