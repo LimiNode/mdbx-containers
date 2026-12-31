@@ -1,4 +1,26 @@
         /// \memberof mdbxc::KeyValueTable
+        /// \brief Attach a standalone map on a new exclusive Checked connection.
+        /// \param config Connection settings. Default Unchecked is upgraded locally to Checked.
+        /// \param name Exact application DBI name.
+        /// \return Map owning its connection; no reader remains active.
+        /// \throws MdbxException on missing, unmarked, incompatible or unavailable storage.
+        /// \throws std::invalid_argument for a creation request or an invalid name or path.
+        /// \note Never initializes, adopts or creates a map. For several maps use one
+        /// Checked connection and open_existing in one reader. Verify application metadata
+        /// separately; the physical contract does not establish application ownership.
+        static KeyValueTable open_checked_existing(Config config, const std::string& name) {
+            if ((config.storage_mode != StorageMode::Unchecked && config.storage_mode != StorageMode::Checked) ||
+                config.pathname.empty() || config.pathname.find('\0') != std::string::npos)
+                throw std::invalid_argument("Checked attach requires an existing path and no initialization");
+            config.storage_mode = StorageMode::Checked;
+            auto connection = Connection::create(config);
+            auto reader = connection->transaction(TransactionMode::READ_ONLY);
+            auto table = open_existing(connection, name, reader);
+            reader.commit();
+            return table;
+        }
+
+        /// \memberof mdbxc::KeyValueTable
         /// \brief Open a committed table using the caller's reader. No implicit creation.
         /// \param conn Shared environment, stable for the lifetime of the returned table.
         /// \param name Exact application DBI name.

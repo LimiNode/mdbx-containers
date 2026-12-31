@@ -264,6 +264,42 @@ and [lifetime guide](guides/table-api-guide.md#storage-lifetime).
 
 ### Checked storage (experimental)
 
+For one existing map open the verified format first. This example requires an
+already initialized store. It never creates a file, registers a missing map,
+or retries in a weaker mode, even with default connection settings.
+
+```cpp
+#include <mdbx_containers/KeyValueTable.hpp>
+
+using Orders = mdbxc::KeyValueTable<std::int32_t, std::uint32_t>;
+
+int main() {
+    mdbxc::Config config;
+    config.pathname = "orders.mdbx";
+    config.read_only = true;
+    auto orders = Orders::open_checked_existing(config, "orders");
+    return orders.contains(42) ? 0 : 1;
+}
+```
+
+Run [checked_map_attach](examples/checked_map_attach.cpp) with `init orders.mdbx`
+on a new path, then `read orders.mdbx` to repeat just the verified read.
+For several maps, use one Checked connection and `open_existing` for all
+required names in one reader. Verify application metadata before serving
+requests. Matching a physical format alone does not establish ownership.
+
+| Environment | Checked attach, read-only or writable | Explicit writable initialization |
+| --- | --- | --- |
+| Missing path or empty unmarked environment | Refuse | Only with explicit new-store intent |
+| Marked and compatible | Open existing names only | Refuse |
+| Marked, only MXCT present | No application map to attach | Resume via Checked and `create_only` only with independent evidence of interrupted setup |
+| Partially populated application schema | Reject the incomplete set; never repair missing names | Refuse |
+| Nonempty unmarked, damaged, or incompatible | Refuse; investigate an offline copy | Refuse |
+
+Initialization is never read-only. Complete the application schema in one
+writer. The single-map helper checks **only the requested map**, not the
+completeness of an application schema. It rejects `InitializeEmpty`.
+
 The default `StorageMode::Unchecked` does **not** make unmarked databases
 safe to upgrade. Never try it as a fallback after a failed checked open.
 For a new, empty store set `config.storage_mode = mdbxc::StorageMode::InitializeEmpty;`
@@ -276,6 +312,9 @@ reserves one extra DBI. Sync and other families are not supported in it.
 See [checked map setup](guides/table-api-guide.md#checked-map-setup).
 
 ### Basic key-value table
+
+The following legacy example uses Unchecked storage. Run it on a separate,
+disposable path, never on a database of unknown provenance.
 
 ```cpp
 #include <mdbx_containers/KeyValueTable.hpp>

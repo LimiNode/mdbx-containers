@@ -8,6 +8,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <fstream>
 #include <future>
 #include <limits>
 #include <thread>
@@ -425,6 +426,83 @@ void absent_and_capacity() {
     MDBXC_TEST_ASSERT(rows.at(3) == 9);
 }
 
+void checked_attach() {
+    mdbxc::Config cfg;
+    cfg.pathname = "not-created.mdbx";
+    for (bool read_only : {false, true}) {
+        cfg.read_only = read_only;
+        bool missing = false;
+        try { Map::open_checked_existing(cfg, "rows"); }
+        catch (const mdbxc::MdbxException&) { missing = true; }
+        MDBXC_TEST_ASSERT(missing && !std::ifstream(cfg.pathname.c_str()).good());
+    }
+    cfg.read_only = false;
+    cfg.storage_mode = Mode::InitializeEmpty;
+    invalid([&cfg] { Map::open_checked_existing(cfg, "rows"); });
+    MDBXC_TEST_ASSERT(!std::ifstream(cfg.pathname.c_str()).good());
+    cfg.storage_mode = Mode::Unchecked;
+    cfg.pathname.append("\0other", 6);
+    invalid([&cfg] { Map::open_checked_existing(cfg, "rows"); });
+
+    cfg.pathname = "unmarked.mdbx";
+    mdbxc::Connection::create(cfg)->disconnect();
+    denied([&cfg] { Map::open_checked_existing(cfg, "rows"); });
+    {
+        // Same flags, same width. An unchecked signed lookup could select the other row.
+        Alias raw(cfg, "rows");
+        raw.insert_or_assign(0, 111);
+        raw.insert_or_assign(0x80000000u, 222);
+    }
+    for (bool read_only : {true, false}) {
+        cfg.read_only = read_only;
+        denied([&cfg] { Map::open_checked_existing(cfg, "rows"); });
+        denied([&cfg] { Alias::open_checked_existing(cfg, "rows"); });
+        Alias raw(cfg, "rows", MDBX_DB_DEFAULTS);
+        MDBXC_TEST_ASSERT(raw.at(0) == 111 && raw.at(0x80000000u) == 222);
+    }
+
+    cfg = config("attach.mdbx");
+    mdbxc::Connection::create(cfg)->disconnect();
+    cfg.storage_mode = Mode::Unchecked;
+    denied([&cfg] { Map::open_checked_existing(cfg, "rows"); }, MDBX_NOTFOUND);
+    cfg.storage_mode = Mode::Checked;
+    {
+        const auto conn = mdbxc::Connection::create(cfg);
+        assert_empty(conn);
+        auto write = conn->transaction();
+        Map::create_only(conn, "rows", write, {{0, 111}});
+        write.commit();
+    }
+    cfg.storage_mode = Mode::Unchecked;
+    for (bool read_only : {true, false}) {
+        cfg.read_only = read_only;
+        denied([&cfg] { Map::open_checked_existing(cfg, "missing"); }, MDBX_NOTFOUND);
+        denied([&cfg] { Alias::open_checked_existing(cfg, "rows"); });
+        auto rows = Map::open_checked_existing(cfg, "rows");
+        MDBXC_TEST_ASSERT(rows.at(0) == 111 && cfg.storage_mode == Mode::Unchecked);
+        const auto conn = rows.connection();
+        MDBXC_TEST_ASSERT(conn->checked_storage() && conn->is_read_only() == read_only);
+        auto read = conn->transaction(TransactionMode::READ_ONLY);
+        // A partial application schema is not an implicit creation request.
+        denied([&conn, &read] { Text::open_existing(conn, "missing", read); }, MDBX_NOTFOUND);
+        MDBXC_TEST_ASSERT(conn->named_table_count(read) == 2 && record(read.handle(), "missing").empty());
+        read.commit();
+        if (!read_only) rows.insert_or_assign(1, 222);
+    }
+    cfg.storage_mode = Mode::Checked;
+    {
+        auto rows = Map::open_checked_existing(cfg, "rows");
+        MDBXC_TEST_ASSERT(rows.at(1) == 222);
+        auto write = rows.connection()->transaction();
+        put(write.handle(), std::string(1, 0), {0});
+        write.commit();
+    }
+    for (bool read_only : {false, true}) {
+        cfg.read_only = read_only;
+        denied([&cfg] { Map::open_checked_existing(cfg, "rows"); });
+    }
+}
+
 void repeated_connect(bool checked) {
     auto cfg = config(checked ? "repeat-checked.mdbx" : "repeat-unchecked.mdbx");
     if (!checked) cfg.storage_mode = Mode::Unchecked;
@@ -675,6 +753,7 @@ int main() {
     qualified_codec();
     rollback_and_retry();
     absent_and_capacity();
+    checked_attach();
     repeated_connect(false);
     repeated_connect(true);
     opening(false);

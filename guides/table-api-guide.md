@@ -12,8 +12,17 @@ source of truth.
 
 ## Checked map setup
 
-The experimental MXCT profile is opt-in. This example initializes an empty
-store once; **do not** retry an open in a less restrictive mode.
+The experimental MXCT profile is opt-in. For **one existing map** use
+`Map::open_checked_existing(config, name)` outside transactions. It selects
+Checked on a copy of the configuration, rejects initialization and returns
+a reusable map on its own exclusive connection. The reader used for opening
+is complete when this call returns. It cannot certify a multi-map application
+schema. For that, use one Checked connection and admit every name and its
+application metadata together in one read snapshot.
+
+This example initializes an empty store once. **Do not** retry an open in a
+less restrictive mode, or treat a catalog without application rows as
+permission to create missing tables.
 
 ```cpp
 mdbxc::Config cfg;
@@ -30,7 +39,9 @@ using Map = mdbxc::KeyValueTable<std::int32_t, std::uint32_t>;
 cfg.storage_mode = mdbxc::StorageMode::Checked;
 cfg.read_only = true;
 auto reader = mdbxc::Connection::create(cfg);
-Map rows(reader, "rows");  // same admission as strict open
+auto read = reader->transaction(mdbxc::TransactionMode::READ_ONLY);
+auto rows = Map::open_existing(reader, "rows", read);
+read.commit();
 ```
 
 On an open connection, `connect()` is a no-op. `connect(cfg)` is also
