@@ -66,7 +66,8 @@ Include the narrowest aggregate that owns the API being used.
 
 | Need | Include | Owns |
 | --- | --- | --- |
-| Complete optional subsystem | `mdbx_containers/sync.hpp` | All sync domains. |
+| Standard optional subsystem | `mdbx_containers/sync.hpp` | Standard sync domains, excluding the isolated MXVO experiment. |
+| Verified Ordered experiment | `mdbx_containers/sync/verified.hpp` | Dedicated endpoint, worker and authority. See [eligibility and limits](sync-v0.1-readiness.md#mxvo). |
 | Raw protocol DTOs and codecs | `mdbx_containers/sync/protocol.hpp` | Batches, cursors, snapshots, bounds. |
 | Durable raw state | `mdbx_containers/sync/storage.hpp` | Changelog, origin, applied-cursor, LWW sidecars. |
 | Raw capture lifetime | `mdbx_containers/sync/capture.hpp` | Capture sink, scope, accumulator, Connection hook. |

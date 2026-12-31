@@ -12,6 +12,10 @@ libcurl.
 Sync is opt-in. The examples are built with `MDBXC_SYNC_ENABLED=1`; applications
 must also compile sync users with that macro enabled.
 
+The [verified Ordered experiment](sync_24_verified/README.md) is a separate
+POSIX application built **against an installed package**. It is not part of
+the default examples or an upgrade to an existing listener.
+
 ## Build and Run
 
 ```bash

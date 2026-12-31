@@ -512,6 +512,7 @@ if(MDBXC_BUILD_TESTS)
         mdbx_containers/sync/logical.hpp
         mdbx_containers/sync/adapters.hpp
         mdbx_containers/sync/engine.hpp
+        mdbx_containers/sync/verified.hpp
         mdbx_containers/sync/transport.hpp
     )
 

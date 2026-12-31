@@ -86,6 +86,103 @@ rules, see [Sync table coverage matrix](sync-table-coverage.md).
   authenticated transport identity before a production endpoint dispatches to
   `SyncEngine`.
 
+## MXVO
+
+Experimental verified Ordered profile, **not** a release or production guarantee.
+Use `#include <mdbx_containers/sync/verified.hpp>` explicitly. The standard
+`SyncEngine`, `SyncWorker`, raw/Logical endpoints and backup contracts have not
+acquired a new recovery guarantee. Do not mix them with a verified file.
+
+| Surface | MXVO/1 boundary |
+| --- | --- |
+| Identity | One dedicated 4 KiB-page single-file environment per node and partition. Independent nonzero database ID, partition, incarnation of both maps, origin and authority epoch. A different owner term, partition or replaced map needs a new environment. |
+| Maps | Fixed schema-v1 byte strings: `rows` (`KeyValueTable`: put/remove/clear); `events` (`KeyOrderedMultiValueTable`: append, preserving order and duplicates per key). No custom comparison, arbitrary ABI payloads, checked storage, native modifications or side writers. |
+| Authority | One appointed writer per partition; separate read-only recipients. No concurrent writers under one identity, automatic promotion, active-active conflict handling or cross-partition transaction. |
+| Recovery | Replay **from retained genesis** into a new empty recipient with a new ID. A single optional genesis frame carries a bounded application snapshot taken before capture. The two schemas exist even when their maps are empty. No import of source routes, raw images or arbitrary existing files. |
+| Channels | Direct or the isolated trusted POSIX loopback example. No automatic HTTP routes, WebSocket, Kurlyk, heterogeneous ABI guarantee or production authentication. |
+| Backups | A normal or compact copy is only a candidate. Audit it offline with the independent witness. An older copy is not authority to replace any live node. A missing proof, incomplete state or rollback requires investigation and possibly a fresh baseline. |
+
+### Why there is an external witness
+
+A cloned epoch, a matching sequence and even a matching last envelope cannot
+prove history. The caller implements `verified::Authority` **outside both copies**,
+retaining exact immutable envelope bytes, current scope, per-node process
+nonces, monotone publication floors and attempt-specific durable receipts.
+A lease serializes only one partition. It must exclude replacement/revocation
+through commit, including by another process, and synchronize concurrent users.
+Acquire it before opening a transaction. No network calls, re-entry or changing
+the lease while held. Same-partition operations trade concurrency for this fence.
+A local write records an external intent before the MDBX commit. An interruption
+between the two can leave the witness ahead: stop and reconcile outside the
+profile, never shorten history or reuse the sequence. A witness that loses,
+forges or rolls back state together with all copies invalidates the guarantee;
+a coherent joint rollback without an independent checkpoint is indistinguishable.
+
+### Protocol and progress
+
+1. A new endpoint reserves an unused path. Existing endpoints require a previous
+   claim, the exact DBI inventory, schema, identities, durable positions, journal
+   or replay evidence and data reconstructed from the witness. Unknown files
+   are not repair targets. Provision a different path for every failed attempt.
+2. `Node::commit` is local success only. The journal and all changes commit in
+   one writer. Replica application, marker and position commit together. With
+   asynchronous dispatch, losing the source before replication can lose locally
+   confirmed writes. Zero RPO requires an application-level acknowledgement policy.
+3. `dispatch` and the caller-scheduled `verified::Worker::run_once` verify even
+   empty routes. A cold round compares the entire retained prefix one envelope
+   per request. A live, unchanged pair may reuse the proof. A failed transfer,
+   a changed session or expiry invalidates reuse. Data pages follow the stable
+   cut; later records remain retained. Network waits hold no MDBX transaction.
+   A same-ID route is invalid. The writer projects only after admission, from
+   sequence one for a new route. A transport response alone cannot clean pending
+   work: a matching durable receipt against that session and attempt, continuous
+   queue bytes and bounds at the known tail are required. ACK and cleanup commit
+   atomically. No direct acknowledgement, manual pruning, adapter or native
+   escape hatch is exposed on this endpoint.
+4. `CatchingUp` is not publication. `Reopen` means close the isolated target,
+   open as `Existing`, and dispatch again. First publication requires a reopened
+   verified cut. Dispatch may need a quiet interval if writes keep advancing.
+   Only switch readers to the new target after `Complete` and a successful
+   `read(H)`. Do not delete the previous target. A restart, expired freshness,
+   missing witness, changed owner or unacceptable lag blocks a read. Recheck
+   the durable local position with `inspect` on both sides after failures;
+   `Round::through` is the last proved round position, not a durable cursor.
+5. Retry only `Transport` or `Busy` with bounded scheduling. Start a new round
+   for `Revalidate`. Stop on configuration, protocol, size, history, storage or
+   authority errors. Keep the witness, peers, hooks and nodes alive through
+   the last call; stop scheduling, drain in-flight calls, then destroy nodes.
+   One move of a connection or a worker is not a role change.
+
+Default ceilings: 4 MiB **encoded request**, 64 MiB retained envelope bytes,
+100,000 commits, 1,000,000 operations, 512 MiB database per endpoint,
+16 remembered routes and four simultaneous transfers per source. A data page
+contains one indivisible commit. The nested codec also limits a batch to
+10,000 operations and a logical payload to 4 MiB. Duplicate values include
+an eight-byte ordinal and must fit the native page. Reject oversize writes
+before commit, including an oversize genesis; do not split or silently skip.
+Use the same limits on both ends. Retention has no eviction: at capacity,
+stop and explicitly provision another baseline. Cold validation builds a
+bounded in-memory model (plus container overhead); a projection can stage the
+bounded backlog. No snapshot reader or retained slot waits for an idle peer.
+Attempt TTL is five minutes, not a network timeout. Default read lag is zero
+and freshness 30 seconds; ordinary reads also check the witness every time.
+
+MXVO/1 is an isolated experimental protocol, **not** a migration of existing
+files or transport fields. The 176-byte prefix contains ASCII `MXVO`, version
+1, operation, reply flag and status (one byte each), eight 16-byte IDs
+(database, origin, partition, incarnation, receiver, source session, target
+session, attempt), four little-endian u64 fields (epoch, position, cut,
+through), and two little-endian u32 fields (packet limit, body size).
+`Hello`, `Prove`, `Admit`, `Deliver`, `Finish` are numbered from zero in order.
+Only proof and delivery requests carry a logical envelope. Success echoes
+identity and positions with no body; errors contain up to 256 diagnostic
+bytes. Reject unknown versions, lengths, old peers and stale responses.
+Use the [installed-package example](../examples/sync_24_verified/README.md)
+and [Direct regression](../tests/test_sync_verified.cpp) for acceptance.
+Global raw, logical-aware snapshot and Selective recovery remain separate;
+**none** is an autonomous MXVO fallback. For a damaged partition, restore only
+that partition to a different target from its own complete retained history.
+
 ## Deferred Table Work
 
 These table families intentionally emit no `ChangeOp` in v0.1:
