@@ -472,6 +472,12 @@ if(MDBXC_BUILD_TESTS)
         COMMAND ${CMAKE_COMMAND}
             "-DMDBXC_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/AgentPolicyChecks.cmake")
+    if(TARGET sync_21_worker_guard_apply_hooks)
+        add_test(NAME sync_apply_observer_split_batches
+            COMMAND sync_21_worker_guard_apply_hooks --single-batch)
+        mdbxc_configure_test_execution(sync_apply_observer_split_batches)
+        set_tests_properties(sync_apply_observer_split_batches PROPERTIES TIMEOUT 30)
+    endif()
     file(GLOB TESTS CONFIGURE_DEPENDS tests/*.cpp)
     set(MDBXC_STRESS_TESTS
         test_sync_stress
@@ -512,6 +518,7 @@ if(MDBXC_BUILD_TESTS)
         mdbx_containers/sync/logical.hpp
         mdbx_containers/sync/adapters.hpp
         mdbx_containers/sync/engine.hpp
+        mdbx_containers/sync/verified.hpp
         mdbx_containers/sync/transport.hpp
     )
 

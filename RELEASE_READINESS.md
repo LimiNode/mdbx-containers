@@ -45,16 +45,29 @@ of compatibility with v1.0.1. Historical milestone 1.0.2 is not a release.
    platforms. Record versions, commands, logs and failures, not just
    workflow colors. Run post-merge CI on the integrated revision too.
 
-### Open qualification finding: custom key equality
+### Qualification boundaries
 
-On Linux x86-64, the existing [composite key test](tests/composite_key_test.cpp)
-aborts in native `cursor_put` with assertions enabled in libmdbx 0.13.12
-and 0.14.4. The custom comparator equates `long-key` and `l`; replacing
-`old` with `new` via the shorter key also reproduces with plain
-`mdbx_put`. This is not a failure of the built-in numeric ordering or
-the bounded read APIs. Qualify how equivalent keys of different lengths
-are written, including the bytes used for capture, or explicitly exclude
-this case. A passing build with native assertions disabled is not proof.
+- **Equivalent keys.** The container fix in #377 preserves the stored key
+  bytes for ordinary upserts and capture. A raw replica rejects a conflicting
+  representative; versioned identities must already be canonical. Require
+  [composite](tests/composite_key_test.cpp) and
+  [equivalence](tests/equivalent_key_test.cpp) regressions with native
+  assertions on both supported versions. Direct `mdbx_put` with a different
+  length but comparator-equal key can still abort in native `cursor_put`
+  (Linux x86-64, 0.13.12 and 0.14.4). The wrapper does not change libmdbx.
+- **Admission.** MXFD describes types; the experimental MXCT catalog admits
+  only supported maps on an exclusive connection. The default is still
+  `Unchecked`. A successful unchecked read is not migration evidence.
+  Never retry a failed checked open as unchecked. Do not relabel an ambiguous
+  old plain map as an application codec. See [checked maps](guides/table-api-guide.md#checked-map-setup).
+- **Source and ABI.** Default-construct `Config` and assign by name. The last
+  two of its 18 fields are `track_table_bindings` and `storage_mode`. Update
+  C++17 decomposition sites, and rebuild all consumers with the same headers,
+  C++ mode and Sync configuration.
+- **Replication.** Checked connections and Sync cannot be combined. Neither
+  successful transport, an empty queue nor matching identities prove an
+  uninterrupted history. Follow the [recovery procedure](docs/sync-recovery.md)
+  before serving reads. Do not automatically promote a restored copy.
 
 ## Documentation publication
 

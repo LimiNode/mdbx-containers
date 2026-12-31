@@ -177,6 +177,7 @@ namespace mdbxc {
             return get<T>(key, checked_read_txn(txn));
         }
 
+#       if __cplusplus >= 201703L
         /// \brief Find value by key.
         /// \tparam T Expected value type.
         /// \param key Key to search for.
@@ -184,7 +185,6 @@ namespace mdbxc {
         /// \return Optional with value or std::nullopt.
         /// \note If type-tag verification reports a mismatch, the value is
         ///       treated as missing.
-#       if __cplusplus >= 201703L
         template <class T>
         std::optional<T> find(const KeyT& key, MDBX_txn* txn = nullptr) const {
             std::optional<T> result;

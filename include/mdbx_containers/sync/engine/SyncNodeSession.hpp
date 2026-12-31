@@ -71,6 +71,10 @@ namespace sync {
             }
         }
 
+        /// \brief Attempt cleanup of the worker and any registrations.
+        /// \thread_safety Not thread-safe.
+        /// \note Use explicit stop() to surface errors before releasing borrowed objects. This session
+        ///      does not close the environment or an external server.
         ~SyncNodeSession() {
             cleanup_noexcept();
         }

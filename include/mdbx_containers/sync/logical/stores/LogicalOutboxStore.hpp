@@ -20,6 +20,8 @@
 namespace mdbxc {
 namespace sync {
 
+    namespace verified { class Node; }
+
     /// \brief Persists ordered logical events and receiver-local delivery state.
     /// \details Event sequence allocation is global for one destination
     /// database and origin. Receiver routes retain only their acknowledgement
@@ -227,7 +229,11 @@ namespace sync {
         }
 
         /// \brief Returns envelopes still pending for one \p receiver.
+        /// \param txn Active transaction on the outbox environment.
+        /// \param destination Replicated database for the receiver route.
+        /// \param receiver Node that must acknowledge this route's envelopes.
         /// \param limit Maximum number of envelopes, or zero for all pending.
+        /// \param bounds Envelope decoding limits, or null for codec defaults.
         std::vector<LogicalDeliveryEnvelope> list_pending(
                 MDBX_txn* txn,
                 const DbId& destination,
@@ -496,6 +502,10 @@ namespace sync {
         }
 
     private:
+        // The isolated verified profile audits all routes, including empty
+        // ones. Keep its inventory checks on this store's own key decoders.
+        friend class verified::Node;
+
         struct OriginMetadata {
             OriginMetadata()
                 : next_sequence(1u) {}

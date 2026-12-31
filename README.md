@@ -21,6 +21,9 @@
 > the key encoding. Do not write to an unverified store or replay its raw
 > history. Keep a backup and follow the [numeric key guide](guides/numeric-key-compatibility.md).
 > Rebuild all consumers together; recompiling does not convert the data.
+> Assign `Config` options by name. Its 18 fields now end with
+> `track_table_bindings` and `storage_mode`; older C++17 structured
+> bindings have the wrong arity. Storage still defaults to `Unchecked`.
 
 **mdbx-containers** is a lightweight header-only C++11/17 library that bridges [libmdbx](https://github.com/erthink/libmdbx) with familiar STL-style APIs. It persists key-value data in MDBX while providing high performance and transaction helpers.
 
@@ -264,6 +267,42 @@ and [lifetime guide](guides/table-api-guide.md#storage-lifetime).
 
 ### Checked storage (experimental)
 
+For one existing map open the verified format first. This example requires an
+already initialized store. It never creates a file, registers a missing map,
+or retries in a weaker mode, even with default connection settings.
+
+```cpp
+#include <mdbx_containers/KeyValueTable.hpp>
+
+using Orders = mdbxc::KeyValueTable<std::int32_t, std::uint32_t>;
+
+int main() {
+    mdbxc::Config config;
+    config.pathname = "orders.mdbx";
+    config.read_only = true;
+    auto orders = Orders::open_checked_existing(config, "orders");
+    return orders.contains(42) ? 0 : 1;
+}
+```
+
+Run [checked_map_attach](examples/checked_map_attach.cpp) with `init orders.mdbx`
+on a new path, then `read orders.mdbx` to repeat just the verified read.
+For several maps, use one Checked connection and `open_existing` for all
+required names in one reader. Verify application metadata before serving
+requests. Matching a physical format alone does not establish ownership.
+
+| Environment | Checked attach, read-only or writable | Explicit writable initialization |
+| --- | --- | --- |
+| Missing path or empty unmarked environment | Refuse | Only with explicit new-store intent |
+| Marked and compatible | Open existing names only | Refuse |
+| Marked, only MXCT present | No application map to attach | Resume via Checked and `create_only` only with independent evidence of interrupted setup |
+| Partially populated application schema | Reject the incomplete set; never repair missing names | Refuse |
+| Nonempty unmarked, damaged, or incompatible | Refuse; investigate an offline copy | Refuse |
+
+Initialization is never read-only. Complete the application schema in one
+writer. The single-map helper checks **only the requested map**, not the
+completeness of an application schema. It rejects `InitializeEmpty`.
+
 The default `StorageMode::Unchecked` does **not** make unmarked databases
 safe to upgrade. Never try it as a fallback after a failed checked open.
 For a new, empty store set `config.storage_mode = mdbxc::StorageMode::InitializeEmpty;`
@@ -273,9 +312,25 @@ a different storage mode with `MDBX_INCOMPATIBLE`. After initialization the
 active mode is `Checked`. Use a new connection to change storage policy.
 This exclusive profile admits a limited set of `KeyValueTable` maps and
 reserves one extra DBI. Sync and other families are not supported in it.
+Use `inspect_checked_inventory(txn)` to distinguish registered maps (including
+empty maps) from internal named DBIs in that snapshot. It does not enumerate
+tables or identify the owner of an application's schema; it refuses Unchecked.
+`catalog_entries` still counts physical MainDB entries, and
+`named_table_count(txn)` still counts all named DBIs. Neither reports free slots.
+Reserve one named DBI for MXCT in `Config::max_dbs`. Check the effective
+`page_size` and `max_key_bytes` with `inspect_environment(txn)`, not the
+requested geometry, especially after reopening a file.
+Opening is not permission to create or repair an application schema. Have an
+explicit intent to create on new storage, attach to a verified complete schema,
+or resume creation for a known interrupted initialization with no user maps.
+Check the names and profile in a managed transaction; never repair a partial
+schema automatically.
 See [checked map setup](guides/table-api-guide.md#checked-map-setup).
 
 ### Basic key-value table
+
+The following legacy example uses Unchecked storage. Run it on a separate,
+disposable path, never on a database of unknown provenance.
 
 ```cpp
 #include <mdbx_containers/KeyValueTable.hpp>

@@ -37,9 +37,9 @@ namespace sync {
 
     /// \brief Pulls and applies one immutable selective scope through a peer.
     /// \details One instance never invokes global raw pull/push. The durable
-    /// scope cursor is owned by c SyncEngine; recreating a worker therefore
-    /// resumes from the last committed sequence. c request_stop() may be
-    /// called concurrently with c run_once() and forwards best-effort peer
+    /// scope cursor is owned by \c SyncEngine; recreating a worker therefore
+    /// resumes from the last committed sequence. \c request_stop() may be
+    /// called concurrently with \c run_once() and forwards best-effort peer
     /// cancellation in addition to the request token.
     class SelectiveSyncWorker {
     public:

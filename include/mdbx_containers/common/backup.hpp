@@ -6,7 +6,7 @@
 /// \brief MDBX environment backup and durability flush operations.
 /// \details
 /// Provides thin wrappers over libmdbx backup primitives (`mdbx_env_copy`,
-/// `mdbx_env_sync_ex`). Operations are scoped at the \ref Connection level
+/// `mdbx_env_sync_ex`). Operations are scoped at the \ref mdbxc::Connection level
 /// because backup copies the whole MDBX environment, not an individual
 /// logical table.
 

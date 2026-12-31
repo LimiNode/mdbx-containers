@@ -787,6 +787,8 @@ namespace sync {
         }
 
         /// \brief Scans every element record and every origin it references.
+        /// \param txn Active transaction on the state store's environment.
+        /// \param candidates Optional candidate set for live element admission.
         /// \param select_live_candidates When true, each Live id is admitted
         ///        before its record is materialized in the returned vector.
         OrderedElementStateScan scan_all_element_records(

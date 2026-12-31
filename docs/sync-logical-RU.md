@@ -62,9 +62,9 @@ sequenceDiagram
 постоянной идентичности повтора. Его нельзя использовать как неявную замену raw
 pull/push или envelope упорядоченной доставки.
 
-Рабочий пример [`sync_23_key_value_logical_frame.cpp`](../examples/sync_23_key_value_logical_frame.cpp)
-показывает полный путь захвата, кодирования, декодирования и применения адаптера
-`KeyValueTable`.
+В [примерах Sync](../examples/README-sync-RU.md) файл
+[`sync_23_key_value_logical_frame.cpp`](../examples/sync_23_key_value_logical_frame.cpp) показывает полный путь захвата,
+кодирования, декодирования и применения адаптера `KeyValueTable`.
 
 ## Упорядоченная логическая доставка
 

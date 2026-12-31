@@ -1049,7 +1049,7 @@ ordered-table destructive change before adapter callbacks.
 
 For the table-by-table support status, capture coverage, and negative test
 anchors, see the
-[Sync table coverage matrix](/guides/sync-table-coverage.md).
+[Sync table coverage matrix](../../../guides/sync-table-coverage.md).
 
 - `HashedKeyValueStore` — internal hash index layout complicates the wire
   format; deferred until an explicit identity-mapping scheme lands.
@@ -1406,7 +1406,10 @@ implementation of `OrderedDelivery`. `_mdbxc_logical_delivery_order` stores the
 highest committed contiguous sequence for each remote origin. A sequence at or
 below that frontier is a successful no-op only when its exact persisted delivery
 marker matches the incoming frame. A reused sequence with a different frame or
-payload, or a replay whose marker has been pruned, fails closed. Exact replay
+payload, or a replay whose marker has been pruned, fails closed. That negative
+reply carries a zero frontier: it cannot confirm the failed delivery, and the
+sender preserves its original cause and pending bytes. A forward gap can still
+report a known **earlier** contiguous frontier. Exact replay
 validation happens before runtime adapter or schema-origin validation, so a
 committed delivery can acknowledge a lost-ACK retry after restart or an
 administrative ordered-origin migration. A valid duplicate acknowledges through
@@ -1424,8 +1427,10 @@ checks destination database, expected receiver node identity, and negotiated
 `OrderedDelivery` before sending its outbox prefix. The receiver independently
 checks the receiver id carried by the request before it advances ordered state.
 A negotiated cumulative success is bounded by the sender's
-durable known tail, so it can safely clean a prefix that was delivered before a
-sender restart; entries already removed by that acknowledgement are skipped from
+durable known tail. Under the required single, uninterrupted history this
+allows cleanup after a sender restart. Matching one marker does **not** prove
+the rest of a restored or forked stream. Entries already removed by that
+acknowledgement are skipped from
 the in-memory pending snapshot. A retryable negative acknowledgement can still
 acknowledge only an earlier prefix. Receiver marker retention remains an explicit
 lifecycle choice: `prune_ordered_logical_delivery_markers(origin)` prunes only

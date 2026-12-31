@@ -1689,11 +1689,13 @@ namespace mdbxc {
             }
         }
 
-        /// \brief Gets a value by key from the database.
-        /// \param key The key to search for.
-        /// \param value Reference to store the retrieved value.
-        /// \param txn_handle The active transaction.
-        /// \return True if found, false otherwise.
+        /// \brief Visits decoded entries within an inclusive key range.
+        /// \param from_key Lower bound in this table's comparator order.
+        /// \param to_key Upper bound in the same order.
+        /// \param callback Receives local copies valid only during the call.
+        /// \param txn Active transaction, borrowed for the walk.
+        /// \return False if the callback stopped the walk, otherwise true.
+        /// \note Earlier callbacks may already have run if a later read throws.
         /// \throws MdbxException if a database error occurs.
         template<typename CallbackT>
         bool db_for_each_range(const KeyT& from_key, const KeyT& to_key,

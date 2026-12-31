@@ -203,6 +203,7 @@ namespace sync {
         }
 
         /// \brief Lists persisted logical delivery marker identities.
+        /// \param txn Active transaction on the store's environment.
         /// \param limit Maximum number of markers to return, or zero for all.
         std::vector<LogicalDeliveryMarkerInfo> list_markers(
                 MDBX_txn* txn,

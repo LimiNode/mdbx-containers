@@ -282,9 +282,15 @@ namespace storage_v1 {
             }
         }
 
-        // Exactly one mapping + revision per incarnation. Walk the MainDB
-        // once at exclusive open, never at transaction admission or CRUD.
-        void audit(MDBX_txn* txn) const {
+        struct InventorySize {
+            std::uint64_t entries;
+            std::uint64_t internal;
+        };
+
+        // A cheap snapshot check after an exclusive audit. Managed registrations
+        // preserve the v1 partition atomically; native alterations are unsupported.
+        InventorySize inspect_size(MDBX_txn* txn) const {
+            constexpr std::uint64_t internal = 1; // v1 binds exactly one private catalog
             const auto header = read_header(txn);
             const auto metadata = evidence(txn).data ? 2u : 1u;
             MDBX_stat stat;
@@ -295,7 +301,15 @@ namespace storage_v1 {
             MDBX_dbi main;
             check_mdbx(mdbx_dbi_open(txn, nullptr, MDBX_DB_DEFAULTS, &main), "Inspect inventory");
             check_mdbx(mdbx_dbi_stat(txn, main, &stat, sizeof(stat)), "Read inventory size");
-            require(stat.ms_entries == header.last + 1, "MXCT: unidentified or missing table");
+            require(stat.ms_entries == header.last + internal && present(txn),
+                    "MXCT: unidentified or missing table");
+            return InventorySize{stat.ms_entries, internal};
+        }
+
+        // Exactly one mapping + revision per incarnation. Walk the MainDB
+        // once at exclusive open, never at transaction admission or CRUD.
+        void audit(MDBX_txn* txn) const {
+            const auto size = inspect_size(txn);
 
             // Do not call MDBX recursively or propagate exceptions through C.
             struct Inventory {
@@ -318,7 +332,7 @@ namespace storage_v1 {
             const int rc = mdbx_enumerate_tables(txn, inspect, &inventory);
             if (inventory.failure) std::rethrow_exception(inventory.failure);
             check_mdbx(rc, "Enumerate MXCT inventory");
-            require(inventory.names.size() == stat.ms_entries, "MXCT: MainDB data not supported");
+            require(inventory.names.size() == size.entries, "MXCT: MainDB data not supported");
             for (const auto& table : inventory.names) {
                 if (table.first == catalog_name()) continue;
                 // Revision embeds the exact name, so two names cannot claim

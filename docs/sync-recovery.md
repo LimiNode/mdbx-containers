@@ -14,6 +14,11 @@ An empty raw cursor asks the source for all *retained* batches from sequence
 one. A non-empty cursor asks for batches newer than the receiver's durable
 per-origin cursor. Both are ordinary changelog replay.
 
+An empty successful pull means that this source has no further batches to
+send for the request. It does not prove that the receiver has all user data
+or that the source has all required origins. Pre-capture writes, omitted
+operations and empty DBIs need not appear in the changelog.
+
 When the source has pruned a batch needed to continue a receiver cursor, pull
 returns `SnapshotRequired` and no partial later history. The receiver must
 choose a recovery procedure instead of applying a non-contiguous stream.
@@ -32,6 +37,12 @@ global raw cursor and is never used by `SyncWorker` as automatic recovery.
 be fresh: it cannot already contain user DBIs outside the exported inventory,
 local changelog history, or applied cursor progress. It is not an in-place
 repair path for a partially replicated database.
+
+Fallback is opt-in and triggered by `SnapshotRequired`; it is not an automatic
+bootstrap on an empty cursor or a successful empty pull. Use an explicit
+snapshot request if a fresh receiver needs a baseline that replay cannot supply.
+Even a complete physical snapshot does not make an unsupported table family
+replicable: subsequent writes still need a supported capture path.
 
 ```mermaid
 sequenceDiagram
@@ -59,6 +70,11 @@ without publishing a session. A source restart loses the old sessions; new
 sessions use random IDs instead of resetting a counter. ID uniqueness is
 probabilistic. A snapshot ID is not a cursor, database ID, or authentication
 token.
+
+Sending the final page does not acknowledge the receiver's final commit.
+The source retains the session for retries until idle expiration. Completed
+sessions can therefore still occupy slots (default: four sessions, 300
+seconds of idle time, expired sessions pruned on snapshot requests).
 
 Snapshot export uses `BCryptGenRandom` on Windows, `getrandom` on Linux, and
 `arc4random_buf` on macOS. Linux builds need a C library that exposes
@@ -167,12 +183,38 @@ container capacities, and temporary copies remain implementation-dependent.
 cancellation produces a retryable response and discards the unpublished source
 session. `DirectSyncPeer` implements this contract.
 
+## Readiness And Source Changes
+
+The application decides when to serve reads. A worker's running state, a
+successful round or a post-commit callback is not that decision. Check that the
+expected inventory and baseline are committed and that all required origins
+have caught up to known positions for the admitted history. Define the allowed
+read lag explicitly. Partial staging is not a readable replica; a local commit
+is not a remote read-after-write guarantee.
+
+Ordinary raw apply does not append another node's applied batches to the
+receiver's local changelog. Promoting a receiver can therefore expose its new
+local batches without the older remote history another receiver still needs.
+A restored copy can also diverge while retaining the same node and database
+IDs. Matching IDs, sequence numbers, or the last observed batch do not prove a
+common prefix. `SnapshotRequired` covers known retention gaps; it is not a
+general detector for these situations.
+
+On an unproven source switch or rewind, stop replay and do not claim readiness
+for the new history. Fence the old writer before accepting writes on its
+replacement. Preserve the existing replica and its cursor; do not lower or
+reset the cursor to make replay fit. When continuity cannot be established,
+build and validate a separate fresh replica from the chosen authority before
+switching reads. A live replica is not a backup of data before an erroneous
+write or delete.
+
 ## Operator Procedure
 
-1. For a newly provisioned replica, start with an empty raw cursor and use
-   ordinary changelog replay while the source retains the required history.
-2. If a pull returns `SnapshotRequired`, decide whether the receiver can be
-   discarded and recreated as a fresh replica.
+1. For a newly provisioned replica, use empty-cursor replay only when its
+   provisioned DBIs and known retained history are enough for the intended
+   profile. Otherwise acquire an explicit baseline on a fresh target.
+2. If a pull returns `SnapshotRequired` for an existing replica, plan a separate
+   fresh target rather than trying to repair that replica in place.
 3. Configure the source for `CompleteUserDatabase` and enable
    `SyncWorkerOptions::enable_full_snapshot_fallback`, or drive the explicit
    snapshot request from application code.
@@ -184,13 +226,52 @@ session. `DirectSyncPeer` implements this contract.
    intended application operation and leaving the global replication cursor
    unchanged is correct.
 
+## When Replication Stops At A Large Commit
+
+A failed round can have durable progress. If a small batch is followed by a
+batch over the hard limit, a single pull can fail before returning either.
+With `max_batches = 1` and page draining, the first page can already be
+committed when the second fails. Inspect `batches_applied`, `sync_error_code`,
+the transport diagnostic and the durable applied cursor for each origin.
+Do not reset progress or split a captured transaction at the receiver.
+
+- `max_bytes` is a soft page target, not a way to increase
+  `max_single_batch_bytes`. Account for the encoded operations, not only
+  the application's value bytes.
+- Budget for all batches in a reply, framing, origin cursors, encoder and
+  decoder bounds, and the actual HTTP or binary channel limits. One
+  successful transport response can contain a negative protocol result.
+- Track the last advancement time per admitted origin and compare it with a
+  known source position. On a stall, correlate the sequence and encoded size
+  with the source changelog. The error text is not a structured origin ID;
+  an ambiguous multi-origin response needs source-side diagnostics.
+- On `BatchTooLarge`, automatic snapshot fallback does not bypass the limit.
+  Adjust the entire profile within measured resource limits and retry from
+  durable progress, or prepare a verified separate baseline with a retained
+  tail. Check the snapshot materialization and import bounds independently.
+
+### Empty Nodes And Admission
+
+Limit concurrent starts. A first request repeated without a continuation
+can occupy another slot even for the same requester. Keep a bounded queue
+with backoff and an explicit attempt identity in the application. Do not
+discard completed sessions solely because the last reply was sent: a
+receiver may need to replay that continuation. Discarding receiver staging
+does not release a source slot.
+
+Keep new targets out of service until the committed rows, empty tables and
+per-origin positions have been verified. A crash between the final commit
+and publication leaves a nonempty target, not permission to bootstrap it
+again. Verify its provenance or quarantine it. To serve a read after a write,
+wait for the required position on the same history or route to the writer.
+
 ## Other Errors
 
 | Response | Meaning | Usual action |
 | --- | --- | --- |
 | `SnapshotRequired` | The requested raw history is no longer retained. | Start an explicit fresh-replica recovery, when applicable. |
 | `SnapshotNotConfigured` | The source has no eligible snapshot export configuration. | Configure the intended source scope or use a different recovery process. |
-| `SnapshotSessionBusy` | The source reached its bounded active-session capacity. | Retry later. |
+| `SnapshotSessionBusy` | Source session capacity is exhausted or a new ID collided with an active session. | Retry later with backoff. |
 | `SnapshotSessionInvalid` | The caller supplied an expired, foreign, or malformed continuation. | Start a new snapshot session. |
 | `SnapshotLogicalStateUnsupported` | The source has durable logical-sync state that a raw complete snapshot cannot represent. | Do not retry raw snapshot; use a logical-aware procedure. |
 

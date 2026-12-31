@@ -8,6 +8,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <fstream>
 #include <future>
 #include <limits>
 #include <thread>
@@ -99,13 +100,84 @@ void codec() {
     MDBXC_TEST_ASSERT(mx::decode_mapping({one, 12}, 1) == 1);
 }
 
+void assert_inventory(const Conn& conn, const mdbxc::Transaction& txn, std::uint64_t user_maps) {
+    const auto inventory = conn->inspect_checked_inventory(txn);
+    MDBXC_TEST_ASSERT(inventory.user_maps == user_maps && inventory.internal_dbis == 1);
+    MDBXC_TEST_ASSERT(conn->named_table_count(txn) == user_maps + 1);
+    MDBXC_TEST_ASSERT(conn->inspect_environment(txn).catalog_entries == user_maps + 1);
+}
+
 void assert_empty(const Conn& conn) {
     auto txn = conn->transaction(TransactionMode::READ_ONLY);
-    MDBXC_TEST_ASSERT(conn->named_table_count(txn) == 1);
+    assert_inventory(conn, txn, 0);
     MDBXC_TEST_ASSERT(record(txn.handle(), "rows").empty());
     const auto header = record(txn.handle(), std::string(1, 0));
     MDBXC_TEST_ASSERT(header.size() == 29 && mx::read_be(header.data() + 21, 8) == 0);
     MDBXC_TEST_ASSERT(!mdbxc::dbi_detail::catalog_contains(txn.handle(), "rows"));
+}
+
+void checked_inventory() {
+    auto cfg = config("inventory.mdbx");
+    cfg.max_dbs = 3;
+    cfg.page_size = 4096;
+    const auto conn = mdbxc::Connection::create(cfg);
+    auto legacy_cfg = config("inventory-legacy.mdbx");
+    legacy_cfg.storage_mode = Mode::Unchecked;
+    const auto other = mdbxc::Connection::create(legacy_cfg);
+    {
+        auto legacy = other->transaction(TransactionMode::READ_ONLY);
+        denied([&other, &legacy] { other->inspect_checked_inventory(legacy); });
+        invalid([&conn, &legacy] { conn->inspect_checked_inventory(legacy); });
+    }
+
+    {
+        auto pinned = conn->transaction(TransactionMode::READ_ONLY);
+        assert_inventory(conn, pinned, 0);
+        auto creator = std::async(std::launch::async, [&conn] {
+            auto writer = conn->transaction();
+            Map::create_only(conn, "rows", writer, {{1, 2}});
+            Text::create_only(conn, "empty", writer);
+            assert_inventory(conn, writer, 2);
+            writer.commit();
+        });
+        creator.get();
+        assert_inventory(conn, pinned, 0);
+        pinned.commit();
+        invalid([&conn, &pinned] { conn->inspect_checked_inventory(pinned); });
+    }
+    {
+        auto writer = conn->transaction();
+        denied([&conn, &writer] { Text::create_only(conn, "overflow", writer); }, MDBX_DBS_FULL);
+        invalid([&conn, &writer] { conn->inspect_checked_inventory(writer); });
+        writer.rollback();
+    }
+    {
+        auto writer = conn->transaction();
+        assert_inventory(conn, writer, 2);
+        // Simulate an out-of-band extra MainDB row. No such write is supported.
+        MDBX_dbi dbi;
+        mdbxc::check_mdbx(mdbx_dbi_open(writer.handle(), nullptr, MDBX_DB_DEFAULTS, &dbi), "MainDB");
+        char one = 'x';
+        MDBX_val k{&one, 1};
+        MDBX_val v{&one, 1};
+        mdbxc::check_mdbx(mdbx_put(writer.handle(), dbi, &k, &v, MDBX_NOOVERWRITE), "Inject ordinary row");
+        denied([&conn, &writer] { conn->inspect_checked_inventory(writer); });
+        writer.rollback();
+    }
+
+    conn->disconnect();
+    cfg.storage_mode = Mode::Checked;
+    cfg.read_only = true;
+    cfg.page_size = 0; // Reopen with a different request; inspect the actual file.
+    conn->connect(cfg);
+    auto reader = conn->transaction(TransactionMode::READ_ONLY);
+    assert_inventory(conn, reader, 2);
+    const auto env = conn->inspect_environment(reader);
+    MDBXC_TEST_ASSERT(env.page_size == 4096 && env.max_dbs == 3);
+    MDBXC_TEST_ASSERT(env.max_key_bytes == static_cast<std::size_t>(
+        mdbx_env_get_maxkeysize_ex(conn->env_handle(), MDBX_DB_DEFAULTS)));
+    MDBXC_TEST_ASSERT(Map::open_existing(conn, "rows", reader).at(1, reader) == 2);
+    MDBXC_TEST_ASSERT(Text::open_existing(conn, "empty", reader).empty(reader));
 }
 
 void rollback_and_retry() {
@@ -123,6 +195,7 @@ void rollback_and_retry() {
         auto txn = conn->transaction();
         Map::create_only(conn, "rows", txn, {{1, 2}});
         MDBXC_TEST_ASSERT(record(txn.handle(), "rows").size() == 12);
+        assert_inventory(conn, txn, 1);
         txn.rollback();
     }
     assert_empty(conn);
@@ -425,6 +498,83 @@ void absent_and_capacity() {
     MDBXC_TEST_ASSERT(rows.at(3) == 9);
 }
 
+void checked_attach() {
+    mdbxc::Config cfg;
+    cfg.pathname = "not-created.mdbx";
+    for (bool read_only : {false, true}) {
+        cfg.read_only = read_only;
+        bool missing = false;
+        try { Map::open_checked_existing(cfg, "rows"); }
+        catch (const mdbxc::MdbxException&) { missing = true; }
+        MDBXC_TEST_ASSERT(missing && !std::ifstream(cfg.pathname.c_str()).good());
+    }
+    cfg.read_only = false;
+    cfg.storage_mode = Mode::InitializeEmpty;
+    invalid([&cfg] { Map::open_checked_existing(cfg, "rows"); });
+    MDBXC_TEST_ASSERT(!std::ifstream(cfg.pathname.c_str()).good());
+    cfg.storage_mode = Mode::Unchecked;
+    cfg.pathname.append("\0other", 6);
+    invalid([&cfg] { Map::open_checked_existing(cfg, "rows"); });
+
+    cfg.pathname = "unmarked.mdbx";
+    mdbxc::Connection::create(cfg)->disconnect();
+    denied([&cfg] { Map::open_checked_existing(cfg, "rows"); });
+    {
+        // Same flags, same width. An unchecked signed lookup could select the other row.
+        Alias raw(cfg, "rows");
+        raw.insert_or_assign(0, 111);
+        raw.insert_or_assign(0x80000000u, 222);
+    }
+    for (bool read_only : {true, false}) {
+        cfg.read_only = read_only;
+        denied([&cfg] { Map::open_checked_existing(cfg, "rows"); });
+        denied([&cfg] { Alias::open_checked_existing(cfg, "rows"); });
+        Alias raw(cfg, "rows", MDBX_DB_DEFAULTS);
+        MDBXC_TEST_ASSERT(raw.at(0) == 111 && raw.at(0x80000000u) == 222);
+    }
+
+    cfg = config("attach.mdbx");
+    mdbxc::Connection::create(cfg)->disconnect();
+    cfg.storage_mode = Mode::Unchecked;
+    denied([&cfg] { Map::open_checked_existing(cfg, "rows"); }, MDBX_NOTFOUND);
+    cfg.storage_mode = Mode::Checked;
+    {
+        const auto conn = mdbxc::Connection::create(cfg);
+        assert_empty(conn);
+        auto write = conn->transaction();
+        Map::create_only(conn, "rows", write, {{0, 111}});
+        write.commit();
+    }
+    cfg.storage_mode = Mode::Unchecked;
+    for (bool read_only : {true, false}) {
+        cfg.read_only = read_only;
+        denied([&cfg] { Map::open_checked_existing(cfg, "missing"); }, MDBX_NOTFOUND);
+        denied([&cfg] { Alias::open_checked_existing(cfg, "rows"); });
+        auto rows = Map::open_checked_existing(cfg, "rows");
+        MDBXC_TEST_ASSERT(rows.at(0) == 111 && cfg.storage_mode == Mode::Unchecked);
+        const auto conn = rows.connection();
+        MDBXC_TEST_ASSERT(conn->checked_storage() && conn->is_read_only() == read_only);
+        auto read = conn->transaction(TransactionMode::READ_ONLY);
+        // A partial application schema is not an implicit creation request.
+        denied([&conn, &read] { Text::open_existing(conn, "missing", read); }, MDBX_NOTFOUND);
+        MDBXC_TEST_ASSERT(conn->named_table_count(read) == 2 && record(read.handle(), "missing").empty());
+        read.commit();
+        if (!read_only) rows.insert_or_assign(1, 222);
+    }
+    cfg.storage_mode = Mode::Checked;
+    {
+        auto rows = Map::open_checked_existing(cfg, "rows");
+        MDBXC_TEST_ASSERT(rows.at(1) == 222);
+        auto write = rows.connection()->transaction();
+        put(write.handle(), std::string(1, 0), {0});
+        write.commit();
+    }
+    for (bool read_only : {false, true}) {
+        cfg.read_only = read_only;
+        denied([&cfg] { Map::open_checked_existing(cfg, "rows"); });
+    }
+}
+
 void repeated_connect(bool checked) {
     auto cfg = config(checked ? "repeat-checked.mdbx" : "repeat-unchecked.mdbx");
     if (!checked) cfg.storage_mode = Mode::Unchecked;
@@ -670,11 +820,13 @@ void changed_evidence() {
 
 int main() {
     codec();
+    checked_inventory();
     indirect_access();
     application_codec();
     qualified_codec();
     rollback_and_retry();
     absent_and_capacity();
+    checked_attach();
     repeated_connect(false);
     repeated_connect(true);
     opening(false);

@@ -314,6 +314,15 @@ namespace mdbxc {
         return result;
     }
 
+    inline CheckedInventory Connection::inspect_checked_inventory(const Transaction& txn) const {
+        if (!owns_active_transaction(txn)) {
+            throw std::invalid_argument("Inventory inspection requires an active local transaction");
+        }
+        detail::storage_v1::require(checked_storage() && m_catalog.active(), "MXCT: no proven inventory");
+        const auto count = m_catalog.inspect_size(txn.handle());
+        return CheckedInventory{count.entries - count.internal, count.internal};
+    }
+
     inline std::uint64_t Connection::named_table_count(const Transaction& txn) const {
         if (!owns_active_transaction(txn)) {
             throw std::invalid_argument("Table count requires an active local transaction");
@@ -1379,7 +1388,8 @@ namespace mdbxc {
         return association;
     }
 
-    inline void Connection::initialize(std::unique_lock<std::mutex>& lock, const V101Inventory* adoption) {
+    inline void Connection::initialize(std::unique_lock<std::mutex>& lock, const V101Inventory* adoption,
+                                       OpenPolicy policy) {
         if (!environment_generation()) {
             throw std::overflow_error("Connection environment generations exhausted");
         }
@@ -1405,7 +1415,7 @@ namespace mdbxc {
             lock.unlock();
         }
         try {
-            db_init(pending);
+            db_init(pending, policy);
             catalog = open_catalog(pending, mode, adoption);
         } catch (...) {
             if (pending) {
@@ -1468,7 +1478,7 @@ namespace mdbxc {
         return true;
     }
     
-    inline void Connection::db_init(MDBX_env*& env) {
+    inline void Connection::db_init(MDBX_env*& env, OpenPolicy policy) {
 #       if __cplusplus >= 201703L
         namespace fs = std::filesystem;
 #       endif
@@ -1506,7 +1516,8 @@ namespace mdbxc {
         );
 
         MDBX_env_flags_t env_flags = MDBX_ACCEDE;
-        if (m_config->storage_mode != StorageMode::Unchecked) env_flags |= MDBX_EXCLUSIVE;
+        if (m_config->storage_mode != StorageMode::Unchecked || policy != OpenPolicy::Default)
+            env_flags |= MDBX_EXCLUSIVE;
         if (m_config->no_subdir)     env_flags |= MDBX_NOSUBDIR;
         if (m_config->sync_durable)  env_flags |= MDBX_SYNC_DURABLE;
         if (m_config->read_only)     env_flags |= MDBX_RDONLY;
@@ -1532,7 +1543,8 @@ namespace mdbxc {
 #           endif
 #       endif
         }
-        const auto permissions = m_config->storage_mode == StorageMode::Checked ? 0 : 0664;
+        const auto permissions = m_config->storage_mode == StorageMode::Checked ||
+                                 policy == OpenPolicy::ExistingExclusive ? 0 : 0664;
         if (permissions && !m_config->read_only) {
             create_directories(pathname);
         }

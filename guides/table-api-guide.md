@@ -12,8 +12,17 @@ source of truth.
 
 ## Checked map setup
 
-The experimental MXCT profile is opt-in. This example initializes an empty
-store once; **do not** retry an open in a less restrictive mode.
+The experimental MXCT profile is opt-in. For **one existing map** use
+`Map::open_checked_existing(config, name)` outside transactions. It selects
+Checked on a copy of the configuration, rejects initialization and returns
+a reusable map on its own exclusive connection. The reader used for opening
+is complete when this call returns. It cannot certify a multi-map application
+schema. For that, use one Checked connection and admit every name and its
+application metadata together in one read snapshot.
+
+This example initializes an empty store once. **Do not** retry an open in a
+less restrictive mode, or treat a catalog without application rows as
+permission to create missing tables.
 
 ```cpp
 mdbxc::Config cfg;
@@ -30,7 +39,9 @@ using Map = mdbxc::KeyValueTable<std::int32_t, std::uint32_t>;
 cfg.storage_mode = mdbxc::StorageMode::Checked;
 cfg.read_only = true;
 auto reader = mdbxc::Connection::create(cfg);
-Map rows(reader, "rows");  // same admission as strict open
+auto read = reader->transaction(mdbxc::TransactionMode::READ_ONLY);
+auto rows = Map::open_existing(reader, "rows", read);
+read.commit();
 ```
 
 On an open connection, `connect()` is a no-op. `connect(cfg)` is also
@@ -97,7 +108,7 @@ one `Transaction` to all participating tables, including any precondition
 checks in the writer. A DBI is a handle, not a snapshot. A new reader sees
 new commits through the **same** tables. Finish it before waiting on a
 client or switching threads; a long-lived reader can prevent space reuse. See
-[one writer and one reader across tables](../examples/single_transaction_demo.cpp).
+`examples/single_transaction_demo.cpp` for one writer and one reader across tables.
 
 ### After disconnect
 
@@ -276,8 +287,8 @@ reader.commit();
 - **Scope:** these are map-specific factories, not `BaseTable` methods.
   The example uses an application map, not the tagged `MetadataTable`
   format. Already-open tables, including `MetadataTable`, can share a
-  writer for updates without these factories. For replicas, see the
-  [raw setup boundary](sync-table-coverage.md#atomic-setup-and-raw-replication).
+  writer for updates without these factories. For replicas, see “Atomic setup
+  and raw replication” in the [Sync coverage matrix](sync-table-coverage.md).
 
 ### Comparator evidence and compatibility
 
@@ -300,8 +311,10 @@ name waits for local publication of that evidence. Ordinary CRUD on
 bound tables does not take the binding lock. After reconnect, validate
 the application schema and build new wrappers.
 
-**C++17 compatibility:** appending `track_table_bindings` changes the
-structured-binding count of `Config` from 16 to 17. Prefer named fields.
+**C++17 compatibility:** `Config` has 18 public fields. The 17th is
+`track_table_bindings`, the 18th is `storage_mode` (default: `Unchecked`).
+Structured bindings with 16 or 17 names no longer compile. Prefer named
+assignments after default construction; positional initialization is disabled.
 The earlier modification-ID additions to `TableInfo` and `EnvironmentInfo`
 are separate changes. Rebuild consumers together.
 
@@ -422,7 +435,8 @@ order the writer looks up the current representative and owns its bytes
 through mutation and capture. A fresh built-in bind, a strict open or a
 tracked built-in binding avoids this extra lookup. Flags alone do not.
 Provision the same comparator before reopening a custom table on each
-peer. See [raw capture and replay](sync-table-coverage.md#supported-capture-contract).
+peer. See “Supported Capture Contract” in the
+[Sync coverage matrix](sync-table-coverage.md).
 
 Read/meta methods:
 
@@ -431,7 +445,7 @@ Read/meta methods:
 - `find(key)` returns `std::optional<ValueT>` in C++17.
 - `find(key)` in C++11 returns `std::pair<bool, ValueT>`.
 - `find_compat(key)` is the pair-based compatibility form.
-- For explicit physical admission see [bounded reads](#bounded-reads).
+- For explicit physical admission see “Bounded reads” below.
 - `range(from_key, to_key)` returns key-value pairs inside an inclusive key
   range using a cursor scan. It defaults to `std::map`; use
   `range<std::vector>()` for MDBX iteration-order pairs.
@@ -527,8 +541,8 @@ read.commit();
 ### Paginating a byte prefix
 
 Use a `KeyValueTable<std::string, std::string>` obtained with
-[`open_existing`](#atomic-setup-and-strict-reopen). Keep the wrapper; pass a
-live transaction on each call. The same reader keeps the pages in one
+`open_existing` as shown in “Atomic setup and strict reopen”. Keep the
+wrapper; pass a live transaction on each call. The same reader keeps the pages in one
 snapshot. A new transaction seeks in its own snapshot.
 
 For the first page call `rows.scan_prefix(view(prefix), budget, visit, read)`.

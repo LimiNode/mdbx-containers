@@ -3,7 +3,7 @@
 #define MDBX_CONTAINERS_HEADER_VECTOR_VECTOR_COLLECTION_DESCRIPTOR_HPP_INCLUDED
 
 /// \file VectorCollectionDescriptor.hpp
-/// \brief Persistent compatibility descriptor for \ref VectorCollection.
+/// \brief Persistent compatibility descriptor for \ref mdbxc::VectorCollection.
 
 #include "VectorMetric.hpp"
 

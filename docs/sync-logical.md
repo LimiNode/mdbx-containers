@@ -62,9 +62,9 @@ no destination identity, global order, or durable replay identity. Do not use
 it as an implicit substitute for raw pull/push or for the ordered-delivery
 envelope described below.
 
-The runnable [`sync_23_key_value_logical_frame.cpp`](../examples/sync_23_key_value_logical_frame.cpp)
-example shows the complete capture, encode, decode, and apply path for a
-`KeyValueTable` adapter.
+In the [Sync examples](../examples/README-sync.md),
+[`sync_23_key_value_logical_frame.cpp`](../examples/sync_23_key_value_logical_frame.cpp) shows the complete capture, encode,
+decode, and apply path for a `KeyValueTable` adapter.
 
 ## Ordered Logical Delivery
 

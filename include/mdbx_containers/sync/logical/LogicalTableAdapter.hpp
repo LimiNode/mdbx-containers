@@ -24,10 +24,18 @@ namespace sync {
         bool retryable = false;     ///< Whether retry may succeed after progress.
         std::string error;          ///< Human-readable diagnostic.
 
+        /// \brief Report adapter success to the invoking transaction.
+        /// \return Positive result; commit and notification are separate steps.
+        /// \thread_safety Thread-safe.
         static LogicalApplyResult success() {
             return LogicalApplyResult();
         }
 
+        /// \brief Propagate rejection without committing the enclosing transaction.
+        /// \param message Diagnostic copied to the result.
+        /// \param is_retryable Whether another attempt might succeed; no retry is scheduled.
+        /// \return Negative result; the caller must not publish the rejected batch.
+        /// \thread_safety Thread-safe.
         static LogicalApplyResult failure(const std::string& message,
                                           bool is_retryable = false) {
             LogicalApplyResult out;
@@ -73,6 +81,8 @@ namespace sync {
     /// before calling \c apply() for any logical change.
     class ILogicalTableAdapter {
     public:
+        /// \brief Keep registered adapters alive until deregistration and all in-flight uses finish.
+        /// \thread_safety Not thread-safe.
         virtual ~ILogicalTableAdapter() {}
 
         /// \brief Returns the logical schema served by this adapter.

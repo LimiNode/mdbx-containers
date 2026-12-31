@@ -27,6 +27,11 @@ namespace sync {
     /// or active transactions on the same connection.
     class SyncCaptureScope {
     public:
+        /// \brief Hold a connection reference and borrow a sink until restoration.
+        /// \param connection Live connection with no competing attachment changes.
+        /// \param sink Caller-owned sink; keep it alive across all nested scopes.
+        /// \thread_safety Not thread-safe.
+        /// \note Attach before the first write, outside any writer lifecycle.
         SyncCaptureScope(const std::shared_ptr<Connection>& connection,
                          ISyncCaptureSink& sink)
             : m_connection(connection),
@@ -38,6 +43,12 @@ namespace sync {
             attach(&sink);
         }
 
+        /// \brief Install a non-null sink while preserving the previous attachment.
+        /// \param connection Shared connection retained even after explicit detach.
+        /// \param sink Borrowed pointer, never deleted by the scope.
+        /// \throws std::invalid_argument If the connection or sink is null.
+        /// \thread_safety Not thread-safe.
+        /// \note Do not race attachment or restoration with table operations.
         SyncCaptureScope(const std::shared_ptr<Connection>& connection,
                          ISyncCaptureSink* sink)
             : m_connection(connection),
@@ -52,6 +63,10 @@ namespace sync {
             attach(sink);
         }
 
+        /// \brief Restore the prior attachment unless already detached.
+        /// \thread_safety Not thread-safe.
+        /// \note Out-of-order destruction terminates the process. Use detach() when the caller can
+        ///      handle an ordering error.
         ~SyncCaptureScope() noexcept {
             if (!restore()) {
                 std::terminate();

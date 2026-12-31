@@ -6,8 +6,9 @@ or a successful replay does not identify a key codec. Even read-only typed
 lookups can return another row. Use a copy and the original application's
 schema, ABI and codec to plan an offline conversion.
 
-This is a characterization of `KeyValueTable<K, uint32_t>`, not format
-detection or a migration tool. It compares release `v1.0.1` with the headers
+For one attested `rows` map see the [offline migration example](#offline-migration-example).
+The following characterization of `KeyValueTable<K, uint32_t>` is **not**
+format detection. It compares release `v1.0.1` with the headers
 at `b0c5aa0baab5291cef8fbe67cc7e47f93b316033`. Results below are from GCC
 15.2, C++11 and C++17, x86-64 little-endian MinGW (LLP64) and Linux (LP64).
 Do not generalize typedef identities or object representations to other ABIs.
@@ -42,6 +43,113 @@ do not silently choose a winner. Enumerate physical rows with the source
 codec, including non-canonical keys. Known-key lookups or a legacy
 `db_load()` that uses `deserialize_value` for keys are insufficient.
 
+## Offline migration example
+
+The [driver](../tools/migrate_v101/migrate.py) creates a **separate, private
+candidate**. It does not update the source, publish a path, switch an application
+or convert replication history. Run this only offline with trusted files and
+directories. Stop writers, close all connections, make and retain a consistent
+backup. Use a disposable single-file copy, not a live database. No native
+process opens the original: the driver copies it again so the old lock file
+is also isolated.
+
+Supported input: **exactly one** v1.0.1 `KeyValueTable<K, uint32_t>` named
+`rows`, built-in order, no other named or unnamed data, sequences or canary,
+0 to 1,000,000 rows, same little-endian LP64 or LLP64 ABI throughout.
+Use ASCII target paths on MinGW. Require **independent application evidence**
+of version, comparator, schema, ABI, count, source file SHA-256 and logical
+records from the same frozen point. Do not generate that evidence by decoding
+the file with the migration tool. A matching file digest does not prove a schema.
+
+| Argument | K | Python record format (key, value) |
+| --- | --- | --- |
+| `i16-u32` | `int16_t` | `<hI` |
+| `i32-u32` | `int32_t` | `<iI` |
+| `i64-u32` | `int64_t` | `<qI` |
+| `f64-u32` | finite IEEE 754 `double` | `<dI` |
+
+Build the two programs separately using the [installed-package fixture](../tests/storage_checked_open/CMakeLists.txt).
+Use Python 3.8+, CMake 3.18+, C++11 or 17, the clean `v1.0.1` checkout
+(`1cc8ab7d9f568e77f710404163305bfa951ad8aa`) and its own static libmdbx
+0.13.7 (`566b0f93c7c9a3bdffb8fb3dc0ce8ca42641bd72`). Pin the new installed
+development package and its separate 0.13.12 or 0.14.4 provider. See the
+`storage-admission` job in [CI](../.github/workflows/ci.yml) for exact
+source and tag checks. Replace these paths; use a fresh build directory.
+
+```sh
+cmake -S tests/storage_checked_open -B tmp/import -DCMAKE_CXX_STANDARD=11 \
+  -DTAG_ROOT=/src/v1.0.1 -DTAG_NATIVE_INCLUDE=/src/libmdbx-0.13.7 \
+  -DTAG_NATIVE_LIBRARY=/build/old/libmdbx.a -DCMAKE_PREFIX_PATH=/opt/new-native \
+  -DMDBXC_ALLOW_PRERELEASE=ON -Dmdbx_containers_DIR=/opt/new/lib/cmake/mdbx_containers
+cmake --build tmp/import --parallel 2
+ctest --test-dir tmp/import -R '^migration_v101$' --output-on-failure -V
+```
+
+For the logical digest, hash the ASCII header `rows/1 <schema>\n` (one LF),
+then all fixed-width records sorted **as byte strings**, preserving duplicates
+and the sign of a floating zero. This uses logical keys, not storage ranks.
+Example for two independently recorded pairs:
+
+```python
+from hashlib import sha256
+from struct import pack
+rows = [(0, 111), (-2147483648, 222)]
+print(sha256(b"rows/1 i32-u32\n" + b"".join(sorted(pack("<iI", *r) for r in rows))).hexdigest())
+```
+
+Supply the two lowercase digests from the inventory. For the two pairs above
+`ROWS_SHA` is `d1347486edfdb3dd076e921ad4d47d404b61894522022a10c8e87b93fe2f1217`.
+Use `LE-LLP64` instead of `LE-LP64` for the corresponding Windows ABI.
+
+```sh
+python3 tools/migrate_v101/migrate.py --bin-dir tmp/import create \
+  frozen.mdbx candidate i32-u32 LE-LP64 2 "$FILE_SHA" "$ROWS_SHA"
+python3 tools/migrate_v101/migrate.py --bin-dir tmp/import verify \
+  frozen.mdbx candidate i32-u32 LE-LP64 2 "$FILE_SHA" "$ROWS_SHA"
+```
+
+The old reader scans every physical row in one read-only transaction and
+round-trips each key with the old encoder. The driver checks the logical
+digest **before** starting a writer. The new process initializes a fresh
+Checked environment, creates the schema, then commits the converted rows,
+metadata and static audit index in **one data transaction**. After disconnect
+it opens the copy read-only. Another export and independent process verify the
+same copy. Verification compares counts, point values, complete ordered range,
+range through zero, metadata and every index entry. Budget space for a
+temporary file copy, the candidate, one write transaction and in-memory
+sorting of all records.
+
+**Cutover is manual.** Require successful `create` and `verify` and the
+application's own read-only acceptance. A file, a valid MXCT catalog or
+an empty schema is not success. The candidate path is `candidate/data.mdbx`.
+Use `StorageMode::Checked`, `max_dbs >= 4`, `no_subdir = true`, no Sync,
+exclusive access and rebuilt readers. Besides `rows` and the private catalog:
+
+- `metadata` is a string/string map storing `schema = rows-by-value/1` and
+  `source = v101-rows/1 <schema> <abi> <file-sha> <count>\n`.
+- `by_value` maps `uint64_t(value) << 32 | source_cursor_ordinal` (zero-based)
+  to the canonical key. This is a snapshot index, **not** maintained by
+  later writes. Rebuild or maintain application indexes transactionally before
+  enabling writes.
+
+On failure or interruption do not serve the directory; retry the immutable
+source into a **new path**. To roll back **before any new writes**, close the
+new process, restore the former application and original path together, and
+compare the frozen data again. After writes, a switch back would lose updates:
+use a separately reconciled export. Do not fall back to Unchecked or use
+`adopt_v101_copy` for signed keys.
+
+One old negative zero becomes the new zero. Both zeros together, duplicate
+logical keys, non-finite doubles, invalid ranks and contradictory claims are
+refusals, not a last-writer policy. Resolve collisions outside this example
+with an audited application decision. For `long`, `size_t` and other ABIs,
+export on the original ABI to explicit widths with domain checks. For
+DUPSORT preserve multiplicity and order with a dedicated converter. For
+`AnyValueTable` use the application's known per-key types: v1.0.1 wrote
+raw values even with its tag switch enabled. Neither tagged nor raw
+`AnyValueTable` is admitted. Unknown schemas, arbitrary user indexes and
+metadata require their own migration plan.
+
 ## Replication is not conversion
 
 The release has no sync. For old raw capture we used
@@ -74,7 +182,7 @@ This only protects operations that **decode** stored keys, e.g. scans and
 bounds. Raw apply still stores bytes and advances the cursor. Point lookups
 need not decode keys, and an old signed rank may be valid with a different
 meaning. A decode error aborts a table-owned transaction; roll back your own
-writer on error. See [numeric_decode_test](../tests/numeric_decode_test.cpp).
+writer on error. See `tests/numeric_decode_test.cpp`.
 
 Require a common logical domain, key/value encoding,
 byte order, comparator and schema **before** raw replication, including
@@ -83,11 +191,11 @@ path cannot establish these guarantees from DBI flags or wire version.
 
 ## Reproduce
 
-The normal CTest targets are [numeric_key_contract_test](../tests/numeric_key_contract_test.cpp)
-and [test_sync_numeric_keys](../tests/test_sync_numeric_keys.cpp). The first
+The normal CTest targets are `numeric_key_contract_test` and
+`test_sync_numeric_keys`. The first
 checks libmdbx ranks, exhaustive 8/16-bit domains, point reads, bounds and
 both range directions after reopen. For historical data run the optional
-[isolated fixture](../tests/numeric_compat/CMakeLists.txt). It builds three
+isolated fixture at `tests/numeric_compat/CMakeLists.txt`. It builds three
 separate programs, not a mixed-header binary. Use clean local source roots
 at the revisions above (`v1.0.1` = `1cc8ab7d9f568e77f710404163305bfa951ad8aa`),
 libmdbx 0.13.7 for the tag, and a 0.13.12 prefix exporting `mdbx::mdbx`

@@ -70,7 +70,8 @@
 
 | Задача | Подключение | Что предоставляет |
 | --- | --- | --- |
-| Полная подключаемая подсистема | `mdbx_containers/sync.hpp` | Все домены sync. |
+| Штатная подключаемая подсистема | `mdbx_containers/sync.hpp` | Штатные домены синхронизации, кроме отдельного эксперимента MXVO. |
+| Проверяемая доставка Ordered | `mdbx_containers/sync/verified.hpp` | Выделенный узел, обработчик и источник полномочий. См. [условия и ограничения](sync-v0.1-readiness-RU.md#mxvo). |
 | DTO и кодеки raw-протокола | `mdbx_containers/sync/protocol.hpp` | Пакеты, курсоры, снимки, ограничения. |
 | Постоянное raw-состояние | `mdbx_containers/sync/storage.hpp` | Журнал изменений, origin, применённые курсоры, LWW-боковые данные. |
 | Время жизни raw-захвата | `mdbx_containers/sync/capture.hpp` | Приёмник захвата, область, накопитель, hook `Connection`. |
