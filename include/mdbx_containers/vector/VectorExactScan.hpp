@@ -3,7 +3,7 @@
 #define MDBX_CONTAINERS_HEADER_VECTOR_VECTOR_EXACT_SCAN_HPP_INCLUDED
 
 /// \file VectorExactScan.hpp
-/// \brief Immutable scalar exact-search snapshot for \ref VectorCollection.
+/// \brief Immutable scalar exact-search snapshot for \ref mdbxc::VectorCollection.
 
 #include "VectorCollection.hpp"
 

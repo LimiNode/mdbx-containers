@@ -19,7 +19,8 @@ All notable changes to this project will be documented in this file.
 - Breaking C++ API: `Config` is no longer an aggregate. Replace positional
   lists and C++20 designated initializers with default construction and
   named assignments. This prevents a positional `read_only` option from
-  silently initializing a different field. Defaults and layout are unchanged.
+  silently initializing a different field. The constructor itself does not
+  change the defaults; additional data members change the layout below.
 - Storage: reject table and `TableSequence` access and managed writer restart
   after their environment closes, even if a DBI number is reused. A terminal
   close error still retires the environment; `MDBX_BUSY` preserves it. Rebuild
@@ -36,9 +37,10 @@ All notable changes to this project will be documented in this file.
   rows in one caller-owned writer. After commit, use `open_existing` with a
   reader and reuse the map. Raw incremental replication captures seed
   writes, not empty DBI creation or the source's `TableSequence` counter.
-- C++17 source compatibility: `Config::track_table_bindings` adds a 17th
-  field to `Config`. Enable it before an ordinary or managed sync first
-  open if a strict open must follow. The separate inspection changes in
+- C++17 source compatibility: `Config` has 18 fields. The 17th is
+  `track_table_bindings`; enable it before an ordinary or managed sync first
+  open if a strict open must follow. The 18th is `storage_mode` (default
+  `Unchecked`); binding evidence does not prove a storage codec. The separate inspection changes in
   #350 added `TableInfo::last_modification` (7 to 8 fields) and
   `EnvironmentInfo::catalog_last_modification` (16 to 17). Update positional
   structured bindings or prefer named fields. Rebuild consumers together.

@@ -50,7 +50,8 @@ outbox через peer, поддерживающий logical delivery.
 
 `test_sync_table_bindings` сравнивает инкрементальный и полный импорт
 из одной базы. Если управляемый sync первым открывает DBI, см. также
-[строгое открытие](table-api-guide.md#atomic-setup-and-strict-reopen).
+раздел «Atomic setup and strict reopen» в
+[руководстве по API таблиц](table-api-guide.md).
 
 ## Контракт поддержанного capture
 
@@ -72,7 +73,8 @@ Raw replay сохраняет байты, но не обязательно ло�
 совместимые кодеки и диапазоны значений на обоих узлах. См.
 [матрицу числовых ключей и тесты репликации](numeric-key-compatibility-RU.md).
 
-Экспериментальный [режим проверяемых карт](table-api-guide.md#checked-map-setup)
+Экспериментальный режим проверяемых карт (раздел «Checked map setup» в
+[руководстве по API таблиц](table-api-guide.md))
 не допускает Sync. Это касается и прямых preflight, apply, сессий захвата
 логического адаптера карт и подавления захвата без движка. Не переходите
 на нативные handle или открытие без проверок. См. `storage_catalog_test`.

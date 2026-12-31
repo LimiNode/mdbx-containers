@@ -52,8 +52,8 @@ names and seed rows together **locally**. With raw capture attached:
   restored node.
 
 `test_sync_table_bindings` compares incremental and complete imports of
-the same setup. See also [strict reopen](table-api-guide.md#atomic-setup-and-strict-reopen)
-if managed sync binds a table before its first typed open.
+the same setup. If managed sync binds a table before its first typed open, see
+“Atomic setup and strict reopen” in the [table API guide](table-api-guide.md).
 
 ## Supported Capture Contract
 
@@ -73,7 +73,8 @@ Raw replay preserves bytes, not necessarily logical keys. Prerequisites
 include compatible codecs and value domains on both peers. See the
 [numeric key matrix and replay fixtures](numeric-key-compatibility.md).
 
-The experimental [checked map profile](table-api-guide.md#checked-map-setup)
+The experimental checked map profile (see “Checked map setup” in the
+[table API guide](table-api-guide.md))
 does not admit Sync. This includes direct logical map preflight, apply,
 capture sessions and suppression scopes, even without an engine. Do not
 fall back to raw handles or unchecked open. See `storage_catalog_test`.

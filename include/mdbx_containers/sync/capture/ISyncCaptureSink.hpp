@@ -29,6 +29,8 @@ namespace sync {
     /// the same write transaction that performed the user-visible change.
     class ISyncCaptureSink {
     public:
+        /// \brief Destroy only after detaching and quiescing writers; registration borrows the sink.
+        /// \thread_safety Not thread-safe.
         virtual ~ISyncCaptureSink() = default;
 
         /// \brief Reports whether this sink publishes durable selective-scope
@@ -115,6 +117,16 @@ namespace sync {
     /// wants every raw-shaped operation converted into a \c ChangeOp object.
     class FullChangeSyncCaptureSink : public ISyncCaptureSink {
     public:
+        /// \brief Adapt legacy fields to an operation with no enriched identity.
+        /// \param txn Borrowed active write transaction. Do not commit, abort or retain it.
+        /// \param dbi_name Target DBI, copied into the operation.
+        /// \param op_type Kind of mutation; determines the meaning of key and value.
+        /// \param dbi_flags Storage flags for replay of this DBI.
+        /// \param storage_key Physical key bytes, absent for clear.
+        /// \param value Operation-specific bytes; a duplicate delete can name a value.
+        /// \thread_safety Conditionally thread-safe: run on the managed writer's thread; serialize
+        ///      callbacks for each transaction.
+        /// \note The temporary operation lives only for the synchronous callback.
         void record_change(MDBX_txn* txn,
                            const std::string& dbi_name,
                            ChangeOpType op_type,
@@ -130,6 +142,12 @@ namespace sync {
             record_change_op(txn, op);
         }
 
+        /// \brief Stage the full identity, revision and payload together or reject the write.
+        /// \param txn Borrowed active write transaction. Do not commit, abort or retain it.
+        /// \param change Borrowed operation; copy any bytes needed after return.
+        /// \thread_safety Conditionally thread-safe: run on the managed writer's thread; serialize
+        ///      callbacks for each transaction.
+        /// \note Do not reduce enriched input to a raw put when it cannot be represented.
         void record_change_op(MDBX_txn* txn,
                               const ChangeOp& change) override = 0;
     };

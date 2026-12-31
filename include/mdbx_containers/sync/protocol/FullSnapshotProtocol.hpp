@@ -41,9 +41,9 @@ namespace sync {
     };
 
     /// \brief Explicit source-side configuration for materialized snapshots.
-    /// \details For \c ManifestOnly, c manifest explicitly declares the
+    /// \details For \c ManifestOnly, \c manifest explicitly declares the
     /// exportable DBIs, including empty tables. For
-    /// \c CompleteUserDatabase, c manifest must be empty: the engine
+    /// \c CompleteUserDatabase, \c manifest must be empty: the engine
     /// enumerates every named non-reserved DBI in MainDB under one read
     /// transaction. Both modes bound one-session materialization before
     /// enabling full-snapshot pull.

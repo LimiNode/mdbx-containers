@@ -48,6 +48,44 @@ function(render source channel destination)
     set(stage "${work}/source")
     file(COPY "${source}/include" "${source}/examples" "${source}/tests"
         DESTINATION "${stage}")
+    if(channel STREQUAL "dev")
+        # Only the development Doxyfile includes cross-linked guide pages.
+        file(COPY "${source}/guides" DESTINATION "${stage}"
+            FILES_MATCHING PATTERN "*.md")
+        # Doxygen flattens Markdown page paths. Link non-rendered inputs to
+        # this exact revision in staging only. Some pages arrive separately.
+        set(blob "https://github.com/LimiNode/mdbx-containers/blob/${DEV_SHA}")
+        foreach(lang IN ITEMS "" "-RU")
+            foreach(page IN ITEMS "guides/numeric-key-compatibility${lang}.md"
+                                  "examples/sync_24_verified/README${lang}.md")
+                if(NOT EXISTS "${stage}/${page}")
+                    continue()
+                endif()
+                file(READ "${stage}/${page}" markdown)
+                # GitHub's automatic heading slugs differ from Doxygen's.
+                if(page MATCHES "^guides/")
+                    string(REPLACE "](#" "](${blob}/${page}#" markdown "${markdown}")
+                endif()
+                get_filename_component(folder "${page}" DIRECTORY)
+                foreach(target IN ITEMS tools/migrate_v101/migrate.py
+                                        tests/storage_checked_open/CMakeLists.txt
+                                        .github/workflows/ci.yml
+                                        guides/sync-v0.1-readiness${lang}.md
+                                        guides/build-and-test.md
+                                        examples/sync_24_verified/verify.py)
+                    file(RELATIVE_PATH rel "${stage}/${folder}" "${stage}/${target}")
+                    string(FIND "${markdown}" "](${rel}" at)
+                    if(NOT at EQUAL -1)
+                        if(NOT EXISTS "${source}/${target}")
+                            message(FATAL_ERROR "Missing documentation target: ${target}")
+                        endif()
+                        string(REPLACE "](${rel}" "](${blob}/${target}" markdown "${markdown}")
+                    endif()
+                endforeach()
+                file(WRITE "${stage}/${page}" "${markdown}")
+            endforeach()
+        endforeach()
+    endif()
     file(COPY "${source}/docs" DESTINATION "${stage}"
         PATTERN "html" EXCLUDE PATTERN "latex" EXCLUDE)
     file(COPY "${source}/.github/doxygen-awesome-css" DESTINATION "${stage}/.github"

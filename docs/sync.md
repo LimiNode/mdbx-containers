@@ -38,8 +38,8 @@ application owns routing, ordering, and retries itself.
   applied cursor per origin and accepts only contiguous new sequences.
 - **Capture** records supported local writes in the transaction that made them.
   It does not contact a remote peer during local commit.
-- **Apply** is the receiver-side MDBX transaction that validates and commits a
-  pulled page, then advances its durable cursor.
+- **Apply** validates a pulled page and commits its changes and corresponding
+  cursor updates together in one MDBX transaction on the receiver.
 
 ## Architecture
 
@@ -75,6 +75,13 @@ The usual setup creates a `SyncEngine` for each connection, initializes a
 durable local identity, attaches a `ThreadLocalChangeAccumulator` on writers,
 and runs a `SyncWorker` on receivers. `SyncNodeSession` packages the common
 application lifecycle of attaching capture and starting an existing worker.
+Sync requires `Unchecked` storage; enabling the Sync build does not enable
+capture and does not permit replication on a `Checked` connection.
+
+The session borrows its worker, capture sink, and apply observer. Keep them
+alive through session shutdown. Apply callbacks can read committed state on
+the receiver; their count is not a progress condition because a single
+apply commit can include a page of several batches.
 
 ```mermaid
 sequenceDiagram
@@ -106,6 +113,12 @@ handles are rejected before mutation because they cannot invoke the capture
 pre-commit hook. Caller-created read-only handles remain suitable for reads
 and snapshots.
 
+For replay-based bootstrap, attach capture before the first write that must
+be replicated and keep it attached to every writer in that profile. Capture
+does not recreate earlier writes or intercept native MDBX calls. Operations
+outside the table's capture contract are also absent from the log. A local
+commit does not wait for a receiver or acknowledge remote persistence.
+
 ### Raw Support
 
 | Table family | Raw status | Important boundary |
@@ -116,9 +129,15 @@ and snapshots.
 | `KeyOrderedMultiValueTable` | Not raw-replicated | Use ordered logical delivery for its supported schemas. |
 | `AnyValueTable`, `HashedKeyValueStore` | Deferred | No raw capture contract exists. |
 
-Raw replication preserves the storage-level operation contract. It is not a
-general conflict-resolution system. It rejects sequence gaps. The only
-concurrent-write exception is the narrow `VersionedKeyValueTable` register:
+Raw replication preserves the storage-level operation contract.
+`ConflictPolicy::Reject` refuses detected conflicts, such as a sequence gap
+or an incompatible DBI. It does not detect competing writes to the same
+ordinary key. An unversioned put can replace the existing value in apply
+order: two writable nodes can each accept the other's put and end up with
+different values. Give each mutable key one authority or serialize writes at
+the application level.
+
+The narrow exception for concurrent mutation is a `VersionedKeyValueTable` register:
 with `ConflictPolicy::LastWriterWins`, each point put/delete carries a
 non-empty application-owned version that is compared lexicographically, then
 by origin `NodeId`. The version remains outside the user value and a durable
@@ -132,7 +151,8 @@ Ordinary raw DBIs can coexist on the same LWW engine and continue to accept
 unversioned raw operations. Full snapshots may use a manifest of ordinary DBIs,
 but cannot include a registered DBI. Choose an upstream sequence or other
 canonical authority; node wall-clock time is not an authority. See
-[deployment patterns](sync-deployment-patterns.md) for the operational model.
+[deployment patterns](sync-deployment-patterns.md) for the operational model
+and [recovery](sync-recovery.md) for readiness and source changes.
 
 ## Transport And Operations
 
@@ -164,7 +184,7 @@ ids, and HTTP/WebSocket status mapping are adapter-local. They are intentionally
 not serialized inside replication DTOs. Operational setup is covered by
 [sync-transport-production.md](../guides/sync-transport-production.md).
 
-Useful runnable starting points:
+Useful runnable starting points in the [Sync examples](../examples/README-sync.md):
 
 - [`sync_01_lifecycle_direct_peer.cpp`](../examples/sync_01_lifecycle_direct_peer.cpp): one manual raw pull/push cycle.
 - [`sync_22_node_session_minimal.cpp`](../examples/sync_22_node_session_minimal.cpp): minimal `SyncNodeSession` wiring.

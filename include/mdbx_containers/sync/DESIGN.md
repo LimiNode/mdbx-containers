@@ -1049,7 +1049,7 @@ ordered-table destructive change before adapter callbacks.
 
 For the table-by-table support status, capture coverage, and negative test
 anchors, see the
-[Sync table coverage matrix](/guides/sync-table-coverage.md).
+[Sync table coverage matrix](../../../guides/sync-table-coverage.md).
 
 - `HashedKeyValueStore` — internal hash index layout complicates the wire
   format; deferred until an explicit identity-mapping scheme lands.
