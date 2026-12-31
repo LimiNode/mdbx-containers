@@ -78,6 +78,7 @@ namespace mdbxc {
         class SyncCaptureScope;
         class ThreadLocalChangeAccumulator;
         class SyncEngine;
+        namespace verified { class Node; }
         class VectorStoreLogicalAdapter;
     }
 
@@ -475,8 +476,11 @@ namespace mdbxc {
 #       endif
         config_t m_config;                  ///< Database configuration object.
 
-        /// \brief Initializes the MDBX environment.
-        void initialize(std::unique_lock<std::mutex>& lock, const V101Inventory* adoption = nullptr);
+        // The isolated Ordered profile owns the only connection and never
+        // creates a missing restore target while checking it.
+        enum class OpenPolicy { Default, Exclusive, ExistingExclusive };
+        void initialize(std::unique_lock<std::mutex>& lock, const V101Inventory* adoption = nullptr,
+                        OpenPolicy policy = OpenPolicy::Default);
         
         /// \brief Close under the lifecycle lock. Only MDBX_BUSY retains the handle.
         int cleanup();
@@ -486,7 +490,7 @@ namespace mdbxc {
         bool request_shutdown();
 
         /// \brief Initializes and opens the MDBX environment.
-        void db_init(MDBX_env*& env);
+        void db_init(MDBX_env*& env, OpenPolicy policy);
 
 #       if MDBXC_SYNC_ENABLED
         std::uint64_t sync_capture_token() const;
@@ -599,6 +603,7 @@ namespace mdbxc {
             const std::vector<std::string>& affected_dbi_names);
 
         friend class sync::SyncEngine;
+        friend class sync::verified::Node;
         friend class sync::ThreadLocalChangeAccumulator;
         void require_unchecked_sync();
         friend class sync::VectorStoreLogicalAdapter;

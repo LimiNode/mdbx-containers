@@ -498,6 +498,32 @@ jobs:
           grep -q "OK: sync_18_http_node_fleet (mesh)" \
             build-http-fleet/mesh.log
 
+      - name: Check verified HTTP processes against the installed package
+        run: |
+          set -euo pipefail
+          root="$PWD/build-http-fleet"
+          cmake -S tests/cmake/installed_channel/provider -B "$root/native-build" \
+            -DCMAKE_INSTALL_PREFIX="$root/native"
+          cmake --build "$root/native-build" --parallel 2
+          cmake --install "$root/native-build"
+          cmake -S . -B "$root/export" -DMDBXC_BUILD_TESTS=OFF -DMDBXC_BUILD_EXAMPLES=OFF \
+            -DMDBXC_DEPS_MODE=SYSTEM -DCMAKE_PREFIX_PATH="$root/native" \
+            -DCMAKE_INSTALL_PREFIX="$root/headers"
+          cmake --install "$root/export"
+          for standard in 11 17; do
+            build="$root/verified-$standard"
+            cmake -S examples/sync_24_verified -B "$build" \
+              -DCMAKE_CXX_STANDARD="$standard" -DCMAKE_CXX_EXTENSIONS=OFF \
+              -DCMAKE_PREFIX_PATH="$root/native" -DMDBXC_ALLOW_PRERELEASE=ON \
+              -Dmdbx_containers_DIR="$root/headers/lib/cmake/mdbx_containers" \
+              -DFETCHCONTENT_SOURCE_DIR_MDBXC_ASIO="$root/_deps/mdbxc_asio-src" \
+              -DFETCHCONTENT_SOURCE_DIR_MDBXC_SIMPLE_WEB_SERVER_SOURCE="$root/_deps/mdbxc_simple_web_server_source-src" \
+              -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+            cmake --build "$build" --parallel 2
+            ctest --test-dir "$build" -V --no-tests=error \
+              2>&1 | tee "$root/verified-$standard.log"
+          done
+
       - name: Upload logs
         if: failure()
         uses: actions/upload-artifact@v4

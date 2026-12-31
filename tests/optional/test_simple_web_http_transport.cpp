@@ -69,6 +69,15 @@ void test_http_listener_rejects_oversized_body() {
             "12345",
             headers);
 
+    // Neither the legacy logical methods nor the isolated verified
+    // endpoint may be opened by a default pull/push listener.
+    for (const char* path : {mdbxc::sync::HttpSyncRoutes::logical_hello_target(),
+                             mdbxc::sync::HttpSyncRoutes::logical_delivery_target(),
+                             "/mdbxc/experimental/mxvo/1"}) {
+        const auto missing = client.request("POST", path, "x", headers);
+        MDBXC_TEST_ASSERT(std::atoi(missing->status_code.c_str()) == 404);
+    }
+
     listener.stop();
 
     MDBXC_TEST_ASSERT(std::atoi(response->status_code.c_str()) == 413);
