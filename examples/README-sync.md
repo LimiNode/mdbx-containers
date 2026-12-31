@@ -205,7 +205,7 @@ cmake -S . -B tmp/build-ws-example `
 | `sync_18_http_node_fleet.cpp` | Multi-process node fleet using the ready-made Simple-Web HTTP binding. | Advanced |
 | `sync_19_kurlyk_http_client.cpp` | Ready-made Kurlyk/libcurl HTTP client binding against the Simple-Web sync listener. | Advanced |
 | `sync_20_observability.cpp` | Worker and transport observer logs with trace IDs, progress, and retry hints. | Advanced |
-| `sync_21_worker_guard_apply_hooks.cpp` | `SyncNodeSession` lifecycle plus remote apply observer hooks. | Intermediate |
+| `sync_21_worker_guard_apply_hooks.cpp` | Wait for both committed values in one snapshot, then stop the session. Use `--single-batch` to force separate apply notifications. | Intermediate |
 | `sync_22_node_session_minimal.cpp` | Minimal application-facing `SyncNodeSession` recipe. | Beginner |
 | `sync_23_key_value_logical_frame.cpp` | Explicit `KeyValueTable` logical capture -> frame codec -> replica apply path. | Advanced |
 
