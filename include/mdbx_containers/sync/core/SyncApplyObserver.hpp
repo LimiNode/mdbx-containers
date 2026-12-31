@@ -36,11 +36,15 @@ namespace sync {
     /// is released, so an observer may use table and cache-backed APIs on the
     /// same connection. Exceptions thrown by observers are swallowed by the
     /// connection so they cannot roll back an already committed sync apply.
+    /// Keep the observer alive until its registration is removed and active
+    /// callbacks have returned. Callbacks are best-effort notifications of
+    /// local commits, not a replication-readiness signal.
     class ISyncApplyObserver {
     public:
         virtual ~ISyncApplyObserver() = default;
 
         /// \brief Called after a sync apply commit changes user data.
+        /// \param event Borrowed summary of that commit, valid during this call.
         virtual void on_sync_apply_committed(
             const SyncApplyEvent& event) = 0;
     };

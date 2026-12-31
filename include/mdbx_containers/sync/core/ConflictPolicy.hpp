@@ -3,14 +3,17 @@
 #define MDBX_CONTAINERS_HEADER_SYNC_CORE_CONFLICTPOLICY_HPP_INCLUDED
 
 /// \file core/ConflictPolicy.hpp
-/// \brief How a replica resolves conflicting updates to the same logical key.
+/// \brief Raw apply policies for ordinary and explicitly versioned tables.
 
 namespace mdbxc {
 namespace sync {
 
-    /// \brief Conflict resolution policy applied during replication.
+    /// \brief Selects whether raw apply can resolve explicitly versioned writes.
     enum class ConflictPolicy {
-        /// \brief Reject the incoming change; surface an error to the caller.
+        /// \brief Refuses detected conflicts rather than resolving them.
+        /// \details Ordinary unversioned puts still replace values in apply
+        /// order. This does not detect competing live writes to the same key
+        /// or prove that two nodes share the same history.
         Reject,
         /// \brief Applies the greatest application-provided source version.
         /// \details Narrow v1 support applies to DBIs registered by

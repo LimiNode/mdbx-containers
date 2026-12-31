@@ -223,7 +223,9 @@ namespace sync {
     public:
         /// \brief Constructs an engine bound to \p conn.
         /// \param conn Shared connection that owns the env and stores.
-        /// \param policy Conflict resolution policy (default: \c Reject).
+        /// \param policy Raw apply policy (default: \c ConflictPolicy::Reject).
+        /// \param full_snapshot_options Source scope and resource limits for
+        ///        explicit snapshot export. The default does not enable export.
         explicit SyncEngine(std::shared_ptr<Connection> conn,
                             ConflictPolicy policy = ConflictPolicy::Reject,
                             const FullSnapshotExportOptions&
@@ -417,6 +419,10 @@ namespace sync {
             return out;
         }
 
+        /// \brief Read the current complete-import persistence policy.
+        /// \return True when durable staging is enabled, even if no session exists. Use
+        ///      full_snapshot_import_resume() for actual progress.
+        /// \thread_safety Thread-safe.
         bool persists_complete_full_snapshot_staging() const {
             std::lock_guard<std::mutex> lock(m_full_snapshot_import_mutex);
             return m_full_snapshot_import_options.persist_complete_staging;

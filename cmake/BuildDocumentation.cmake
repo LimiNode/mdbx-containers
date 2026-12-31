@@ -48,6 +48,11 @@ function(render source channel destination)
     set(stage "${work}/source")
     file(COPY "${source}/include" "${source}/examples" "${source}/tests"
         DESTINATION "${stage}")
+    if(channel STREQUAL "dev")
+        # Only the development Doxyfile includes cross-linked guide pages.
+        file(COPY "${source}/guides" DESTINATION "${stage}"
+            FILES_MATCHING PATTERN "*.md")
+    endif()
     file(COPY "${source}/docs" DESTINATION "${stage}"
         PATTERN "html" EXCLUDE PATTERN "latex" EXCLUDE)
     file(COPY "${source}/.github/doxygen-awesome-css" DESTINATION "${stage}/.github"

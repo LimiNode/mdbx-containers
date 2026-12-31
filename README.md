@@ -21,6 +21,9 @@
 > the key encoding. Do not write to an unverified store or replay its raw
 > history. Keep a backup and follow the [numeric key guide](guides/numeric-key-compatibility.md).
 > Rebuild all consumers together; recompiling does not convert the data.
+> Assign `Config` options by name. Its 18 fields now end with
+> `track_table_bindings` and `storage_mode`; older C++17 structured
+> bindings have the wrong arity. Storage still defaults to `Unchecked`.
 
 **mdbx-containers** is a lightweight header-only C++11/17 library that bridges [libmdbx](https://github.com/erthink/libmdbx) with familiar STL-style APIs. It persists key-value data in MDBX while providing high performance and transaction helpers.
 

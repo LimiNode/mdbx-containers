@@ -38,6 +38,8 @@ namespace sync {
     class ISyncPeer : public ILogicalDeliveryPeer,
                       public ILogicalRecoveryPeer {
     public:
+        /// \brief Quiesce workers and outstanding exchanges before destroying the peer.
+        /// \thread_safety Not thread-safe.
         virtual ~ISyncPeer() {}
 
         /// \brief Sends a pull request and returns the response.
@@ -109,11 +111,20 @@ namespace sync {
             return false;
         }
 
+        /// \brief Reject discovery on peers without logical delivery.
+        /// \return No value from the default implementation.
+        /// \throws std::logic_error Unless overridden.
+        /// \thread_safety Conditionally thread-safe: follow the concrete peer contract.
         LogicalDeliveryHello logical_delivery_hello() override {
             throw std::logic_error(
                 "Sync peer does not support logical delivery");
         }
 
+        /// \brief Refuse ordered delivery on a raw-only peer.
+        /// \param envelope Borrowed immutable delivery with original identity.
+        /// \param bounds Optional codec limits, valid only during this call.
+        /// \return Negative response with no accepted prefix. No delivery is attempted.
+        /// \thread_safety Conditionally thread-safe: follow the concrete peer contract.
         LogicalDeliveryAcknowledgement deliver_ordered_logical_delivery(
                 const LogicalDeliveryEnvelope& envelope,
                 const CodecBounds* bounds = nullptr) override {

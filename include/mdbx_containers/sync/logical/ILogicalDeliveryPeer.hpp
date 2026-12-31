@@ -18,10 +18,22 @@ namespace sync {
     /// \brief Optional transport boundary for ordered logical delivery.
     class ILogicalDeliveryPeer {
     public:
+        /// \brief Destroy the peer only after dispatch and cancellation callbacks finish.
+        /// \thread_safety Not thread-safe.
         virtual ~ILogicalDeliveryPeer() {}
 
+        /// \brief Discover peer identity before selecting delivery semantics.
+        /// \return Capabilities and identity; no sequence is acknowledged by this exchange.
+        /// \thread_safety Conditionally thread-safe: follow the concrete peer contract.
         virtual LogicalDeliveryHello logical_delivery_hello() = 0;
 
+        /// \brief Deliver without a receiver-bound request.
+        /// \param envelope Borrowed immutable delivery with original identity.
+        /// \param bounds Optional codec limits, valid only during this call.
+        /// \return Peer reply. Validate the ACK before advancing or pruning the outbox.
+        /// \thread_safety Conditionally thread-safe: follow the concrete peer contract.
+        /// \note After an ambiguous failure retry the exact pending envelope; do not generate a new
+        ///      identity.
         virtual LogicalDeliveryAcknowledgement deliver_ordered_logical_delivery(
                 const LogicalDeliveryEnvelope& envelope,
                 const CodecBounds* bounds = nullptr) = 0;
@@ -78,12 +90,23 @@ namespace sync {
 
     /// \brief Outcome of sending pending deliveries to one peer.
     struct LogicalDeliveryDispatchResult {
+        /// \brief Overall dispatch status, not proof that no writes occurred on failure.
         bool ok = true;
+        /// \brief Advisory classification; resolve identity conflicts before retry.
         bool retryable = false;
+        /// \brief Successful sends counted in this result, not a durable cursor.
         std::size_t delivered = 0u;
+        /// \brief Reported prefix; reconcile with the persisted sender position after errors.
         std::uint64_t acknowledged_through = 0u;
+        /// \brief Diagnostic text, not a recovery token.
         std::string error;
 
+        /// \brief Report a dispatch failure without changing the outbox.
+        /// \param message Diagnostic copied to the result.
+        /// \param is_retryable Whether another attempt might succeed; no retry is scheduled.
+        /// \return Failed result with no progress recorded in this value. Query durable progress
+        ///      separately.
+        /// \thread_safety Thread-safe.
         static LogicalDeliveryDispatchResult failure(
                 const std::string& message,
                 bool is_retryable = false) {

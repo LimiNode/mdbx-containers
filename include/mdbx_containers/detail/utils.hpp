@@ -611,10 +611,10 @@ namespace mdbxc {
     // --- serialize_key overloads ---
 
 
-    /// \brief Serializes a key into MDBX_val for database operations.
+    /// \brief Rejects unsupported key representations at compile time.
     /// \tparam T Key type.
-    /// \param key The key to convert.
-    /// \return MDBX_val representing the key.
+    /// \param key Unsupported key.
+    /// \param sc Unused; no view is produced.
     template <bool SafeIntegerKey = true, typename T>
     typename std::enable_if<
         !std::is_same<T, std::string>::value &&
@@ -813,6 +813,8 @@ namespace mdbxc {
     /// \brief Serializes a std::bitset as a key.
     /// \tparam N Number of bits in the bitset.
     /// \param data Bitset value to serialize.
+    /// \param sc Caller-owned storage for the packed bytes.
+    /// \return View valid until the scratch storage is reused or destroyed.
     template <bool SafeIntegerKey = true, size_t N>
     inline MDBX_val serialize_key(const std::bitset<N>& data, SerializeScratch& sc) {
         (void)SafeIntegerKey;
@@ -827,10 +829,10 @@ namespace mdbxc {
 
     // --- serialize_value overloads ---
 
-    /// \brief Serializes a general value into MDBX_val.
+    /// \brief Rejects unsupported value representations at compile time.
     /// \tparam T Type of the value.
-    /// \param value The value to serialize.
-    /// \return MDBX_val structure with binary representation of the value.
+    /// \param value Unsupported value.
+    /// \param sc Unused; no view is produced.
     template <typename T>
     typename std::enable_if<
         !has_value_type<T>::value &&
@@ -858,9 +860,11 @@ namespace mdbxc {
         return SerializeScratch::view(static_cast<const void*>(value.data()), value.size());
     }
     
-    /// \brief Serializes containers (vector, deque, list, set, unordered_set) of trivially copyable elements.
+    /// \brief Copies trivially copyable elements in container iteration order.
     /// \tparam T Container type with value_type.
     /// \param container The container to serialize.
+    /// \param sc Caller-owned storage for the serialized elements.
+    /// \return View valid until the scratch storage is reused or destroyed.
     template <typename T>
     typename std::enable_if<
         has_value_type<T>::value &&

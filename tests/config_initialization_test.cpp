@@ -31,6 +31,16 @@ static_assert(!std::is_aggregate<Config>::value, "Use named settings");
 
 int main() {
     Config create;
+#if __cplusplus >= 201703L
+    // Keep the documented decomposition boundary explicit. Applications
+    // should access named fields rather than depend on this member count.
+    auto& [path, lower, now, upper, growth, shrink, page, readers, dbs,
+           dup_limit, read_only, readahead, single_file, durable, writemap,
+           relative, bindings, storage] = create;
+    MDBXC_TEST_ASSERT(&bindings == &create.track_table_bindings);
+    MDBXC_TEST_ASSERT(&storage == &create.storage_mode);
+    MDBXC_TEST_ASSERT(!bindings && storage == mdbxc::StorageMode::Unchecked);
+#endif
     Config empty{};
     Config reopen = {};
     MDBXC_TEST_ASSERT(!create.read_only && !empty.read_only && !reopen.read_only);

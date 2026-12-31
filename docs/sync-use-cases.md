@@ -21,9 +21,9 @@ Russian version: [sync-use-cases-RU.md](sync-use-cases-RU.md).
 
 All snippets below assume serializable application types, a durable unique
 `NodeId` per process, and one shared `DbId` per replication set. The snippets
-show data ownership, not HTTP/WebSocket wiring; see
-[sync_22_node_session_minimal.cpp](../examples/sync_22_node_session_minimal.cpp)
-for a runnable writer/worker lifecycle.
+show data ownership, not HTTP/WebSocket wiring. For a runnable writer/worker
+lifecycle, see `sync_22_node_session_minimal.cpp` in the
+[Sync examples](../examples/README-sync.md).
 
 ## Common Writer Setup
 

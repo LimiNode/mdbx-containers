@@ -28,7 +28,7 @@
  *
  * Expected output:
  *
- *   [websocket server] listening on 127.0.0.1:<port>
+ *   [websocket server] listening on `127.0.0.1:<port>`
  *   [websocket client] pull applied 2 batch(es)
  *   [websocket client] push sent 1 batch(es)
  *   [websocket client] request_cancel forwarded once

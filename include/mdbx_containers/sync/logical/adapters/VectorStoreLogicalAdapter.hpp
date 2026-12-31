@@ -50,6 +50,7 @@ namespace sync {
         /// \brief Constructs an adapter bound to \p store.
         /// \param store Existing vector collection.
         /// \param schema_id Persistent logical schema identifier.
+        /// \param version Schema version shared with compatible receivers.
         /// \throws std::invalid_argument for an empty schema id or unsupported version.
         explicit VectorStoreLogicalAdapter(
                 VectorStore& store,

@@ -17,9 +17,8 @@
 
 namespace mdbxc {
 
-    /// \enum HashedStoreLayout
     /// \ingroup mdbxc_tables
-    /// \brief Physical storage layout used by \ref HashedKeyValueStore.
+    /// \brief Physical storage layout used by \c HashedKeyValueStore.
     enum class HashedStoreLayout {
         LargeValues, ///< Two DBIs; payloads live outside DUPSORT duplicate values.
         SmallValues  ///< One MDBX_DUPSORT DBI; duplicate values contain key and payload bytes.

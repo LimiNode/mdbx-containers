@@ -74,7 +74,7 @@ This only protects operations that **decode** stored keys, e.g. scans and
 bounds. Raw apply still stores bytes and advances the cursor. Point lookups
 need not decode keys, and an old signed rank may be valid with a different
 meaning. A decode error aborts a table-owned transaction; roll back your own
-writer on error. See [numeric_decode_test](../tests/numeric_decode_test.cpp).
+writer on error. See `tests/numeric_decode_test.cpp`.
 
 Require a common logical domain, key/value encoding,
 byte order, comparator and schema **before** raw replication, including
@@ -83,11 +83,11 @@ path cannot establish these guarantees from DBI flags or wire version.
 
 ## Reproduce
 
-The normal CTest targets are [numeric_key_contract_test](../tests/numeric_key_contract_test.cpp)
-and [test_sync_numeric_keys](../tests/test_sync_numeric_keys.cpp). The first
+The normal CTest targets are `numeric_key_contract_test` and
+`test_sync_numeric_keys`. The first
 checks libmdbx ranks, exhaustive 8/16-bit domains, point reads, bounds and
 both range directions after reopen. For historical data run the optional
-[isolated fixture](../tests/numeric_compat/CMakeLists.txt). It builds three
+isolated fixture at `tests/numeric_compat/CMakeLists.txt`. It builds three
 separate programs, not a mixed-header binary. Use clean local source roots
 at the revisions above (`v1.0.1` = `1cc8ab7d9f568e77f710404163305bfa951ad8aa`),
 libmdbx 0.13.7 for the tag, and a 0.13.12 prefix exporting `mdbx::mdbx`

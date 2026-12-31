@@ -25,7 +25,7 @@
  *
  * Expected output:
  *
- *   [server] listening on http://127.0.0.1:<port>
+ *   [server] listening on `http://127.0.0.1:<port>`
  *   [client] Kurlyk HTTP pull applied 2 batch(es)
  *   [client] request_cancel forwarded once
  *   OK: sync_19_kurlyk_http_client
