@@ -319,6 +319,34 @@ void rollback_and_rebuild(mdbxc::BackupMode mode, std::size_t limit) {
     std::cout << "rollback " << key << ": manual + worker reject empty/next; rebuilt 1..4\n";
 }
 
+void mismatched_evidence_on_reopen() {
+    const auto s = descriptor();
+    Witness w(s), other(s);
+    const auto c = id(52);
+    {
+        Node source("evidence-source", s, s.origin, w, Open::Create);
+        Node replica("evidence-replica", s, c, w, Open::Create);
+        source.commit({{Type::Put, "k", "A"}});
+        MDBXC_TEST_ASSERT(source.dispatch(c, replica).status == Status::Reopen);
+        Node branch("evidence-other", s, s.origin, other, Open::Create);
+        branch.commit({{Type::Put, "k", "B"}});
+    }
+    // Same sequence and scope, different bytes. Neither role may take over.
+    const auto active = w.owners;
+    other.owners = active;
+    rejects(Status::Unverified, [&s, &other]() {
+        Node source("evidence-source", s, s.origin, other, Open::Existing);
+    });
+    rejects(Status::Unverified, [&s, &other, &c]() {
+        Node replica("evidence-replica", s, c, other, Open::Existing);
+    });
+    MDBXC_TEST_ASSERT(other.owners == active);
+    Node source("evidence-source", s, s.origin, w, Open::Existing);
+    Node replica("evidence-replica", s, c, w, Open::Existing);
+    completed(source.dispatch(c, replica));
+    MDBXC_TEST_ASSERT(replica.read(1).rows.at("k") == "A");
+}
+
 void untrusted_frames_and_commit_fence() {
     const auto s = descriptor();
     Witness w(s);
@@ -530,6 +558,7 @@ void revocation_during_commit() {
 
 int main() {
     admission_and_resume();
+    mismatched_evidence_on_reopen();
     untrusted_frames_and_commit_fence();
     replacement_during_exchange();
     independent_partition_correction();

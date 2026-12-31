@@ -325,9 +325,21 @@ void configure(const std::string& path, Open open) {
                 const auto bytes = term.read(m_through + 1);
                 const auto envelope = LogicalDeliveryEnvelopeCodec::decode(bytes, &m_bounds);
                 budget(envelope, bytes);
-                if (writer()) journal.verify_envelope(txn, envelope, &m_bounds);
-                else require(markers.contains(txn, envelope, &m_bounds), Status::Unverified,
-                             "MXVO replay marker lost");
+                // Both stores compare exact history but signal a mismatch
+                // with different exception types. Keep I/O failures separate.
+                try {
+                    if (writer()) journal.verify_envelope(txn, envelope, &m_bounds);
+                    else require(markers.contains(txn, envelope, &m_bounds), Status::Unverified,
+                                 "MXVO replay marker lost");
+                } catch (const Error&) {
+                    throw;
+                } catch (const MdbxException& error) {
+                    throw Error(Status::Storage, error.what());
+                } catch (const std::invalid_argument& error) {
+                    throw Error(Status::Unverified, error.what());
+                } catch (const std::runtime_error& error) {
+                    throw Error(Status::Unverified, error.what());
+                }
                 for (const auto& change : envelope.frame.changes)
                     reconstruct(change, rows, events);
                 account(envelope, bytes);
