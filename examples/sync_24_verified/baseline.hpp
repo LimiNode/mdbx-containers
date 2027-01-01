@@ -16,9 +16,6 @@ inline std::string source_manifest(const Scope& scope) {
 }
 
 inline std::shared_ptr<mdbxc::Connection> image(const std::string& path, bool create) {
-    if (create) {
-        File reserve(::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600));
-    }
     mdbxc::Config cfg;
     cfg.read_only = !create;
     cfg.pathname = path;
@@ -28,7 +25,7 @@ inline std::shared_ptr<mdbxc::Connection> image(const std::string& path, bool cr
     return mdbxc::Connection::create(cfg);
 }
 
-inline void fixture(const std::string& path, const Scope& scope, bool empty_events) {
+inline void write_fixture(const std::string& path, const Scope& scope, bool empty_events) {
     const auto db = image(path, true);
     using Map = mdbxc::KeyValueTable<std::string, std::string>;
     Map manifest(db, "manifest"), rows(db, "rows");
@@ -42,6 +39,27 @@ inline void fixture(const std::string& path, const Scope& scope, bool empty_even
     }
     manifest.insert_or_assign("format", source_manifest(scope), txn);
     txn.commit();
+}
+
+// An empty file is not a valid existing image. Build at a new path in
+// a private sibling directory, then publish the closed file without
+// replacing any existing target (including a zero-length file).
+inline void fixture(const std::string& path, const Scope& scope, bool empty_events) {
+    struct Staging {
+        const std::string dir, data, lock;
+        explicit Staging(const std::string& target)
+            : dir(target + ".mxvo-fixture"), data(dir + "/image"), lock(data + MDBX_LOCK_SUFFIX) {
+            system_check(::mkdir(dir.c_str(), 0700) == 0, "reserve fixture directory");
+        }
+        ~Staging() {
+            ::unlink(lock.c_str());
+            ::unlink(data.c_str());
+            ::rmdir(dir.c_str());
+        }
+    } staging(path);
+    write_fixture(staging.data, scope, empty_events);
+    system_check(::chmod(staging.data.c_str(), 0600) == 0, "restrict fixture permissions");
+    system_check(::link(staging.data.c_str(), path.c_str()) == 0, "publish new fixture");
 }
 
 inline MDBX_dbi checked_map(MDBX_txn* txn, const char* name, MDBX_db_flags_t flags) {

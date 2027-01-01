@@ -38,7 +38,10 @@ namespace mdbxc {
     ///
     /// Each option corresponds to an MDBX flag or setting. See
     /// \ref config_page for a detailed description of how these values
-    /// influence the database.
+    /// influence the database. Geometry applies to creation and ordinary
+    /// unchecked writable opens. Checked profiles inherit the geometry of
+    /// existing environments, including during initialization or adoption.
+    /// Keep the path and storage format stable for the entire connect call.
     class Config {
     public:
         /// \brief Use defaults, then assign options by name.

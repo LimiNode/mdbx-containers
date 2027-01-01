@@ -78,21 +78,24 @@ void configure(const std::string& path, Open open) {
             {
                 auto txn = m_conn->transaction(TransactionMode::READ_ONLY);
                 const auto info = m_conn->inspect_environment(txn);
+                // Identify a foreign inventory before applying MXVO-specific limits.
+                const auto inventory = entries(txn.handle(), nullptr);
+                if (!fresh) {
+                    // Seven SyncEngine stores + two user maps. The writer also
+                    // owns one receiver-neutral journal, including at tail 0.
+                    require(inventory == (writer() ? 10u : 9u), Status::NewTarget,
+                            "MXVO unknown or partial environment; use a new target");
+                }
                 require(info.page_size == 4096u && !info.relaxed_sync && !info.write_map &&
                         info.upper <= static_cast<std::uint64_t>(m_limits.database_bytes) &&
                         info.max_dupsort_value_bytes >= 8u, Status::Configuration,
                         "MXVO requires bounded durable 4 KiB geometry");
                 m_key_limit = info.max_key_bytes;
                 m_event_limit = info.max_dupsort_value_bytes - 8u;
-                const auto inventory = entries(txn.handle(), nullptr);
                 if (fresh) {
                     require(inventory == 0,
                             Status::NewTarget, "MXVO creation requires a fresh dedicated target");
                 } else {
-                    // Seven SyncEngine stores + two user maps. The writer also
-                    // owns one receiver-neutral journal, including at tail 0.
-                    require(inventory == (writer() ? 10u : 9u), Status::NewTarget,
-                            "MXVO unknown or partial environment; use a new target");
                     require(entries(txn.handle(), "_mdbxc_applied") == 0 &&
                             entries(txn.handle(), "_mdbxc_changelog") == 0 &&
                             entries(txn.handle(), "_mdbxc_sync_schema") == 2 &&

@@ -112,6 +112,10 @@ configuration files, paths and IDs. Up to 16 routes are supported by default.
   durable local state. `read [H]` refuses an unverified, old or lagging view.
   `put K V`, `append K V`, `remove K`, `clear` (rows only) and `fill K N`
   are local commits. `fixture PATH empty-events` also tests an empty map.
+  Use a new path on a local filesystem supporting hard links. The fixture
+  is built in a private `PATH.mxvo-fixture` directory and linked into place
+  after close. Neither an existing target nor a leftover staging directory
+  is reused. After interruption keep both for inspection and use a new path.
 - `backup PATH [compact]` creates a candidate, not a new identity. Keep the
   previous files. Rebuild a rejected recipient with a new path and ID. Never
   edit its cursor or copy service DBIs. Switch readers only after readback.
