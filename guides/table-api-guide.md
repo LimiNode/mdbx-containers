@@ -51,6 +51,22 @@ A different requested mode fails with `MDBX_INCOMPATIBLE` without closing
 the environment or replacing its configuration. Use a new connection to
 change storage policy.
 
+Geometry settings apply when creating a database. `Checked`, adoption and
+`InitializeEmpty` on an existing empty **MDBX environment** keep its stored
+geometry; inspect the effective limits before use. A zero-byte or truncated
+file is not an empty environment. Use a new path instead of pre-creating a
+file. Ordinary writable `Unchecked` opens still apply the native geometry
+policy to unmarked databases.
+
+Before a writable open, the library probes existing storage read-only. Only a
+missing file permits creation in a creation-capable mode. A failed probe
+(including a need for native recovery) is not permission to repair or retry
+unchecked. The final handle checks the catalog again. Keep the path and
+format stable throughout the call: do not replace the target or reinitialize
+its format concurrently. Keep one connection per environment per process.
+The lock file can change even on a read-only open. Use a separate offline
+copy for recovery; a writable native open is not a forensic reader.
+
 Checked connections require exclusive ownership and the private inventory.
 Only built-in MXFD map profiles and explicitly pre-encoded string maps
 (`EncodedMapOptions<High, Low, Revision>`) are admitted. The latter declare
