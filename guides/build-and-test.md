@@ -280,8 +280,8 @@ sync_tick_hub_benchmark \
   independent of the full reference site's `EXTRACT_ALL` setting. It checks
   public class and member briefs, method parameter and template parameter
   names, and non-void results in both C++ branches of `KeyValueTable`
-  (including `KeyValueAccess.ipp`), its proxy, both hashed layouts and their
-  shared API and proxy. The listed classes and minimum counts in the script
+  (including `KeyValueAccess.ipp`), its proxy, both hashed layouts, their
+  shared API and proxy, and `sync::SyncEngine`. The owners and minimum counts
   define the checked surface, not a census of all library symbols. Add inputs
   and owners when extending coverage; review semantics and lifetime by hand.
 - A separate Linux C++17 smoke job builds and runs `sync_tick_hub_benchmark`
