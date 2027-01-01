@@ -55,7 +55,9 @@ namespace sync {
             const int rc = mdbx_get(txn, m_dbi, &k, &v);
             if (rc == MDBX_NOTFOUND) return 0;
             check_mdbx(rc, "AppliedStore read failed");
-            if (v.iov_len != 8) return 0;
+            if (v.iov_len != 8) {
+                throw std::runtime_error("AppliedStore invalid sequence size");
+            }
             return detail::read_u64_le(static_cast<const std::uint8_t*>(v.iov_base));
         }
 

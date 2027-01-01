@@ -121,11 +121,7 @@ namespace sync {
 
     /// \brief Pull/push/apply coordinator bound to a single \c Connection.
     class SyncEngine : public ILogicalDeliveryOutbox {
-        struct PullOrigin {
-            NodeId origin;
-            std::uint64_t last_seq;
-            bool has_last_seq;
-        };
+        using PullOrigin = std::map<NodeId, std::uint64_t>::value_type;
 
         struct ApplyBinding {
             MDBX_dbi dbi = 0;
@@ -2130,8 +2126,9 @@ namespace sync {
         /// \c request.max_bytes rather than running out of changelog entries.
         /// A single retained batch may exceed \c max_bytes but is rejected
         /// when it exceeds \c request.max_single_batch_bytes. Full snapshots
-        /// require an empty receiver cursor and an explicit source manifest;
-        /// they materialize stable, bounded source pages, while import remains
+        /// require an empty receiver cursor. ManifestOnly uses the configured
+        /// manifest; CompleteUserDatabase inventories all named user DBIs.
+        /// Both materialize stable, bounded source pages, while import remains
         /// a separate lifecycle operation. Incremental pulls read identity,
         /// progress and history in one managed snapshot, released before
         /// returning the response. No caller transaction is reused.
@@ -2149,12 +2146,7 @@ namespace sync {
                     return pull_db_id_mismatch();
                 }
                 if (!request.request_full_snapshot) {
-                    const MDBX_dbi changelog = open_changelog_ro(txn);
-                    if (changelog) return pull_changelog_page(txn, changelog, request);
-                    PullResponse out;
-                    out.remote_have = read_applied_cursor(txn, out.remote_have);
-                    out.remote_tail_known = true;
-                    return out;
+                    return pull_changelog_page(txn, open_changelog_ro(txn), request);
                 }
             }
             // Full export owns its materialization transaction.
@@ -2190,21 +2182,20 @@ namespace sync {
             }
             txn = checked_external_txn(txn, "SyncEngine::pull_changelog_page");
             out.remote_have = read_applied_cursor(txn, out.remote_have);
-            const std::vector<PullOrigin> origins = collect_known_origins(txn, dbi);
-            out.remote_tail_known = copy_known_tail(origins, out.remote_tail);
-            for (std::size_t i = 0; i < origins.size(); ++i) {
-                if (!request_has_retained_start(txn, dbi, origins[i], request,
-                                                out)) {
+            out.remote_tail = collect_known_tail(txn, dbi);
+            out.remote_tail_known = true;
+            for (const auto& origin : out.remote_tail.last_seq_by_origin) {
+                if (!request_has_retained_start(txn, dbi, origin, request, out)) {
                     return out;
                 }
             }
             std::size_t total_bytes = 0;
             bool truncated = false;
-            for (std::size_t i = 0; i < origins.size(); ++i) {
-                if (origin_is_at_tail(origins[i], request)) {
+            for (const auto& origin : out.remote_tail.last_seq_by_origin) {
+                if (origin_is_at_tail(origin, request)) {
                     continue;
                 }
-                if (pull_origin_batches(txn, dbi, origins[i].origin,
+                if (pull_origin_batches(txn, dbi, origin,
                                         request, out, total_bytes)) {
                     if (!out.ok) {
                         return out;
@@ -3090,16 +3081,8 @@ namespace sync {
                 const MDBX_dbi changelog_dbi = open_changelog_ro(txn.handle());
                 session->source_tail = read_applied_cursor(
                     txn.handle(), SyncCursor());
-                if (changelog_dbi != 0) {
-                    const std::vector<PullOrigin> origins =
-                        collect_known_origins(txn.handle(), changelog_dbi);
-                    SyncCursor changelog_tail;
-                    if (!copy_known_tail(origins, changelog_tail)) {
-                        throw std::runtime_error(
-                            "full snapshot source changelog tail is incomplete");
-                    }
-                    merge_sync_cursor_max(session->source_tail, changelog_tail);
-                }
+                merge_sync_cursor_max(session->source_tail,
+                                      collect_known_tail(txn.handle(), changelog_dbi, true));
             }
 
             MaterializationBudget materialization_budget(options);
@@ -4382,27 +4365,9 @@ namespace sync {
             return compare_node_id(changelog_key_origin(key), origin) == 0;
         }
 
-        static PullOrigin make_pull_origin(const NodeId& origin) {
-            PullOrigin out;
-            out.origin = origin;
-            out.last_seq = 0;
-            out.has_last_seq = false;
-            return out;
-        }
-
-        static PullOrigin make_pull_origin(const NodeId& origin,
-                                           std::uint64_t last_seq) {
-            PullOrigin out;
-            out.origin = origin;
-            out.last_seq = last_seq;
-            out.has_last_seq = true;
-            return out;
-        }
-
         static bool origin_is_at_tail(const PullOrigin& origin,
                                       const PullRequest& request) {
-            return origin.has_last_seq &&
-                   request.have.last_seq_for(origin.origin) >= origin.last_seq;
+            return request.have.last_seq_for(origin.first) >= origin.second;
         }
 
         static void set_snapshot_required(PullResponse& out,
@@ -4417,9 +4382,7 @@ namespace sync {
             out.error_retryable = false;
             out.error = "requested changelog history was pruned for origin";
             out.error += " (have_seq=" + std::to_string(have_seq);
-            if (origin.has_last_seq) {
-                out.error += ", tail_seq=" + std::to_string(origin.last_seq);
-            }
+            out.error += ", tail_seq=" + std::to_string(origin.second);
             if (earliest_known) {
                 out.error += ", earliest_retained_seq=" +
                              std::to_string(earliest_seq);
@@ -4456,38 +4419,21 @@ namespace sync {
                 return true;
             }
             const std::uint64_t have_seq =
-                request.have.last_seq_for(origin.origin);
+                request.have.last_seq_for(origin.first);
             if (have_seq == std::numeric_limits<std::uint64_t>::max()) {
                 return true;
             }
             std::uint64_t earliest_seq = 0;
             const bool earliest_known =
-                changelog_earliest_seq(txn, dbi, origin.origin, earliest_seq);
+                dbi != 0 && changelog_earliest_seq(txn, dbi, origin.first, earliest_seq);
             if (!earliest_known) {
-                if (origin.has_last_seq && have_seq < origin.last_seq) {
-                    set_snapshot_required(out, origin, have_seq,
-                                          false, earliest_seq);
-                    return false;
-                }
-                return true;
+                set_snapshot_required(out, origin, have_seq, false, earliest_seq);
+                return false;
             }
             if (have_seq + 1 < earliest_seq) {
                 set_snapshot_required(out, origin, have_seq,
                                       true, earliest_seq);
                 return false;
-            }
-            return true;
-        }
-
-        static bool copy_known_tail(const std::vector<PullOrigin>& origins,
-                                    SyncCursor& out) {
-            for (std::size_t i = 0; i < origins.size(); ++i) {
-                if (!origins[i].has_last_seq) {
-                    out.last_seq_by_origin.clear();
-                    return false;
-                }
-                out.last_seq_by_origin[origins[i].origin] =
-                    origins[i].last_seq;
             }
             return true;
         }
@@ -4504,77 +4450,70 @@ namespace sync {
             }
         }
 
-        static std::vector<PullOrigin> collect_changelog_origins(MDBX_txn* txn,
-                                                                 MDBX_dbi dbi) {
-            std::vector<PullOrigin> origins;
+        // Legacy logs may predate the optional origin index. Seek to each
+        // origin's last retained key without decoding or copying its values.
+        static void collect_changelog_tails(MDBX_txn* txn, MDBX_dbi dbi,
+                                             SyncCursor& out) {
             MDBX_cursor* raw = nullptr;
             check_mdbx(mdbx_cursor_open(txn, dbi, &raw),
                        "pull_full: origin cursor open failed");
             CursorGuard guard(raw);
-
             MDBX_val k, v;
-            std::vector<std::uint8_t> owned_key;
             int rc = mdbx_cursor_get(raw, &k, &v, MDBX_FIRST);
             while (rc == MDBX_SUCCESS) {
                 const NodeId origin = changelog_key_origin(k);
-                origins.push_back(make_pull_origin(origin));
-
-                std::vector<std::uint8_t> next_key_buf =
-                    make_changelog_key(origin, std::numeric_limits<std::uint64_t>::max());
-                MDBX_val next_key = { next_key_buf.empty() ? nullptr : &next_key_buf[0],
-                                      next_key_buf.size() };
-                rc = mdbx_cursor_get(raw, &next_key, &v, MDBX_SET_RANGE);
-                if (rc == MDBX_SUCCESS &&
-                    compare_node_id(changelog_key_origin(next_key), origin) == 0) {
-                    rc = mdbx_cursor_get(raw, &k, &v, MDBX_NEXT);
-                } else if (rc == MDBX_SUCCESS) {
-                    owned_key.resize(next_key.iov_len);
-                    if (next_key.iov_len > 0) {
-                        std::memcpy(owned_key.data(), next_key.iov_base, next_key.iov_len);
-                    }
-                    k.iov_base = owned_key.empty() ? nullptr : &owned_key[0];
-                    k.iov_len = owned_key.size();
+                auto key_buf = make_changelog_key(origin,
+                    (std::numeric_limits<std::uint64_t>::max)());
+                MDBX_val last = {key_buf.data(), key_buf.size()};
+                check_mdbx(mdbx_cursor_get(raw, &last, &v, MDBX_TO_KEY_LESSER_OR_EQUAL),
+                           "pull_full: origin tail lookup failed");
+                if (!changelog_key_matches_origin(last, origin)) {
+                    throw std::runtime_error("pull_full: origin tail mismatch");
                 }
+                out.last_seq_by_origin[origin] = changelog_key_seq(last);
+                rc = mdbx_cursor_get(raw, &k, &v, MDBX_NEXT);
             }
-            if (rc != MDBX_SUCCESS && rc != MDBX_NOTFOUND) {
+            if (rc != MDBX_NOTFOUND) {
                 check_mdbx(rc, "pull_full: origin cursor walk failed");
             }
-            return origins;
         }
 
-        std::vector<PullOrigin> collect_indexed_origins(MDBX_txn* txn) const {
-            OriginIndexStore origins(m_conn->env_handle());
-            if (!origins.open_existing(txn)) {
-                return std::vector<PullOrigin>();
+        SyncCursor collect_known_tail(MDBX_txn* txn, MDBX_dbi changelog_dbi,
+                                      bool require_evidence = false) const {
+            SyncCursor out;
+            // A nonempty index may still omit a retained origin or lag it.
+            // One seek per origin, independent of the number of retained batches.
+            if (changelog_dbi != 0) collect_changelog_tails(txn, changelog_dbi, out);
+            MetaStore meta(m_conn->env_handle());
+            if (meta.open_existing(txn)) {
+                SyncCursor history;
+                history.last_seq_by_origin = meta.changelog_floors(txn);
+                merge_sync_cursor_max(out, history);
             }
-            const std::vector<OriginIndexStore::OriginTail> tails =
-                origins.origin_tails(txn);
-            std::vector<PullOrigin> out;
-            out.reserve(tails.size());
-            for (std::vector<OriginIndexStore::OriginTail>::const_iterator it =
-                     tails.begin();
-                 it != tails.end(); ++it) {
-                out.push_back(make_pull_origin(it->origin, it->last_seq));
+            // An unconfirmed higher index entry is a gap hint on pull.
+            // It must never grant a complete bootstrap position.
+            OriginIndexStore origins(m_conn->env_handle());
+            if (origins.open_existing(txn)) {
+                for (const auto& entry : origins.origin_tails(txn)) {
+                    if (entry.last_seq <= out.last_seq_for(entry.origin)) continue;
+                    if (require_evidence) {
+                        throw std::logic_error("Cannot prove complete snapshot changelog tail");
+                    }
+                    out.last_seq_by_origin[entry.origin] = entry.last_seq;
+                }
             }
             return out;
         }
 
-        std::vector<PullOrigin> collect_known_origins(MDBX_txn* txn,
-                                                      MDBX_dbi changelog_dbi) const {
-            const std::vector<PullOrigin> indexed = collect_indexed_origins(txn);
-            if (!indexed.empty()) {
-                return indexed;
-            }
-            return collect_changelog_origins(txn, changelog_dbi);
-        }
-
         static bool pull_origin_batches(MDBX_txn* txn,
                                         MDBX_dbi dbi,
-                                        const NodeId& origin,
+                                        const PullOrigin& entry,
                                         const PullRequest& request,
                                         PullResponse& out,
                                         std::size_t& total_bytes) {
+            const NodeId& origin = entry.first;
             const std::uint64_t have_seq = request.have.last_seq_for(origin);
+            std::uint64_t through = have_seq;
             if (have_seq == std::numeric_limits<std::uint64_t>::max()) {
                 return false;
             }
@@ -4595,6 +4534,10 @@ namespace sync {
                 }
 
                 const std::uint64_t key_seq = changelog_key_seq(k);
+                if (key_seq != through + 1u) {
+                    set_snapshot_required(out, entry, have_seq, true, key_seq);
+                    return true;
+                }
                 if (v.iov_len > request.max_single_batch_bytes) {
                     set_batch_too_large(
                         out, origin, key_seq,
@@ -4613,11 +4556,16 @@ namespace sync {
                 }
 
                 out.batches.push_back(batch);
+                through = key_seq;
                 total_bytes += v.iov_len;
                 rc = mdbx_cursor_get(raw, &k, &v, MDBX_NEXT);
             }
             if (rc != MDBX_SUCCESS && rc != MDBX_NOTFOUND) {
                 check_mdbx(rc, "pull_full: origin batch cursor walk failed");
+            }
+            if (through < entry.second) {
+                set_snapshot_required(out, entry, have_seq, false, 0u);
+                return true;
             }
             return false;
         }
@@ -4680,15 +4628,13 @@ namespace sync {
                 MDBX_val k, v;
                 int rc = mdbx_cursor_get(raw, &k, &v, MDBX_FIRST);
                 while (rc == MDBX_SUCCESS) {
-                    if (k.iov_len == 16) {
-                        NodeId origin{};
-                        std::memcpy(origin.data(), k.iov_base, 16);
-                        if (v.iov_len == 8) {
-                            const std::uint64_t seq = detail::read_u64_le(
-                                static_cast<const std::uint8_t*>(v.iov_base));
-                            cur.last_seq_by_origin[origin] = seq;
-                        }
+                    NodeId origin{};
+                    if (k.iov_len != origin.size() || v.iov_len != 8u) {
+                        throw std::runtime_error("applied_cursor: invalid origin or sequence size");
                     }
+                    std::memcpy(origin.data(), k.iov_base, origin.size());
+                    cur.last_seq_by_origin[origin] = detail::read_u64_le(
+                        static_cast<const std::uint8_t*>(v.iov_base));
                     rc = mdbx_cursor_get(raw, &k, &v, MDBX_NEXT);
                 }
                 if (rc != MDBX_SUCCESS && rc != MDBX_NOTFOUND) {

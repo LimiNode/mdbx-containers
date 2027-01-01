@@ -8,6 +8,8 @@
 
 #include <cstdint>
 #include <cstring>
+#include <limits>
+#include <map>
 #include <stdexcept>
 #include <string>
 
@@ -146,10 +148,18 @@ namespace sync {
 
         /// \brief Reads \c local_seq. Returns 0 when unset.
         std::uint64_t get_local_seq(MDBX_txn* txn) const {
-            std::uint8_t buf[8];
-            const std::size_t n = read_fixed(txn, key_local_seq(), buf, 8);
-            if (n != 8) return 0;
-            return detail::read_u64_le(buf);
+            txn = checked_txn(txn, "MetaStore::get_local_seq");
+            ensure_open();
+            std::uint8_t tag = key_local_seq();
+            MDBX_val key = { &tag, 1u };
+            MDBX_val value;
+            const int rc = mdbx_get(txn, m_dbi, &key, &value);
+            if (rc == MDBX_NOTFOUND) return 0u;
+            check_mdbx(rc, "MetaStore local sequence read failed");
+            if (value.iov_len != 8u) {
+                throw std::runtime_error("MetaStore local sequence has invalid size");
+            }
+            return detail::read_u64_le(static_cast<const std::uint8_t*>(value.iov_base));
         }
 
         /// \brief Writes \c local_seq.
@@ -161,7 +171,11 @@ namespace sync {
 
         /// \brief Atomically increments \c local_seq and returns the new value.
         std::uint64_t increment_local_seq(MDBX_txn* txn) {
-            const std::uint64_t next = get_local_seq(txn) + 1;
+            const std::uint64_t current = get_local_seq(txn);
+            if (current == (std::numeric_limits<std::uint64_t>::max)()) {
+                throw std::overflow_error("MetaStore local sequence exhausted");
+            }
+            const std::uint64_t next = current + 1u;
             set_local_seq(txn, next);
             return next;
         }
@@ -181,7 +195,77 @@ namespace sync {
             write_fixed(txn, key_created_at_ms(), buf, 8);
         }
 
+        /// \brief Returns evidence independent of the rebuildable changelog index.
+        /// \param txn Active transaction on this environment.
+        /// \return Per-origin maximum of local capture and removed changelog positions.
+        /// \throws std::runtime_error If stored evidence is malformed.
+        /// \note Does not include applied-only origins: raw apply is not a relay.
+        std::map<NodeId, std::uint64_t> changelog_floors(MDBX_txn* txn) const {
+            std::map<NodeId, std::uint64_t> floors;
+            const std::uint64_t local = get_local_seq(txn);
+            if (local != 0u) {
+                NodeId origin{};
+                if (!try_get_node_id(txn, origin) || origin == NodeId{}) {
+                    throw std::runtime_error("MetaStore local sequence lacks origin");
+                }
+                floors[origin] = local;
+            }
+            std::uint8_t tag = key_removed_seq();
+            MDBX_val key = { &tag, 1u };
+            MDBX_val value;
+            mdbxc::detail::MdbxCursorGuard cursor;
+            check_mdbx(mdbx_cursor_open(txn, m_dbi, cursor.out()),
+                       "MetaStore removed sequence cursor open failed");
+            int rc = mdbx_cursor_get(cursor.get(), &key, &value, MDBX_SET_RANGE);
+            while (rc == MDBX_SUCCESS) {
+                const auto* bytes = static_cast<const std::uint8_t*>(key.iov_base);
+                if (key.iov_len == 0u || bytes[0] != tag) break;
+                NodeId origin{};
+                if (key.iov_len != 1u + origin.size()) {
+                    throw std::runtime_error("MetaStore invalid removed sequence key");
+                }
+                std::memcpy(origin.data(), bytes + 1u, origin.size());
+                const std::uint64_t seq = decode_removed_seq(value);
+                std::uint64_t& floor = floors[origin];
+                if (seq > floor) floor = seq;
+                rc = mdbx_cursor_get(cursor.get(), &key, &value, MDBX_NEXT);
+            }
+            if (rc != MDBX_NOTFOUND) check_mdbx(rc, "MetaStore removed sequence read failed");
+            return floors;
+        }
+
     private:
+        friend class ChangeLogStore;
+        static std::uint8_t key_removed_seq() { return 0x06; }
+        static std::uint8_t removed_seq_version() { return 1u; }
+
+        static std::uint64_t decode_removed_seq(const MDBX_val& value) {
+            const auto* bytes = static_cast<const std::uint8_t*>(value.iov_base);
+            if (value.iov_len != 9u || bytes[0] != removed_seq_version() ||
+                detail::read_u64_le(bytes + 1u) == 0u) {
+                throw std::runtime_error("MetaStore invalid removed sequence value");
+            }
+            return detail::read_u64_le(bytes + 1u);
+        }
+
+        void note_removed_seq(MDBX_txn* txn, const NodeId& origin, std::uint64_t seq) {
+            if (seq == 0u) throw std::invalid_argument("Invalid changelog sequence zero");
+            std::uint8_t key_bytes[17] = { key_removed_seq() };
+            std::memcpy(key_bytes + 1u, origin.data(), origin.size());
+            MDBX_val key = { key_bytes, sizeof(key_bytes) };
+            MDBX_val value;
+            const int rc = mdbx_get(txn, m_dbi, &key, &value);
+            if (rc != MDBX_NOTFOUND) {
+                check_mdbx(rc, "MetaStore removed sequence read failed");
+                if (decode_removed_seq(value) >= seq) return;
+            }
+            std::uint8_t bytes[9] = { removed_seq_version() };
+            detail::write_u64_le(seq, bytes + 1u);
+            MDBX_val updated = { bytes, sizeof(bytes) };
+            check_mdbx(mdbx_put(txn, m_dbi, &key, &updated, MDBX_UPSERT),
+                       "MetaStore removed sequence update failed");
+        }
+
         static std::uint8_t key_db_uuid()       { return 0x01; }
         static std::uint8_t key_node_id()      { return 0x02; }
         static std::uint8_t key_schema_version(){ return 0x03; }
