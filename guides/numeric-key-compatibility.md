@@ -160,8 +160,11 @@ re-encoding or an unverified read-only open.
 
 The [four-table test](../tests/storage_checked_open/secondary_test.py)
 is an application migration rehearsal, **not** another input format for
-`migrate.py`. Use the same installed-package build as above and run
-`ctest --test-dir tmp/import -R '^migration_secondary_index_v101$' --output-on-failure -V`.
+`migrate.py`. Use the same installed-package build as above and run:
+
+```bash
+ctest --test-dir tmp/import -R '^migration_secondary_index_v101$' --output-on-failure -V
+```
 
 1. Stop writers and retain a consistent offline backup. Use the old
    application codec on a private copy. Enumerate every primary record

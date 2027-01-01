@@ -70,6 +70,7 @@ function(render source channel destination)
                 get_filename_component(folder "${page}" DIRECTORY)
                 foreach(target IN ITEMS tools/migrate_v101/migrate.py
                                         tests/storage_checked_open/CMakeLists.txt
+                                        tests/storage_checked_open/secondary_test.py
                                         .github/workflows/ci.yml
                                         guides/sync-v0.1-readiness${lang}.md
                                         guides/build-and-test.md
