@@ -1,4 +1,4 @@
-# Phase A — physical descriptor for KeyValueTable
+# Phase A — physical descriptors for maps and singletons
 
 [Русская версия](storage-descriptor-v1-RU.md)
 
@@ -10,8 +10,9 @@ into an environment.
 
 ## Boundary
 
-Describe one built-in, non-duplicate `KeyValueTable<K,V>` using the
-[existing codecs](../include/mdbx_containers/detail/utils.hpp). Construct
+Describe one built-in non-duplicate `KeyValueTable<K,V>` or the proposed
+`ValueTable<V>` extension ([#405](https://github.com/LimiNode/mdbx-containers/pull/405))
+using the [existing codecs](../include/mdbx_containers/detail/utils.hpp). Construct
 from known local codec policy, validate bounded bytes without opening an
 environment, and compare validated descriptors exactly. A match means the
 same representation **and permitted domain**; it proves neither valid row
@@ -35,7 +36,7 @@ variable-length fields or extensions.
 | --- | --- |
 | 0–3 | ASCII `MXFD` = `4d 58 46 44`. |
 | 4 | Descriptor version 1. |
-| 5 | Table kind 1: key/value, single value, no duplicates or auxiliary DBIs. |
+| 5 | Table kind 1: key/value without duplicates. Kind 2: zero-key singleton. Neither has auxiliary DBIs. |
 | 6 | Persistent flag profile: 0 = defaults, 1 = only `MDBX_INTEGERKEY`. Not a native flag mask. |
 | 7 | Built-in key comparator: 1 = forward bytewise, 2 = native unsigned integer. |
 | 8–13 | Key tuple, defined below. |
@@ -82,13 +83,20 @@ combinations are valid; numbers are decimal except in hex examples.
   values are native object bytes, not ranks: no zero folding or NaN
   filtering is implied. Do not promise NaN payload preservation across
   arithmetic or language-level copies.
-- Codec 6 initially covers `std::string`: zero widths mean variable
+- Kind 2 uses the exact key profile of `uint32_t`, including native width
+  and byte order. Binding accepts no rows or exactly one row with key zero.
+  Matching flags or contents never allow a kind 1/2 substitution. The
+  descriptor domain gains 44 combinations (two possible native widths,
+  two orders, eleven value profiles); the 409 kind 1 encodings do not change.
+  Readers that do not know kind 2 must reject it.
+- Codec 6 covers `std::string` and default-allocator vectors of `char`,
+  `unsigned char`, `uint8_t` and (C++17) `std::byte`. Zero widths mean
   octets with length supplied by MDBX, no terminator or text encoding.
   Empty values and embedded NULs are valid. Native key length and value
   limits apply separately. No numeric parsing of string keys.
 - Match aliases by actual traits, not spelling. Integer values are native
   scalar bytes, never widened or biased. No descriptor yet for bool or
-  code-unit **values**, wide integer values, containers other than string,
+  code-unit **values**, wide integer values, non-octet containers,
   enums, arbitrary trivially copyable objects, composite/custom codecs,
   custom comparators, duplicate flags or other table kinds. Do not
   fall back to opaque bytes. A new combination needs an explicit version

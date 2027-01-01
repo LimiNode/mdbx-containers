@@ -2,11 +2,20 @@
 
 [Русская версия](storage-compatibility-design-RU.md)
 
-**Proposal, not a feature or an upgrade guarantee.** No descriptor store,
-new flag, table format, sync record or protocol is shipped by this design.
-The example uses today's API. A future major version should make checked
-access the ordinary typed path; the public API, bootstrap encoding, limits,
-version negotiation and rollout still need approval.
+**Design for review, not an upgrade guarantee.** This document changes
+no code. Separate the development implementations from longer-term gates:
+
+- The [descriptor](storage-descriptor-v1.md) is not admission. Opt-in,
+  exclusive Checked storage in the review stack validates a limited set of
+  local maps; [#405](https://github.com/LimiNode/mdbx-containers/pull/405)
+  adds byte vectors and singletons. The default is still Unchecked.
+- Checked **does not enable Sync**. The raw admission requirements below
+  remain proposals. The experimental MXVO/1 profile instead uses separate
+  environments, one externally appointed writer and an independent witness.
+  Its verified prefix is not a general raw or selective recovery guarantee.
+- Do not infer identity or history from flags, a cloned epoch or a valid
+  read. Stop on uncertain provenance. Any new default, broader support or
+  production handover policy requires an explicit release decision.
 
 ## What must be proved
 
@@ -402,7 +411,13 @@ This specification does not enable checked access on its own.
   that mutex at commit. Only publish under the mutex after the setup guard
   has ended. Failure closes the private environment and wakes lifecycle
   waiters; no other transaction can enter during setup.
-- Every map operation validates the association in its managed snapshot
+- A checked singleton is a distinct MXFD kind. Use `ValueTable::create_only`
+  and `open_existing` in the same schema writer and reader as the maps.
+  It consumes one user slot, even without a value. Include one additional
+  catalog DBI for the entire environment. Check expected names, profiles,
+  inventory **and** application metadata before serving reads. An empty
+  catalog after an interruption is not proof of a new application.
+- Every map or singleton operation validates the association in its managed snapshot
   (including raw signatures passed that exact managed handle). Other native
   handles are outside the contract. No global CRUD mutex, second open of
   the DBI per operation or catalog scan at transaction start. A typed
@@ -413,7 +428,8 @@ This specification does not enable checked access on its own.
   alive. An out-of-band same-name replacement can be indistinguishable.
 - For application-owned canonical **binary** encodings only, use
   `KeyValueTable<std::string,std::string,EncodedMapOptions<Hi,Lo,Rev>>`.
-  Require checked mode and a bytewise string/string MXFD plus **exactly**
+  Any supported byte vector may replace either string as a pre-encoded
+  octet sequence. Require checked mode and a bytewise octet/octet MXFD plus **exactly**
   ASCII `MXC`, `01`, two big-endian u64 halves of a nonzero stable ID
   and a nonzero u32 revision. Prefix the MXFD so truncation cannot be
   mistaken for an ordinary string/string record. No prefix is never
@@ -586,6 +602,17 @@ also pass `-DMDBXC_ALLOW_PRERELEASE=ON`.
   outside this model. No protocol encoding or external witness is selected.
 
 #### Which continuity evidence would be enough?
+
+For the separate [MXVO/1 experiment](https://github.com/LimiNode/mdbx-containers/pull/392),
+an independent authority retains the ordered bytes and durable receiver
+floors. A verified common prefix and the permitted read lag are separate
+conditions. A receipt belongs to a specific attempt and endpoint session.
+In the [handover exercise](https://github.com/LimiNode/mdbx-containers/pull/406),
+reconcile every acknowledged and outstanding commit, stop the old participants
+and revoke the old term before appointing another writer. Rebuild and verify
+the application off-line on new paths. Do not copy the witness or promote a
+file. An unreconciled asynchronous suffix is at risk; no automatic election
+or zero RPO is promised. These are not safeguards in the raw protocols.
 
 Keep the existing continuous-writer prerequisite while evaluating these
 alternatives. A changed epoch can **reject** a known replacement; a
