@@ -157,7 +157,7 @@ namespace storage_v1 {
     inline void check_name(MDBX_env* env, const std::string& name) {
         const auto key_limit = mdbx_env_get_maxkeysize_ex(env, MDBX_DB_DEFAULTS);
         const auto value_limit = mdbx_env_get_maxvalsize_ex(env, MDBX_DB_DEFAULTS);
-        require(!name.empty() && name.find('\0') == std::string::npos && !is_reserved_dbi_name(name) &&
+        require(valid_native_name(name) && !is_reserved_dbi_name(name) &&
                 name.size() <= UINT32_MAX && key_limit > 0 && value_limit >= 24 &&
                 name.size() <= static_cast<std::size_t>(key_limit) &&
                 name.size() <= static_cast<std::size_t>(value_limit - 24),

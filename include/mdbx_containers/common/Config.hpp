@@ -9,6 +9,14 @@
 
 namespace mdbxc {
 
+    namespace detail {
+        // Paths and named DBIs cross a zero-terminated native boundary.
+        // Keys and values use explicit lengths and are deliberately not checked here.
+        inline bool valid_native_name(const std::string& name) noexcept {
+            return !name.empty() && name.find('\0') == std::string::npos;
+        }
+    }
+
     /// Experimental MXCT v1 admission. Initialization is explicit and
     /// consumes one named DBI. Checked access currently requires exclusive
     /// ownership, supported single-value maps and no sync engine.
@@ -70,7 +78,9 @@ namespace mdbxc {
         bool read_only = false;
         bool readahead = true;                  ///< Whether to enable OS readahead for sequential access.
         bool no_subdir = true;                  ///< Whether to store the database in a single file instead of a directory.
-        bool sync_durable = true;               ///< Whether to enforce synchronous durable writes (MDBX_SYNC_DURABLE).
+        /// Require a non-relaxed native mode when opening for writes. False
+        /// allows joining a relaxed writer; it does not request weaker writes.
+        bool sync_durable = true;
         bool writemap_mode = false;             ///< Whether to map the database with MDBX_WRITEMAP for direct modification.
         bool relative_to_exe = false;           ///< Whether to resolve a relative path relative to the executable directory.
         /// Record built-in comparator provenance when ordinary wrappers or managed
@@ -81,21 +91,41 @@ namespace mdbxc {
         bool track_table_bindings = false;
         StorageMode storage_mode = StorageMode::Unchecked;
         
-        /// \brief Validate the MDBX configuration.
-        /// \return True if the configuration is valid, false otherwise.
-        bool validate() const {
-            const bool page_ok =
-                (page_size == 0) ||
-                (page_size >= 256 && page_size <= 65536 &&
-                 (page_size & (page_size - 1)) == 0);
-            const bool size_ok =
-                (size_lower <= size_now || size_now == -1) &&
-                (size_now <= size_upper || size_now == -1);
-            const bool readers_ok =
-                max_readers >= 0 &&
-                max_readers <= static_cast<int64_t>(std::numeric_limits<int>::max());
-            const bool dbs_ok = max_dbs >= 1;
-            return !pathname.empty() && page_ok && size_ok && readers_ok && dbs_ok;
+        /// \brief Check the same static preconditions used before a native open.
+        /// \return True for a valid request, not a guarantee of available files,
+        /// geometry, reader slots, named handles, format or effective flags.
+        /// \thread_safety Conditionally thread-safe: do not modify this object concurrently.
+        bool validate() const noexcept {
+            return validation_result() == MDBX_SUCCESS;
+        }
+
+    private:
+        friend class Connection;
+
+        // Both supported providers cap reader slots at 32767 (internal MDBX_READERS_LIMIT).
+        static unsigned reader_limit() noexcept {
+            return (std::numeric_limits<std::int16_t>::max)();
+        }
+
+        int validation_result() const noexcept {
+            if (storage_mode != StorageMode::Unchecked && storage_mode != StorageMode::Checked &&
+                (storage_mode != StorageMode::InitializeEmpty || read_only))
+                return MDBX_INCOMPATIBLE;
+            if (!detail::valid_native_name(pathname) || max_dbs < 1 || max_dbs > MDBX_MAX_DBI ||
+                max_readers < 0 || max_readers > reader_limit())
+                return MDBX_EINVAL;
+            if (page_size != 0 && (page_size < MDBX_MIN_PAGESIZE || page_size > MDBX_MAX_PAGESIZE ||
+                                   (page_size & (page_size - 1)) != 0))
+                return MDBX_EINVAL;
+            for (auto size : {size_lower, size_now, size_upper, growth_step, shrink_threshold}) {
+                if (size < -1 || size > (std::numeric_limits<std::intptr_t>::max)())
+                    return MDBX_EINVAL;
+            }
+            // -1 means keep/default independently for each component.
+            if ((size_now != -1 && size_lower > size_now) ||
+                (size_upper != -1 && (size_lower > size_upper || size_now > size_upper)))
+                return MDBX_EINVAL;
+            return MDBX_SUCCESS;
         }
     };
 
