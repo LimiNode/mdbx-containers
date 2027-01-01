@@ -314,6 +314,10 @@ incremental `BatchTooLarge` without any batches if the error itself fits.
 Isolate with `max_batches=1`, adjust compatible limits on both sides, or
 use a separately validated complete baseline. Do not retry unchanged
 indefinitely. Direct peers do not pass through the transport codec.
+Set `SyncWorkerOptions::permanent_failure_policy` to
+`SyncWorkerPermanentFailurePolicy::StopWorker` to stop the background loop
+in `Failed` on a non-retryable `BatchTooLarge`, even over HTTP 200. The
+default `KeepRetrying` backs off and retries.
 
 ### Empty Nodes And Admission
 

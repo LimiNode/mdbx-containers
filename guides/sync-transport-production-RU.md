@@ -87,8 +87,9 @@ Caller в этом случае увеличивает limit, уменьшает
 от слишком большой неделимой транзакции попробуйте `max_batches=1`.
 Лимиты клиента и сервера согласуйте явно: запрос их не согласовывает.
 
-`SyncWorkerPermanentFailurePolicy` относится только к classified transport
-failure из `SyncTransportRetryHint`. Sync-level `SyncResponseErrorCode`
+`SyncWorkerPermanentFailurePolicy` учитывает постоянный отказ транспорта
+из `SyncTransportRetryHint` и неповторяемую ошибку `BatchTooLarge`.
+Код ответа Sync (`SyncResponseErrorCode`)
 попадает в worker round result, stage event и status snapshot; retryability на
 этом уровне означает protocol recovery (например, повторный pull от persistent
 cursor после sequence gap), а не blind resend того же request.
@@ -114,7 +115,10 @@ retryable relative `Retry-After` временно заменяет exponential d
 Default unavailable hint означает, что peer не дал advice и caller использует
 свою fallback retry policy. `KeepRetrying` сохраняет normal worker backoff;
 `StopWorker` при classified permanent transport failure переводит background
-worker в `Failed` вместо следующего backoff.
+worker в `Failed` вместо следующего backoff. Эта же настройка останавливает
+его при неповторяемой ошибке `BatchTooLarge`, даже при HTTP 200 без подсказки
+транспорта. До перезапуска согласуйте лимиты. Остальные ошибки Sync сами по
+себе эту политику не активируют.
 
 ## Структурированное логирование
 

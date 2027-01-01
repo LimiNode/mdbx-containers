@@ -1793,6 +1793,53 @@ void test_worker_permanent_hint_can_stop_worker() {
     cleanup(path);
 }
 
+void test_worker_oversize_policy() {
+    using namespace mdbxc;
+    const std::string path = "test_worker_oversize_policy.mdbx";
+    cleanup(path);
+    auto conn = open_env(path);
+    sync::SyncEngine engine(conn);
+    engine.initialize_local_identity(make_node(0xB0), make_node(0xD0));
+    for (bool stop : {true, false}) {
+        for (bool retryable : {false, true}) {
+            // A successful HTTP/WS exchange carries no transport retry hint.
+            sync::PullResponse response;
+            response.ok = false;
+            response.error = "atomic batch exceeds the agreed profile";
+            response.error_code = sync::SyncResponseErrorCode::BatchTooLarge;
+            response.error_retryable = retryable;
+            FixedPeer peer(response);
+            RecordingWorkerObserver observer;
+            sync::SyncWorkerOptions options;
+            options.observer = &observer;
+            options.initial_backoff = options.max_backoff = std::chrono::milliseconds(10000);
+            if (stop) options.permanent_failure_policy = sync::SyncWorkerPermanentFailurePolicy::StopWorker;
+            sync::SyncWorker worker(engine, peer, options);
+            worker.start();
+            const bool terminal = stop && !retryable;
+            const auto deadline = std::chrono::milliseconds(3000);
+            if (terminal ? !worker.wait_until_state(sync::SyncWorkerState::Failed, deadline)
+                         : !observer.wait_for_backoffs(1u, deadline)) {
+                worker.stop();
+                throw std::runtime_error("unexpected BatchTooLarge retry decision");
+            }
+            const auto status = worker.status();
+            if (terminal) worker.join();
+            else worker.stop();
+            if (status.rounds_failed != 1u || !status.last_round_known ||
+                status.last_round.ok || status.last_round.retry_hint.available ||
+                status.last_round.sync_error_code != response.error_code ||
+                status.last_round.sync_error_retryable != retryable ||
+                status.backoff_active == terminal || observer.backoffs().empty() != terminal ||
+                !engine.applied_cursor().last_seq_by_origin.empty()) {
+                throw std::runtime_error("unexpected BatchTooLarge status or progress");
+            }
+        }
+    }
+    conn->disconnect();
+    cleanup(path);
+}
+
 void test_worker_observer_exception_does_not_fail_round() {
     using namespace mdbxc;
     const std::string path = "test_worker_observer_exception.mdbx";
@@ -3731,6 +3778,7 @@ int main() {
           &test_worker_permanent_hint_keeps_retrying_by_default },
         { "test_worker_permanent_hint_can_stop_worker",
           &test_worker_permanent_hint_can_stop_worker },
+        { "test_worker_oversize_policy", &test_worker_oversize_policy },
         { "test_worker_observer_exception_does_not_fail_round",
           &test_worker_observer_exception_does_not_fail_round },
         { "test_worker_stage_observer_exception_does_not_fail_round",

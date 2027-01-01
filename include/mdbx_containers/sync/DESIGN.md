@@ -2277,7 +2277,10 @@ overrides the current exponential delay for that backoff wait, capped by
 backoff loop. Applications that want a classified permanent transport failure
 to stop the background loop can set
 `SyncWorkerPermanentFailurePolicy::StopWorker`, which leaves the worker in
-`SyncWorkerState::Failed` instead of entering backoff.
+`SyncWorkerState::Failed` instead of entering backoff. The same policy also
+stops on a non-retryable `BatchTooLarge`, even without a transport hint:
+repeating the request cannot fix a limit mismatch. Other Sync response errors
+alone do not trigger this policy.
 
 `ChangeBatchCodec` already rejects `BATCH_COMPRESSED_ZSTD` at both
 encode and decode paths. Adding a real `zstd` backend is a codec
