@@ -90,4 +90,14 @@ if(TAG_ROOT OR TAG_NATIVE_INCLUDE OR TAG_NATIVE_LIBRARY)
         "$<TARGET_FILE:migration_writer>" "$<TARGET_FILE:migration_probe>"
         "$<TARGET_FILE:mdbxc_v101_export>" "$<TARGET_FILE:mdbxc_checked_import>")
     set_tests_properties(migration_v101 PROPERTIES TIMEOUT 180)
+
+    add_tag_executable(secondary_source secondary_source.cpp)
+    add_executable(secondary_target secondary_target.cpp)
+    target_link_libraries(secondary_target PRIVATE mdbx_containers::mdbx_containers)
+    target_compile_definitions(secondary_target PRIVATE MDBXC_SYNC_ENABLED=0)
+    set_target_properties(secondary_target PROPERTIES CXX_EXTENSIONS OFF CXX_STANDARD_REQUIRED ON)
+    add_test(NAME migration_secondary_index_v101 COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/secondary_test.py"
+        "$<TARGET_FILE:secondary_source>" "$<TARGET_FILE:secondary_target>")
+    set_tests_properties(migration_secondary_index_v101 PROPERTIES TIMEOUT 120)
 endif()
