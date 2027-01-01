@@ -86,6 +86,13 @@ and page budgets must have room for the new opaque strings; the default
 token limit is unchanged. Upgrading a receiver alone does not fix a legacy
 exporter that reuses its snapshot IDs.
 
+The source reserves a slot while preparing page zero for raw or logical-aware
+recovery. If the engine rejects that page (for example, `BatchTooLarge`), it
+releases the slot without issuing a session ID. Correct the cause and start
+again. A rejected continuation does not discard an issued session: retry
+with the same ID and token while the session is live. A lost successful
+response is not a rejection; starting again can consume another slot.
+
 ### Opt-in Persisted Complete-Import Resume
 
 `FullSnapshotImportOptions::persist_complete_staging=true` persists accepted
