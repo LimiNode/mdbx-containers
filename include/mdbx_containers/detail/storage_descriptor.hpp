@@ -3,7 +3,7 @@
 #define MDBX_CONTAINERS_HEADER_DETAIL_STORAGE_DESCRIPTOR_HPP_INCLUDED
 
 /// \file storage_descriptor.hpp
-/// \brief Internal MXFD v1 for built-in single-value maps. Never infers a format from rows.
+/// \brief Internal MXFD v1 for maps and singletons. Never infers a format from rows.
 
 #include <climits>
 #include <limits>
@@ -18,6 +18,7 @@ namespace storage_v1 {
 
     // The byte offsets, not any C++ struct layout, define the representation.
     enum Header { Version = 4, Kind, Flags, Comparator, Key = 8, Value = 14 };
+    enum : Byte { MapKind = 1, SingletonKind = 2 };
     enum Field { Codec, Revision, Bits, Width, Order, Transform };
     enum : Byte { Unsigned = 1, Signed, Boolean, CodeUnit, Floating, Octets };
     enum ByteOrder : Byte { NoOrder = 0, Little, Big };
@@ -64,7 +65,9 @@ namespace storage_v1 {
     inline bool valid(MappedBytes input) noexcept {
         const auto* data = input.data;
         if (!data || input.size != Descriptor{}.size() || std::memcmp(data, "MXFD", 4) != 0 ||
-            data[Version] != 1 || data[Kind] != 1) return false;
+            data[Version] != 1 || (data[Kind] != MapKind && data[Kind] != SingletonKind)) return false;
+        if (data[Kind] == SingletonKind &&
+            (data[Key + Codec] != Unsigned || data[Key + Bits] != 32)) return false;
         Byte host = NoOrder;
         if (!valid_field(data + Key, true, host) || !valid_field(data + Value, false, host)) return false;
         const bool integer = data[Key + Codec] != Octets && data[Key + Bits] != 128;
@@ -127,7 +130,7 @@ namespace storage_v1 {
     inline typename std::enable_if<!is_key_integral<T>::value && !std::is_same<T, float>::value &&
                                    !std::is_same<T, double>::value, bool>::type
     describe(Byte* field, bool) noexcept {
-        if (!std::is_same<T, std::string>::value) return false;
+        if (!std::is_same<T, std::string>::value && !is_key_byte_vector<T>::value) return false;
         field[Codec] = Octets;
         field[Revision] = 1;
         return true; // Other fields are zero in the candidate.
@@ -139,7 +142,7 @@ namespace storage_v1 {
     inline bool make(Descriptor& out) noexcept {
         if (CHAR_BIT != 8 || std::is_const<K>::value || std::is_volatile<K>::value ||
             std::is_const<V>::value || std::is_volatile<V>::value) return false;
-        Descriptor bytes = {{'M', 'X', 'F', 'D', 1, 1}};
+        Descriptor bytes = {{'M', 'X', 'F', 'D', 1, MapKind}};
         if (!describe<K>(bytes.data() + Key, true) || !describe<V>(bytes.data() + Value, false)) return false;
         const auto flags = get_mdbx_flags<K>();
         if (flags != MDBX_DB_DEFAULTS && flags != MDBX_INTEGERKEY) return false;

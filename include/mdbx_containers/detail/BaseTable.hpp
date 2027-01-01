@@ -194,10 +194,40 @@ namespace mdbxc {
 
     private:
         template<class, class, class> friend class KeyValueTable;
+        template<class> friend class ValueTable;
         template<class, class, class> friend class sync::VersionedKeyValueTable;
         friend class VectorStore;
         /// Internal construction during strict schema initialization.
         BaseTable() = default;
+
+        static void require_schema_transaction(const std::shared_ptr<Connection>& conn,
+                                               const Transaction& txn, bool create) {
+            if (!conn || !conn->owns_active_transaction(txn) || detail::bounded_read_in_progress() ||
+                txn.mode() != (create ? TransactionMode::WRITABLE : TransactionMode::READ_ONLY))
+                throw std::invalid_argument("Invalid transaction for table initialization");
+        }
+
+        // Only used on a private, provisional wrapper after guard validation.
+        // The create path validates the writer outside the abort-only region.
+        void prepare_schema_binding(std::shared_ptr<Connection> conn, const std::string& name,
+                                    MDBX_db_flags_t flags) {
+            if (name.empty() || name.find('\0') != std::string::npos || is_reserved_dbi_name(name))
+                throw std::invalid_argument("Invalid application table name");
+            m_connection = std::move(conn);
+            m_generation = m_connection->environment_generation();
+            m_name = name;
+            m_dbi_flags = flags;
+        }
+
+        void bind_catalog_table(const Transaction& txn, bool create, DescribeMap describe) {
+            detail::storage_v1::MapFormat format;
+            detail::storage_v1::require(m_connection->checked_storage() && describe(format),
+                                        "MXCT: unsupported table or codec");
+            const auto flags = static_cast<MDBX_db_flags_t>(m_dbi_flags);
+            m_association = m_connection->bind_checked_map(
+                m_name, txn, create ? flags | MDBX_CREATE : flags, format, create, m_dbi);
+            m_builtin_order = true;
+        }
 
     protected:
         // Never allow assignment through a public BaseTable& to change

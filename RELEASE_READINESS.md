@@ -56,7 +56,7 @@ of compatibility with v1.0.1. Historical milestone 1.0.2 is not a release.
   length but comparator-equal key can still abort in native `cursor_put`
   (Linux x86-64, 0.13.12 and 0.14.4). The wrapper does not change libmdbx.
 - **Admission.** MXFD describes types; the experimental MXCT catalog admits
-  only supported maps on an exclusive connection. The default is still
+  supported maps and singletons on an exclusive connection. The default is still
   `Unchecked`. A successful unchecked read is not migration evidence.
   Never retry a failed checked open as unchecked. Do not relabel an ambiguous
   old plain map as an application codec. See [checked maps](guides/table-api-guide.md#checked-map-setup).

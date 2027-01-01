@@ -37,6 +37,7 @@
         static KeyValueTable open_existing(std::shared_ptr<Connection> conn, const std::string& name,
                                            const Transaction& reader) {
             KeyValueTable table;
+            require_schema_transaction(conn, reader, false);
             table.open_strict(std::move(conn), name, reader, false);
             return table;
         }
@@ -57,9 +58,7 @@
         static void create_only(std::shared_ptr<Connection> conn, const std::string& name,
                                 Transaction& writer, std::initializer_list<value_type> initial = {}) {
             KeyValueTable table;
-            if (!conn || !conn->owns_active_transaction(writer) ||
-                writer.mode() != TransactionMode::WRITABLE || detail::bounded_read_in_progress())
-                throw std::invalid_argument("Active local writer required for schema creation");
+            require_schema_transaction(conn, writer, true);
             try {
                 table.open_strict(std::move(conn), name, writer, true);
                 for (const auto& entry : initial) {
@@ -237,23 +236,11 @@
 
         void open_strict(std::shared_ptr<Connection> conn, const std::string& name,
                          const Transaction& txn, bool create) {
-            if (!conn || !conn->owns_active_transaction(txn) || detail::bounded_read_in_progress() ||
-                txn.mode() != (create ? TransactionMode::WRITABLE : TransactionMode::READ_ONLY))
-                throw std::invalid_argument("Invalid transaction for table initialization");
-            if (name.empty() || name.find('\0') != std::string::npos || is_reserved_dbi_name(name))
-                throw std::invalid_argument("Invalid application table name");
-            m_connection = std::move(conn);
-            m_generation = m_connection->environment_generation();
-            m_name = name;
             const auto flags = get_mdbx_flags<KeyT>();
-            m_dbi_flags = flags;
+            prepare_schema_binding(std::move(conn), name, flags);
             using Expected = detail::storage_v1::MapExpectation<Options>;
             if (m_connection->checked_storage()) {
-                detail::storage_v1::MapFormat format;
-                detail::storage_v1::require(Expected::template describe<KeyT, ValueT>(format),
-                                            "MXCT: unsupported key/value codec");
-                m_association = m_connection->bind_checked_map(
-                    name, txn, create ? flags | MDBX_CREATE : flags, format, create, m_dbi);
+                bind_catalog_table(txn, create, &Expected::template describe<KeyT, ValueT>);
             } else {
                 detail::storage_v1::require(!Expected::requires_checked, "MXCT: codec contract needs checked storage");
                 open_unchecked_strict(name, txn, create, flags);

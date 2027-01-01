@@ -27,20 +27,26 @@ permission to create missing tables.
 ```cpp
 mdbxc::Config cfg;
 cfg.pathname = "new-checked.mdbx";
-cfg.max_dbs = 4;  // includes one private catalog
+cfg.max_dbs = 3;  // two application DBIs and one private catalog
 cfg.storage_mode = mdbxc::StorageMode::InitializeEmpty;
-using Map = mdbxc::KeyValueTable<std::int32_t, std::uint32_t>;
+using Profiles = mdbxc::KeyValueTable<std::string, std::vector<std::uint8_t>>;
+using State = mdbxc::ValueTable<std::uint32_t>;
 {
     auto conn = mdbxc::Connection::create(cfg);
     auto txn = conn->transaction();
-    Map::create_only(conn, "rows", txn, {{1, 2}});
+    Profiles::create_only(conn, "profiles", txn, {{"first", {0, 0xff}}});
+    State::create_only(conn, "version", txn, 1u);
     txn.commit();
 }
 cfg.storage_mode = mdbxc::StorageMode::Checked;
 cfg.read_only = true;
 auto reader = mdbxc::Connection::create(cfg);
 auto read = reader->transaction(mdbxc::TransactionMode::READ_ONLY);
-auto rows = Map::open_existing(reader, "rows", read);
+auto rows = Profiles::open_existing(reader, "profiles", read);
+auto version = State::open_existing(reader, "version", read);
+const auto inventory = reader->inspect_checked_inventory(read);
+if (inventory.user_maps != 2 || inventory.internal_dbis != 1 || version.get(read) != 1u)
+    throw std::runtime_error("Unexpected schema");
 read.commit();
 ```
 
@@ -68,19 +74,29 @@ The lock file can change even on a read-only open. Use a separate offline
 copy for recovery; a writable native open is not a forensic reader.
 
 Checked connections require exclusive ownership and the private inventory.
-Only built-in MXFD map profiles and explicitly pre-encoded string maps
-(`EncodedMapOptions<High, Low, Revision>`) are admitted. The latter declare
-an application-owned byte contract, not an automatic conversion. Unknown
-formats, unmanaged transactions, Sync and other table families are refused.
+Supported MXFD maps and singletons each count as one `user_maps` entry,
+even when empty. Check names, kinds, profiles and application invariants
+in the same reader: counting DBIs cannot identify a schema. If creation
+fails, roll back the entire writer. A catalog without the expected schema
+is not an invitation to fill in missing pieces. Unknown formats, unmanaged
+transactions, Sync and other table families are refused.
 Do not use native handles to modify the inventory, replace DBIs or change
 comparators. Assignment through `BaseTable&` is no longer public; assign
 like-typed maps instead. Rebuild consumers.
+
+Strings and default-allocator vectors of `char`, `unsigned char`, `uint8_t`
+or (C++17) `std::byte` represent the same raw octets. Embedded zeros are
+data, not terminators. This profile does not validate any nested payload.
+For an application-specific byte grammar, encode both keys and values
+before calling the map. Use one fixed application key in such a map for a
+custom singleton: `ValueTable` itself has no application codec parameter.
+Never infer the grammar of an old record from its length or its DBI flags.
 
 Name an application codec with `using Format = mdbxc::EncodedMapOptions<11, 22, 1>;`
 (choose your own stable ID and revision). `const`, `volatile` and their
 combination denote the same contract, including `decltype` of a constexpr
 object. Do not derive from this final type or pass a reference as the map
-policy. Plain string maps and other IDs or revisions cannot open its DBI.
+policy. Plain octet maps and other IDs or revisions cannot open its DBI.
 
 Earlier experimental builds could record a qualified or derived codec as
 plain strings. That catalog entry cannot distinguish such bytes from a real
@@ -300,7 +316,8 @@ reader.commit();
   the race, end the failed writer first. Verify all required tables and
   application metadata in one snapshot before serving requests. An attach
   failure cannot undo an earlier commit and is not permission to recreate.
-- **Scope:** these are map-specific factories, not `BaseTable` methods.
+- **Scope:** these are table-specific factories, not `BaseTable` methods.
+  The analogous `ValueTable` factories require Checked storage.
   The example uses an application map, not the tagged `MetadataTable`
   format. Already-open tables, including `MetadataTable`, can share a
   writer for updates without these factories. For replicas, see “Atomic setup
@@ -726,10 +743,12 @@ Read/meta methods:
 Restrictions and common mistakes:
 
 - `count()` is logical and returns `0` or `1`.
-- The singleton invariant is guaranteed only when using `ValueTable`; opening
-  the same DBI through another table type can intentionally add extra rows.
-- Use `clear()` if you need to remove extra physical rows from a DBI that was
-  previously misused through another table type.
+- In Checked storage the singleton has its own kind, not the profile of a
+  general map with a `uint32_t` key. Binding requires either an empty DBI or
+  exactly the zero key. Older readers unaware of this kind reject it.
+- In Unchecked storage other wrappers could add extra rows. Do not clear an
+  unfamiliar DBI to repair it: `clear()` deletes **all** its physical rows.
+  Identify the old layout on an offline copy and migrate into a new store.
 
 Use it for:
 
