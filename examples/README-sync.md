@@ -367,15 +367,29 @@ guard, paginated pulls, and worker observer callbacks over
 `mdbxc::sync::simple_web::HttpSyncClient` and
 `mdbxc::sync::simple_web::HttpSyncListener`.
 
-`sync_18_http_node_fleet.cpp` runs several copies of the same executable through
-tiny-process-library. This is the process-level raw HTTP smoke path used by the
-CI `HTTP node fleet smoke` job. Each child process owns its own MDBX environment,
-ready
-Simple-Web HTTP listener/client, sync engine, capture sink, and application
-loop; the parent process only starts nodes and sends `pause` / `stop` commands
-through stdin. The `master-replica` mode shows one active writer and one passive
-receiver. The `mesh` mode lets both nodes write locally while each node pulls
-from the other over HTTP.
+`sync_18_http_node_fleet.cpp` starts two real Simple-Web HTTP processes
+with separate MDBX environments. In `master-replica` only A writes.
+In `mesh` both nodes write: the high 32 bits of each event key identify
+the owner and each writer has its own durable counter. Every fourth
+transaction also removes an earlier event. This is application-level
+partitioning, not conflict resolution between writers of the same key.
+
+The supervisor owns only its new temporary directory. After `pause` it
+waits up to ten seconds for both peers to report matching positions, stops
+them, reopens both files read-only, and checks events, live IDs, deletes,
+counters and durable progress against the schedule. A missing peer or a
+mismatch fails the run. Use the trusted loopback examples only. Run
+`sync_18_http_node_fleet restart 2` to interrupt B after a committed
+prefix, verify its saved position and resume while A keeps writing.
+This tests process interruption, not power loss or automatic promotion.
+
+In manual `node` mode, `fresh_db=1` creates an unused file from a newly
+initialized empty schema, without overwriting an existing file.
+`fresh_db=0` requires the matching node, database and v2 demo tables.
+Do not pass unrelated or older databases. Keep the path private and
+stable during setup. Neither `stop` nor EOF removes the file. The caller
+owns it, including after errors. No recent peer contact gives a nonzero
+exit status even if local shutdown succeeds.
 
 `sync_19_kurlyk_http_client.cpp` keeps the server side on the ready
 Simple-Web HTTP listener and swaps the client-side backend to
