@@ -57,6 +57,7 @@ function(render source channel destination)
         set(blob "https://github.com/LimiNode/mdbx-containers/blob/${DEV_SHA}")
         foreach(lang IN ITEMS "" "-RU")
             foreach(page IN ITEMS "guides/numeric-key-compatibility${lang}.md"
+                                  "include/mdbx_containers/sync/verified.hpp"
                                   "examples/sync_24_verified/README${lang}.md")
                 if(NOT EXISTS "${stage}/${page}")
                     continue()

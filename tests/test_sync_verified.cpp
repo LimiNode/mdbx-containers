@@ -1,4 +1,6 @@
 #include <mdbx_containers/sync/verified.hpp>
+#include <mdbx_containers/sync/logical.hpp>
+#include <mdbx_containers/common/backup.hpp>
 #include "test_assert.hpp"
 
 #include <algorithm>

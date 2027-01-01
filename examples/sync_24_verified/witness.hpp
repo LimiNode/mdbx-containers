@@ -3,6 +3,7 @@
 #define MDBX_CONTAINERS_HEADER_EXAMPLES_SYNC_24_VERIFIED_WITNESS_HPP_INCLUDED
 
 #include <mdbx_containers/sync/verified.hpp>
+#include <mdbx_containers/sync/protocol.hpp>
 
 #include <cerrno>
 #include <fcntl.h>
@@ -10,6 +11,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <system_error>
+#include <thread>
 
 // POSIX, one trusted local host, private directory. This is intentionally
 // outside the MDBX files. Do not copy it with a node, expose it to peers,
