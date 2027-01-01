@@ -94,7 +94,15 @@ namespace verified {
             return out;
         }
 
-        Message send(Peer& peer) const {
+        /// \brief Sends one request, accepting only a successful matching reply.
+        /// \param peer Authenticated transport for this route.
+        /// \return Session-bound response with a valid position.
+        Message send(Peer& peer) const { return checked_reply(peer, false); }
+
+    private:
+        friend class Node;
+        // Only Node can independently verify a non-publishing Finish receipt.
+        Message checked_reply(Peer& peer, bool progress) const {
             Bytes bytes;
             const auto request = encode();
             try {
@@ -115,7 +123,8 @@ namespace verified {
                     !is_zero_sync_id(ack.target_session) &&
                     (is_zero_sync_id(target_session) || ack.target_session == target_session),
                     Status::Unverified, "MXVO foreign or stale response");
-            if (ack.status != Status::Complete)
+            if (ack.status != Status::Complete &&
+                !(progress && op == Op::Finish && ack.status == Status::CatchingUp && ack.body.empty()))
                 throw Error(ack.status, std::string(ack.body.begin(), ack.body.end()));
             require(ack.through <= cut && (op == Op::Hello || ack.through == position),
                     Status::Unverified, "MXVO unproven acknowledgement");

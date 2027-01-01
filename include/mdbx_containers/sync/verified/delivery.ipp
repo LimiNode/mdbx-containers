@@ -197,15 +197,26 @@
             if (end == packet.cut) {
                 packet.op = Op::Finish;
                 packet.body.clear();
-                packet.send(peer);
+                const auto reply = packet.checked_reply(peer, true);
                 const auto term = fence();
                 check_peer(packet, *term);
                 require(Clock::now() - route.started < m_limits.ttl,
                         Status::Revalidate, "MXVO publication expired");
-                require(term->matches(receiver, packet.attempt, end, true),
-                        Status::Unverified, "missing receiver publication");
-                if (term->tail() == end && term->floor(receiver) == end)
-                    result.status = Status::Complete;
+                const bool published = reply.status == Status::Complete;
+                require(term->matches(receiver, packet.attempt, end, published),
+                        Status::Unverified, "missing receiver receipt");
+                if (published) {
+                    require(term->floor(receiver) == end, Status::Unverified, "missing publication floor");
+                    if (term->tail() == end) result.status = Status::Complete;
+                } else {
+                    // A growing tail changes freshness, not the proof. A
+                    // transport error, forged echo, stale lease or uncommitted
+                    // witness intent must still invalidate the route.
+                    require(term->tail() > end && term->floor(receiver) <= end,
+                            Status::Unverified, "inconsistent catch-up receipt");
+                    auto txn = m_conn->transaction(TransactionMode::READ_ONLY);
+                    check_tail(txn.handle(), *term);
+                }
             }
             route.verified = true;
             route.through = end;
@@ -268,8 +279,14 @@
                 if (packet.op == Op::Finish) {
                     require(packet.position == m_cut && packet.position == m_through,
                             Status::Unverified, "incomplete stream");
-                    require(term.tail() == m_cut, Status::CatchingUp,
-                            "new writes after cut; catch up before publication");
+                    // The initial check proved tail >= cut under this lease.
+                    // Echo only verified progress; never advance the publication
+                    // floor when the local freshness policy forbids a read.
+                    if (term.tail() - m_cut > m_limits.max_lag) {
+                        m_ready = false;
+                        ack.status = Status::CatchingUp;
+                        return;
+                    }
                     require(m_finished || term.floor(m_local) != 0 ||
                             (m_reopened && m_at_open == m_through),
                             Status::Reopen, "reopen staged target before first publication");
