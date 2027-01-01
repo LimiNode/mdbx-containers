@@ -44,6 +44,13 @@ of compatibility with v1.0.1. Historical milestone 1.0.2 is not a release.
    installed consumers and supported libmdbx versions on the documented
    platforms. Record versions, commands, logs and failures, not just
    workflow colors. Run post-merge CI on the integrated revision too.
+6. Resolve native concurrency findings separately. An instrumented C++
+   pass with an uninstrumented provider is not a native TSan pass. Retain
+   the pure-C parallel DBI-open control and the independent single-writer,
+   multiple-reader snapshot check. Record the OS, filesystem, native flags
+   and per-run exit codes. A timeout is inconclusive; a clean check after
+   shutdown does not dismiss a live read failure. Do not approve the affected
+   profile on the strength of other platforms or a sanitizer suppression.
 
 ### Qualification boundaries
 
@@ -68,6 +75,11 @@ of compatibility with v1.0.1. Historical milestone 1.0.2 is not a release.
   successful transport, an empty queue nor matching identities prove an
   uninterrupted history. Follow the [recovery procedure](docs/sync-recovery.md)
   before serving reads. Do not automatically promote a restored copy.
+  Complete raw bootstrap requires an authorized source, known compatible
+  codecs and a continuous history. A confirmed cut alone is not a freshness
+  policy. The [MXVO experiment](examples/sync_24_verified/README.md) instead
+  uses a separate authority and requires external fencing. Reconcile any
+  outstanding asynchronous suffix or stop before switching writers.
 
 ## Documentation publication
 
