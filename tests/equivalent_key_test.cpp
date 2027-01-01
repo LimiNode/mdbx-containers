@@ -50,11 +50,38 @@ void expect(Map& map, const std::string& key, const std::string& value) {
     MDBXC_TEST_ASSERT(rows.size() == 1 && rows.begin()->first == key && rows.begin()->second == value);
 }
 
+// All stored keys start with 'l'. The comparator makes "lz" and "la"
+// equivalent despite their byte order. Exercise each lookup as the first
+// access to its DBI, with both a borrowed handle and a managed transaction.
+template<class Table>
+void range_metadata(const Table& table, std::size_t rows) {
+    for (auto mode : {mdbxc::TransactionMode::READ_ONLY, mdbxc::TransactionMode::WRITABLE}) {
+        {
+            auto txn = table.connection()->transaction(mode);
+            MDBXC_TEST_ASSERT(table.contains_range("lz", "la", txn));
+            MDBXC_TEST_ASSERT(!table.contains_range("m", "a", txn.handle()));
+            MDBXC_TEST_ASSERT(!table.contains_range("a", "k", txn));
+            MDBXC_TEST_ASSERT(!table.contains_range("m", "z", txn));
+            txn.rollback();
+        }
+        {
+            auto txn = table.connection()->transaction(mode);
+            MDBXC_TEST_ASSERT(table.count_range("lz", "la", txn.handle()) == rows);
+            MDBXC_TEST_ASSERT(table.count_range("a", "l", txn) == rows);
+            MDBXC_TEST_ASSERT(table.count_range("m", "a", txn) == 0);
+            MDBXC_TEST_ASSERT(table.count_range("a", "k", txn) == 0);
+            MDBXC_TEST_ASSERT(table.count_range("m", "z", txn) == 0);
+            txn.rollback();
+        }
+    }
+}
+
 void local(const std::string& path, bool tracked) {
     const auto conn = open(path, tracked);
     Map map(conn, "rows", MDBX_DB_DEFAULTS);
     const std::string original("long-key\0with-binary-data", 25);
     MDBXC_TEST_ASSERT(map.insert(original, "old"));
+    range_metadata(map, 1);
     MDBXC_TEST_ASSERT(!map.insert("l", "dup"));
     map.insert_or_assign("l", "new");
     expect(map, original, "new");
@@ -84,6 +111,9 @@ void local(const std::string& path, bool tracked) {
 }
 
 void families(const std::string& path, bool tracked) {
+    mdbxc::KeyTable<std::string> keys(open(path + "-keys", tracked), "rows");
+    MDBXC_TEST_ASSERT(keys.insert("long"));
+    range_metadata(keys, 1);
     mdbxc::AnyValueTable<std::string> any(open(path + "-any", tracked), "rows");
     any.set("long", 1);
     any.set("l", 2);
@@ -96,6 +126,7 @@ void families(const std::string& path, bool tracked) {
     multi.insert("long", "a");
     multi.insert("l", "b");
     MDBXC_TEST_ASSERT(multi.count("long") == 2);
+    range_metadata(multi, 2);
     mdbxc::KeyOrderedMultiValueTable<std::string, std::string> ordered(
         open(path + "-ordered", tracked, false, true), "rows");
     ordered.append("long", "a");

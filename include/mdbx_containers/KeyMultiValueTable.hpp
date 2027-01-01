@@ -14,6 +14,7 @@
 /// or missing records.
 
 #include "common.hpp"
+#include "detail/KeyRange.hpp"
 #include <limits>
 #include <map>
 
@@ -744,7 +745,7 @@ namespace mdbxc {
                             MDBX_txn* txn = nullptr) const {
             bool result = false;
             with_transaction([this, &from_key, &to_key, &result](MDBX_txn* t) {
-                result = db_contains_range(from_key, to_key, t);
+                result = detail::contains_key_range<Options::safe_integer_key>(t, m_dbi, from_key, to_key);
             }, TransactionMode::READ_ONLY, txn);
             return result;
         }
@@ -770,7 +771,8 @@ namespace mdbxc {
                                 MDBX_txn* txn = nullptr) const {
             std::size_t result = 0;
             with_transaction([this, &from_key, &to_key, &result](MDBX_txn* t) {
-                result = db_count_range(from_key, to_key, t);
+                result = detail::count_key_range<Options::safe_integer_key>(
+                    t, m_dbi, from_key, to_key, "Failed to count multi-value range");
             }, TransactionMode::READ_ONLY, txn);
             return result;
         }
@@ -1679,53 +1681,6 @@ namespace mdbxc {
             if (!stopped_by_limit && !stopped_by_lower_bound && rc != MDBX_NOTFOUND) {
                 check_mdbx(rc, "Failed to iterate reverse multi-value range");
             }
-        }
-
-        bool db_contains_range(const KeyT& from_key, const KeyT& to_key, MDBX_txn* txn) const {
-            SerializeScratch sc_from_key;
-            SerializeScratch sc_to_key;
-            MDBX_val db_from_key = serialize_key<Options::safe_integer_key>(from_key, sc_from_key);
-            MDBX_val db_to_key = serialize_key<Options::safe_integer_key>(to_key, sc_to_key);
-
-            CursorGuard cursor;
-            check_mdbx(mdbx_cursor_open(txn, m_dbi, cursor.out()), "Failed to open MDBX cursor");
-            if (mdbx_cmp(txn, m_dbi, &db_from_key, &db_to_key) > 0) return false;
-
-            MDBX_val db_key = db_from_key;
-            MDBX_val db_val;
-            int rc = mdbx_cursor_get(cursor.get(), &db_key, &db_val, MDBX_SET_RANGE);
-            if (rc == MDBX_NOTFOUND) return false;
-            check_mdbx(rc, "Failed to seek range for contains");
-            return mdbx_cmp(txn, m_dbi, &db_key, &db_to_key) <= 0;
-        }
-
-        std::size_t db_count_range(const KeyT& from_key, const KeyT& to_key, MDBX_txn* txn) const {
-            SerializeScratch sc_from_key;
-            SerializeScratch sc_to_key;
-            MDBX_val db_from_key = serialize_key<Options::safe_integer_key>(from_key, sc_from_key);
-            MDBX_val db_to_key = serialize_key<Options::safe_integer_key>(to_key, sc_to_key);
-
-            CursorGuard cursor;
-            check_mdbx(mdbx_cursor_open(txn, m_dbi, cursor.out()), "Failed to open MDBX cursor");
-            if (mdbx_cmp(txn, m_dbi, &db_from_key, &db_to_key) > 0) return 0;
-
-            MDBX_val db_key = db_from_key;
-            MDBX_val db_val;
-            std::size_t count = 0;
-            bool stopped_by_upper_bound = false;
-            int rc = mdbx_cursor_get(cursor.get(), &db_key, &db_val, MDBX_SET_RANGE);
-            while (rc == MDBX_SUCCESS) {
-                if (mdbx_cmp(txn, m_dbi, &db_key, &db_to_key) > 0) {
-                    stopped_by_upper_bound = true;
-                    break;
-                }
-                ++count;
-                rc = mdbx_cursor_get(cursor.get(), &db_key, &db_val, MDBX_NEXT);
-            }
-            if (!stopped_by_upper_bound && rc != MDBX_NOTFOUND) {
-                check_mdbx(rc, "Failed to count multi-value range");
-            }
-            return count;
         }
 
         std::size_t db_erase_range(const KeyT& from_key, const KeyT& to_key, MDBX_txn* txn) const {
