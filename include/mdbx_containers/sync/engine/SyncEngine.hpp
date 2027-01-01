@@ -122,6 +122,20 @@ namespace sync {
     namespace detail { class SnapshotReply; }
 
     /// \brief Pull/push/apply coordinator bound to a single \c Connection.
+    /// \details Initialise identity before starting the transport. The engine
+    /// keeps the connection alive, not necessarily connected. Stop workers and
+    /// drain requests before detaching adapters or closing the environment.
+    /// Before an engine-owned transaction starts, finish any transaction on
+    /// this connection in the calling thread. Native transaction arguments
+    /// are borrowed for one call;
+    /// use a live transaction of this environment, keep its owner alive, and
+    /// roll back a supplied writer on failure. Admission and storage errors can
+    /// propagate even from APIs returning protocol results.
+    /// A cursor or delivery ACK records progress on one history. Neither proves
+    /// shared history, freshness or readiness for failover. Establish a common
+    /// baseline, verify continuity and check lag before declaring a replica Ready.
+    /// \thread_safety Do not register adapters, reconfigure or tear down the
+    /// engine during use. Do not share a transaction between threads.
     class SyncEngine : public ILogicalDeliveryOutbox {
         friend class detail::SnapshotReply;
         friend class SyncWorker;
@@ -278,6 +292,8 @@ namespace sync {
         /// \param policy Raw apply policy (default: \c ConflictPolicy::Reject).
         /// \param full_snapshot_options Source scope and resource limits for
         ///        explicit snapshot export. The default does not enable export.
+        /// \throws std::invalid_argument For a null connection or invalid export options.
+        /// \throws MdbxException If the connection uses checked storage.
         explicit SyncEngine(std::shared_ptr<Connection> conn,
                             ConflictPolicy policy = ConflictPolicy::Reject,
                             const FullSnapshotExportOptions&
@@ -294,9 +310,11 @@ namespace sync {
         }
 
         /// \brief Initialises the local \c node_id and \c db_uuid.
-        /// \details Throws when already initialised with different values.
         /// \param node_id Stable 16-byte identifier for this node.
         /// \param db_uuid Stable 16-byte identifier for the replicated database.
+        /// \throws std::logic_error If either stored nonzero identifier differs.
+        /// \note Assign distinct node identities to independent writers. Reusing an
+        /// identity on a restored copy does not verify its history.
         void initialize_local_identity(const NodeId& node_id,
                                       const NodeId& db_uuid) {
             auto txn = m_conn->transaction(TransactionMode::WRITABLE);
@@ -323,6 +341,7 @@ namespace sync {
         }
 
         /// \brief Returns the local \c node_id.
+        /// \return Stored node identifier, or zero when unset in the metadata store.
         NodeId local_node_id() const {
             auto txn = m_conn->transaction(TransactionMode::READ_ONLY);
             MetaStore meta(m_conn->env_handle());
@@ -331,6 +350,7 @@ namespace sync {
         }
 
         /// \brief Returns the database \c db_uuid.
+        /// \return Stored database identifier, or zero when unset in the metadata store.
         NodeId db_uuid() const {
             auto txn = m_conn->transaction(TransactionMode::READ_ONLY);
             return read_db_uuid(txn.handle());
@@ -343,6 +363,9 @@ namespace sync {
         /// table writes require a \c ThreadLocalChangeAccumulator (or another
         /// sink that explicitly supports selective scope capture); a
         /// non-designated origin fails closed before commit.
+        /// \throws std::invalid_argument For malformed descriptors or unsupported flags.
+        /// \throws std::logic_error For incompatible DBI ownership, layout, or a new
+        /// writer scope requiring an existing-data baseline.
         void register_selective_replication_scope(
                 const SelectiveReplicationDescriptor& descriptor) {
             SelectiveReplicationStore::validate_descriptor_for_registration(
@@ -399,12 +422,17 @@ namespace sync {
         }
 
         /// \brief Returns the conflict resolution policy.
+        /// \return The raw policy selected at construction.
         ConflictPolicy policy() const noexcept { return m_policy; }
 
-        /// \brief Replaces the explicit source manifest used for full snapshots.
-        /// \details An empty manifest disables source export. Reconfiguration
-        /// invalidates all in-memory snapshot sessions, so callers must not
-        /// change it while an export is in progress.
+        /// \brief Configures full snapshot export on the source.
+        /// \details An empty manifest disables only \c ManifestOnly export.
+        /// \c CompleteUserDatabase enumerates named user DBIs and requires an empty
+        /// configured manifest. Reconfiguration invalidates all in-memory sessions;
+        /// do not change options while an export is in progress.
+        /// \param options New scope, manifest and session limits.
+        /// \throws std::invalid_argument For incompatible scope and manifest, invalid
+        /// entries or invalid limits on an enabled export.
         void set_full_snapshot_export_options(
                 const FullSnapshotExportOptions& options) {
             validate_full_snapshot_export_options(options);
@@ -418,6 +446,8 @@ namespace sync {
         /// Disabling durable staging also abandons any persisted import.
         /// A newly constructed engine keeps a pre-existing durable session so
         /// the caller can enable the same option before asking for its resume.
+        /// \param options New staging limits and complete raw import persistence policy.
+        /// \throws std::invalid_argument If either staging limit is zero.
         void set_full_snapshot_import_options(
                 const FullSnapshotImportOptions& options) {
             validate_full_snapshot_import_options(options);
@@ -438,6 +468,7 @@ namespace sync {
         /// \details No user-DBI mutation has occurred before a snapshot final
         /// page, so this is safe after cancellation, transport failure, or a
         /// worker restart. It never alters durable replication metadata.
+        /// \throws MdbxException On a storage failure clearing durable staging.
         void discard_full_snapshot_import() {
             std::lock_guard<std::mutex> lock(m_full_snapshot_import_mutex);
             m_full_snapshot_import_session.reset();
@@ -448,6 +479,8 @@ namespace sync {
         /// \details A returned continuation is valid only while the source
         /// retains its snapshot session. Call \c discard_full_snapshot_import()
         /// before starting a new session after the source expires it.
+        /// \return Owned progress with availability set only for a resumable raw
+        /// complete import. Logical recovery cannot resume through this API.
         FullSnapshotImportResume full_snapshot_import_resume() {
             std::lock_guard<std::mutex> lock(m_full_snapshot_import_mutex);
             FullSnapshotImportResume out;
@@ -528,6 +561,11 @@ namespace sync {
         /// user-DBI replacement and logical schema/replay/order state commit in
         /// the same MDBX transaction; malformed metadata therefore leaves the
         /// destination unchanged.
+        /// \param chunk Next logical recovery page, starting with page zero.
+        /// \param baseline Borrowed baseline, required on the final page and absent otherwise.
+        /// \return Staging progress or completion after commit. Staging is in memory.
+        /// \throws std::invalid_argument If the baseline accompanies the wrong page or is missing.
+        /// \throws std::logic_error For an incompatible session or non-fresh target.
         FullSnapshotImportResult apply_logical_recovery_chunk(
                 const FullSnapshotChunk& chunk,
                 const LogicalRecoveryBaseline* baseline = nullptr) {
@@ -563,6 +601,9 @@ namespace sync {
         /// \details This does not alter raw \c handle_pull semantics. It is a
         /// distinct API so only a peer that opted into logical recovery can
         /// receive a CompleteUserDatabase baseline from a logical source.
+        /// \param request Database and requester identities, continuation and page limits.
+        /// \param cancel_token Optional borrowed cancellation signal for this call.
+        /// \return Owned page with baseline only on final success, or a protocol error.
         LogicalRecoveryResponse handle_logical_recovery(
                 const LogicalRecoveryRequest& request,
                 const CancellationToken* cancel_token = nullptr) {
@@ -639,6 +680,10 @@ namespace sync {
         /// the schema registry update atomically. Direct
         /// \c SchemaRegistryStore usage remains available for tests,
         /// migrations, and repair utilities that already own a transaction.
+        /// \param schema_id Stable logical table identifier.
+        /// \param record Expected persistent schema marker.
+        /// \throws std::invalid_argument If the identifier or marker is malformed.
+        /// \throws std::runtime_error If an existing marker differs.
         void register_logical_schema(const std::string& schema_id,
                                      const LogicalSchemaRecord& record) {
             auto txn = m_conn->transaction(TransactionMode::WRITABLE);
@@ -655,6 +700,10 @@ namespace sync {
         /// persistent marker belong to one transaction. Existing markers only
         /// verify their storage, so an apply path never treats missing
         /// auxiliary state as empty.
+        /// \param adapter Borrowed storage implementation; this does not register it for apply.
+        /// \param record Persistent marker for the adapter's kind and version.
+        /// \throws std::invalid_argument If the schema reference is incomplete or incompatible.
+        /// \throws std::runtime_error If the stored marker fails verification.
         void initialize_logical_adapter_schema(
                 const ILogicalTableAdapter& adapter,
                 const LogicalSchemaRecord& record) {
@@ -695,6 +744,13 @@ namespace sync {
         /// \c materialize_logical_journal().
         /// \note The connection owns the installed typed capture object; the
         /// adapter itself is used only while creating that object.
+        /// The binding commits before attachment; an attachment error does not undo it.
+        /// \tparam KeyMultiValueAdapterT Typed adapter supporting automatic capture.
+        /// \param adapter Borrowed schema-v3 adapter for the primary DBI.
+        /// \param destination Logical database for journal entries.
+        /// \param record Persistent marker matching this adapter.
+        /// \throws std::invalid_argument For the wrong schema kind or version.
+        /// \throws std::runtime_error If marker verification fails.
         template<class KeyMultiValueAdapterT>
         void bind_key_multi_value_logical_capture(
                 const KeyMultiValueAdapterT& adapter,
@@ -741,6 +797,13 @@ namespace sync {
         /// are journaled without selecting a receiver. The persistent marker
         /// must designate this local node as the ordered authoritative origin;
         /// destructive operations remain unavailable on the bound DBI.
+        /// The binding commits before the connection takes ownership of the capture.
+        /// \tparam KeyOrderedMultiValueAdapterT Ordered adapter supporting automatic capture.
+        /// \param adapter Borrowed schema-v1 adapter for the primary DBI.
+        /// \param destination Logical database for journal entries.
+        /// \param record Persistent marker naming the authoritative origin.
+        /// \throws std::invalid_argument For the wrong schema kind or version.
+        /// \throws std::runtime_error If marker or origin verification fails.
         template<class KeyOrderedMultiValueAdapterT>
         void bind_key_ordered_multi_value_logical_capture(
                 const KeyOrderedMultiValueAdapterT& adapter,
@@ -787,6 +850,10 @@ namespace sync {
         /// not migrate user table contents or changelog data. The current
         /// marker must match \p expected_existing exactly unless it already
         /// equals \p replacement, making retries idempotent.
+        /// \param schema_id Existing logical table identifier.
+        /// \param expected_existing Marker required before migration.
+        /// \param replacement Desired marker after migration.
+        /// \throws std::runtime_error If the current marker is missing or matches neither record.
         void migrate_logical_schema(
                 const std::string& schema_id,
                 const LogicalSchemaRecord& expected_existing,
@@ -802,26 +869,33 @@ namespace sync {
         /// \brief Registers a logical table adapter for engine-owned apply.
         /// \details Registration is a lifecycle operation and is not
         /// synchronized with concurrent \c apply_logical_changes() calls.
+        /// \param adapter Borrowed adapter. Keep it alive until unregistered or engine
+        /// destruction and until all calls using it have returned.
+        /// \throws std::invalid_argument For an incomplete reference or duplicate schema id.
         void register_logical_adapter(ILogicalTableAdapter& adapter) {
             m_logical_registry.register_adapter(&adapter);
         }
 
         /// \brief Removes a logical table adapter by schema id.
+        /// \param schema_id Identifier of the registered adapter.
+        /// \return True if removed. Neither the adapter nor its persistent marker is deleted.
         bool unregister_logical_adapter(const std::string& schema_id) {
             return m_logical_registry.unregister_adapter(schema_id);
         }
 
         /// \brief Returns the number of registered logical table adapters.
+        /// \return In-memory adapter count, independent of stored schema markers.
         std::size_t logical_adapter_count() const {
             return m_logical_registry.size();
         }
 
         /// \brief Applies logical table changes in an engine-owned write txn.
-        /// \details This is the first engine integration point for
-        /// \c LogicalTableRegistry. It does not change the transport wire
-        /// format and is not called by \c handle_push() yet. Unknown schemas
-        /// fail closed, all adapter preflights run before any apply, and any
-        /// failure rolls back the transaction.
+        /// \details Raw handle_push() does not invoke this API. Unknown schemas
+        /// fail closed. All preflights run before the first adapter mutation;
+        /// validation and apply failures roll back the writer.
+        /// \param changes Ordered changes for registered schemas, borrowed for this call.
+        /// \return Success on commit or empty input, otherwise a validation or apply failure.
+        /// \throws MdbxException If the write transaction cannot commit.
         LogicalApplyResult apply_logical_changes(
                 const std::vector<LogicalChange>& changes) {
             if (changes.empty()) {
@@ -867,6 +941,8 @@ namespace sync {
         /// \brief Applies a decoded logical change frame.
         /// \details This helper is an explicit logical sync path. Raw
         /// pull/push transport DTOs remain raw-DBI only.
+        /// \param frame Decoded changes without a delivery identity.
+        /// \return Result of applying all changes together, without replay deduplication.
         LogicalApplyResult apply_logical_frame(
                 const LogicalChangeFrame& frame) {
             return apply_logical_changes(frame.changes);
@@ -875,6 +951,9 @@ namespace sync {
         /// \brief Decodes and applies a logical change frame.
         /// \details Malformed frame bytes fail closed as a logical apply
         /// failure before any adapter preflight or physical mutation.
+        /// \param encoded Borrowed frame bytes, not a delivery envelope.
+        /// \param bounds Optional borrowed codec limits.
+        /// \return Apply result, including decode and apply exceptions reported as failures.
         LogicalApplyResult apply_logical_frame_bytes(
                 const std::vector<std::uint8_t>& encoded,
                 const CodecBounds* bounds = nullptr) {
@@ -910,6 +989,10 @@ namespace sync {
         /// transaction as adapter mutations, so a failed apply rolls back both
         /// data and replay identity. Re-delivery of an already committed
         /// envelope is treated as a successful no-op.
+        /// \param envelope Unordered delivery for this database.
+        /// \param bounds Optional borrowed codec limits.
+        /// \return Success on commit or a no-op, otherwise a validation or apply failure.
+        /// \throws MdbxException If the write transaction cannot commit.
         LogicalApplyResult apply_logical_delivery_envelope(
                 const LogicalDeliveryEnvelope& envelope,
                 const CodecBounds* bounds = nullptr) {
@@ -998,6 +1081,7 @@ namespace sync {
         }
 
         /// \brief Returns logical delivery features implemented by this engine.
+        /// \return Local ordered-delivery and cumulative-ACK flags, not negotiated features.
         LogicalDeliveryCapabilities logical_delivery_capabilities() const {
             LogicalDeliveryCapabilities out;
             out.flags = static_cast<std::uint64_t>(
@@ -1008,6 +1092,8 @@ namespace sync {
         }
 
         /// \brief Builds this engine's capability hello after local init.
+        /// \return Local node, database and supported features; no peer has been verified.
+        /// \throws std::logic_error If either local identifier is zero.
         LogicalDeliveryHello logical_delivery_hello() const {
             auto txn = m_conn->transaction(TransactionMode::READ_ONLY);
             MetaStore meta(m_conn->env_handle());
@@ -1027,10 +1113,13 @@ namespace sync {
         /// \details This is distinct from the legacy unordered delivery API.
         /// It accepts only the next contiguous origin sequence, acknowledges
         /// persisted exact duplicate and self-origin no-ops through their own
-        /// sequence, and
-        /// reports a gap as a retryable acknowledgement without invoking
+        /// sequence, and reports a gap as a retryable acknowledgement without invoking
         /// logical adapters. Exact duplicate validation does not require a
         /// currently registered adapter or schema marker.
+        /// \param envelope Ordered delivery for this database.
+        /// \param bounds Optional borrowed codec limits.
+        /// \return ACK through this sequence on success, or failure with at most an
+        /// earlier prefix. A replay without its exact persisted marker fails.
         LogicalDeliveryAcknowledgement apply_ordered_logical_delivery_envelope(
                 const LogicalDeliveryEnvelope& envelope,
                 const CodecBounds* bounds = nullptr) {
@@ -1043,6 +1132,15 @@ namespace sync {
         /// \brief Applies one ordered delivery with sender feature context.
         /// \details The envelope-only overload preserves the earlier public
         /// contract and therefore uses conservative acknowledgements.
+        /// An exact duplicate can acknowledge the stored contiguous frontier when
+        /// the sender supports cumulative ACKs. A self-origin no-op acknowledges
+        /// only its own sequence. A failed replay confirms no prefix.
+        /// \param envelope Ordered delivery for this database.
+        /// \param sender_capabilities Borrowed sender features, or null for conservative ACKs.
+        /// \param bounds Optional borrowed codec limits.
+        /// \param receiver Optional expected local node id, checked before applying.
+        /// \return ACK for a new commit or accepted no-op; failure may report earlier progress.
+        /// \throws MdbxException If the write transaction cannot commit.
         LogicalDeliveryAcknowledgement apply_ordered_logical_delivery_envelope(
                 const LogicalDeliveryEnvelope& envelope,
                 const LogicalDeliveryCapabilities* sender_capabilities,
@@ -1228,6 +1326,9 @@ namespace sync {
         }
 
         /// \brief Applies a receiver-bound ordered delivery request.
+        /// \param request Envelope, expected receiver and sender features.
+        /// \param bounds Optional borrowed codec limits.
+        /// \return Ordered ACK; a receiver mismatch fails before applying the frame.
         LogicalDeliveryAcknowledgement apply_ordered_logical_delivery_request(
                 const LogicalDeliveryRequest& request,
                 const CodecBounds* bounds = nullptr) {
@@ -1237,6 +1338,9 @@ namespace sync {
         }
 
         /// \brief Decodes and applies a logical delivery envelope.
+        /// \param encoded Borrowed unordered delivery envelope bytes.
+        /// \param bounds Optional borrowed codec limits.
+        /// \return Unordered apply result, including decode and apply exceptions as failures.
         LogicalApplyResult apply_logical_delivery_envelope_bytes(
                 const std::vector<std::uint8_t>& encoded,
                 const CodecBounds* bounds = nullptr) {
@@ -1274,6 +1378,8 @@ namespace sync {
         /// delivery/acknowledgement protocol guarantees that no unseen
         /// envelope at or below it can arrive later. Future replay at or below
         /// the persisted watermark is a successful stale no-op.
+        /// \param origin Unordered delivery origin, not a receiver id.
+        /// \param safe_through_sequence Inclusive caller-certified safe prefix.
         /// \return Number of removed replay markers.
         std::size_t prune_logical_delivery_markers(
                 const NodeId& origin,
@@ -1294,6 +1400,12 @@ namespace sync {
         /// origin; receiver routes retain their own pending state.
         /// This only enqueues the envelope; transport dispatch and receiver
         /// acknowledgements are separate protocol layers.
+        /// \param destination Target logical database.
+        /// \param receiver Node whose outbox route should retain the frame.
+        /// \param frame Decoded changes to queue.
+        /// \param bounds Optional borrowed codec limits.
+        /// \return Committed envelope with the assigned local sequence.
+        /// \throws std::logic_error If the local node is uninitialized.
         LogicalDeliveryEnvelope enqueue_logical_delivery(
                 const DbId& destination,
                 const NodeId& receiver,
@@ -1310,6 +1422,14 @@ namespace sync {
         /// \details This does not commit or roll back \p txn. It is the
         /// transaction-bound outbox API used by logical capture sessions to
         /// atomically commit their table mutations and queued delivery.
+        /// \param txn Borrowed active writer on this environment.
+        /// \param destination Target logical database.
+        /// \param receiver Node whose outbox route should retain the frame.
+        /// \param frame Decoded changes to queue.
+        /// \param bounds Optional borrowed codec limits.
+        /// \return Assigned envelope; dispatch only after the caller commits.
+        /// \throws std::invalid_argument If the transaction is null or foreign.
+        /// \throws std::logic_error If the local node is uninitialized.
         LogicalDeliveryEnvelope enqueue_logical_delivery(
                 MDBX_txn* txn,
                 const DbId& destination,
@@ -1335,6 +1455,11 @@ namespace sync {
         /// \details This records the change atomically without selecting a
         /// delivery peer. Use materialize_logical_journal() to create one or
         /// more receiver-specific outbox routes later.
+        /// \param destination Logical database for this journal.
+        /// \param frame Decoded changes to record.
+        /// \param bounds Optional borrowed codec limits.
+        /// \return Committed envelope with its assigned journal sequence.
+        /// \throws std::logic_error For missing local identity or legacy outbox state at startup.
         LogicalDeliveryEnvelope append_logical_journal(
                 const DbId& destination,
                 const LogicalChangeFrame& frame,
@@ -1349,6 +1474,13 @@ namespace sync {
         /// \brief Appends one receiver-neutral frame in a caller-owned transaction.
         /// \details This does not commit or roll back \p txn, so callers can
         /// atomically persist their table mutation and its logical journal frame.
+        /// \param txn Borrowed active writer on this environment.
+        /// \param destination Logical database for this journal.
+        /// \param frame Decoded changes to record.
+        /// \param bounds Optional borrowed codec limits.
+        /// \return Assigned envelope; the sequence is provisional until commit.
+        /// \throws std::invalid_argument If the transaction is null or foreign.
+        /// \throws std::logic_error For missing local identity or legacy outbox state at startup.
         LogicalDeliveryEnvelope append_logical_journal(
                 MDBX_txn* txn,
                 const DbId& destination,
@@ -1381,6 +1513,7 @@ namespace sync {
         /// \param limit Maximum number of frames to project, or zero for all.
         /// \param bounds Optional additional validation bounds.
         /// \return Number of newly projected receiver-specific outbox entries.
+        /// \throws std::logic_error For missing local identity or a route owned by another origin.
         std::size_t materialize_logical_journal(
                 const DbId& destination,
                 const NodeId& receiver,
@@ -1396,6 +1529,14 @@ namespace sync {
         /// \brief Projects local journal frames in a caller-owned transaction.
         /// \details Projection is contiguous and idempotent for a route whose
         /// origin is the local node. It does not commit or roll back \p txn.
+        /// \param txn Borrowed active writer on this environment.
+        /// \param destination Logical database for this journal.
+        /// \param receiver Node whose route should receive the projected frames.
+        /// \param limit Maximum frames, or zero for all remaining frames.
+        /// \param bounds Optional borrowed codec limits.
+        /// \return Newly projected outbox entry count, provisional until commit.
+        /// \throws std::invalid_argument If the transaction is null or foreign.
+        /// \throws std::logic_error For missing local identity or a route owned by another origin.
         std::size_t materialize_logical_journal(
                 MDBX_txn* txn,
                 const DbId& destination,
@@ -1434,6 +1575,9 @@ namespace sync {
         }
 
         /// \brief Returns the highest local logical journal sequence.
+        /// \param destination Logical database for this journal.
+        /// \return Last sequence for the local origin, or zero if none.
+        /// \throws std::logic_error If the local node is uninitialized.
         std::uint64_t logical_journal_known_tail(
                 const DbId& destination) const {
             auto txn = m_conn->transaction(TransactionMode::READ_ONLY);
@@ -1449,6 +1593,11 @@ namespace sync {
         }
 
         /// \brief Lists locally queued ordered deliveries for one receiver.
+        /// \param destination Target logical database.
+        /// \param receiver Node whose queue to inspect.
+        /// \param limit Maximum envelopes, or zero for all pending entries.
+        /// \param bounds Optional borrowed codec limits.
+        /// \return Owned envelopes in sequence order. Reading does not acknowledge them.
         std::vector<LogicalDeliveryEnvelope> pending_logical_deliveries(
                 const DbId& destination,
                 const NodeId& receiver,
@@ -1463,6 +1612,9 @@ namespace sync {
         /// \brief Returns whether any receiver route has pending delivery.
         /// \details A raw-only worker uses this before it can obtain a
         /// receiver-specific logical hello.
+        /// \param destination Target logical database.
+        /// \param bounds Optional borrowed codec limits.
+        /// \return True for pending outbox work; unprojected journal frames do not count.
         bool has_pending_logical_deliveries(
                 const DbId& destination,
                 const CodecBounds* bounds = nullptr) const {
@@ -1473,6 +1625,14 @@ namespace sync {
         }
 
         /// \brief Persists a cumulative acknowledgement and removes its prefix.
+        /// \details The caller must validate the peer and ACK first. This operation
+        /// checks the local route and sequence, not remote durability or common history.
+        /// \param destination Target logical database.
+        /// \param receiver Node that acknowledged this route.
+        /// \param acknowledged_through Inclusive confirmed sequence.
+        /// \return Entries removed, or zero for the current frontier.
+        /// \throws std::invalid_argument For an unknown route, regression or ACK beyond the tail.
+        /// \throws std::runtime_error If the new ACK target is missing or inconsistent.
         std::size_t acknowledge_logical_deliveries(
                 const DbId& destination,
                 const NodeId& receiver,
@@ -1487,6 +1647,9 @@ namespace sync {
         }
 
         /// \brief Returns the persisted cumulative acknowledgement frontier.
+        /// \param destination Target logical database.
+        /// \param receiver Node whose route to inspect.
+        /// \return Last ACK stored by the sender, or zero if none in the outbox.
         std::uint64_t logical_delivery_acknowledged_through(
                 const DbId& destination,
                 const NodeId& receiver) const {
@@ -1499,6 +1662,10 @@ namespace sync {
         /// \brief Returns the highest locally persisted delivery sequence.
         /// \details This durable value bounds any cumulative acknowledgement
         /// accepted from a peer, including after a sender restart.
+        /// \param destination Target logical database.
+        /// \param receiver Node whose route to inspect.
+        /// \return Last sequence queued for this route, including acknowledged entries,
+        /// or zero if the route is absent from the outbox.
         std::uint64_t logical_delivery_known_tail(
                 const DbId& destination,
                 const NodeId& receiver) const {
@@ -1514,6 +1681,15 @@ namespace sync {
         /// acknowledge the delivery that failed.
         /// Existing raw sync peers do not implement \c ILogicalDeliveryPeer and
         /// therefore cannot be passed to this opt-in API.
+        /// Progress commits per accepted ACK. On error or cancellation read the
+        /// persisted frontier before retrying; earlier deliveries may have succeeded.
+        /// \param peer Borrowed ordered-delivery endpoint, used only during this call.
+        /// \param destination Expected database id in the peer hello.
+        /// \param receiver Expected peer node id and local route key.
+        /// \param limit Maximum pending entries to select, or zero for all.
+        /// \param bounds Optional borrowed codec limits.
+        /// \param cancel_token Optional borrowed cooperative cancellation signal.
+        /// \return Dispatch result for the selected prefix, not a replica readiness check.
         LogicalDeliveryDispatchResult deliver_pending_logical_deliveries(
                 ILogicalDeliveryPeer& peer,
                 const DbId& destination,
@@ -1614,6 +1790,8 @@ namespace sync {
         /// marker to validate replay identity; a replay below the frontier whose
         /// marker was pruned is rejected fail-closed. Do not mix unordered
         /// envelopes from the same origin with this pruning lifecycle.
+        /// \param origin Ordered delivery origin whose replay evidence may be retired.
+        /// \return Number of markers removed through the local contiguous frontier.
         std::size_t prune_ordered_logical_delivery_markers(
                 const NodeId& origin) {
             const Connection::SyncApplyWriteGuard sync_apply_guard =
@@ -1635,10 +1813,15 @@ namespace sync {
         }
 
         /// \brief Applies a single \c ChangeBatch to local DBIs inside \p txn.
-        /// \details See class-level docs for the seq / apply rules. The
-        /// caller commits the transaction. User DBIs are opened lazily by
-        /// name with the captured \c ChangeOp::dbi_flags plus
+        /// \details The caller commits a successful transaction. User DBIs
+        /// are opened lazily by name with the captured \c ChangeOp::dbi_flags plus
         /// \c MDBX_CREATE so destination tables keep compatible MDBX flags.
+        /// Roll back on conflict or exception. This low-level form does not validate
+        /// a peer or send post-commit notifications.
+        /// \param txn Borrowed active writer on this environment.
+        /// \param batch One raw batch for the intended database.
+        /// \return Applied pending commit, skipped replay or self-origin, or conflict.
+        /// \throws std::invalid_argument If the transaction is null or foreign.
         ApplyResult apply_batch(MDBX_txn* txn, const ChangeBatch& batch) {
             return apply_batch_ex(txn, batch).result;
         }
@@ -1649,6 +1832,10 @@ namespace sync {
         /// sequence gap, an inconsistent batch schema, or a destination DBI
         /// flag mismatch. Roll back on conflict. PhysicalKeyMismatch may
         /// follow partial work and marks the caller's writer abort-only.
+        /// \param txn Borrowed active writer on this environment.
+        /// \param batch One raw batch for the intended database.
+        /// \return Outcome and diagnostics; success does not commit the writer.
+        /// \throws std::invalid_argument If the transaction is null or foreign.
         ApplyOutcome apply_batch_ex(MDBX_txn* txn, const ChangeBatch& batch) {
             txn = checked_external_txn(txn, "SyncEngine::apply_batch_ex");
             ApplyOutcome outcome = make_apply_outcome(ApplyResult::Applied, batch, 0);
@@ -1727,6 +1914,8 @@ namespace sync {
         }
 
         /// \brief Returns a stable short name for an apply conflict reason.
+        /// \param reason Diagnostic from a raw apply outcome.
+        /// \return Static string literal, or "unknown" for an unrecognized reason.
         static const char* apply_conflict_reason_name(ApplyConflictReason reason) {
             switch (reason) {
                 case ApplyConflictReason::None:
@@ -1756,6 +1945,7 @@ namespace sync {
         }
 
         /// \brief Advertises the separate selective-replication v1 protocol.
+        /// \return Local identities and supported features, not a scope registration.
         SelectiveReplicationHello selective_replication_hello() const {
             SelectiveReplicationHello hello;
             hello.node_id = local_node_id();
@@ -1768,6 +1958,9 @@ namespace sync {
         /// \brief Reads one durable scope-local receiver cursor.
         /// \details Absence of optional selective state returns zero without
         /// creating a named DBI.
+        /// \param scope_id Registered selective scope identifier.
+        /// \return Last sequence for the scope, or zero when absent.
+        /// \throws std::invalid_argument For an empty scope id.
         std::uint64_t scoped_applied_sequence(
                 const std::string& scope_id) const {
             if (scope_id.empty()) {
@@ -1781,6 +1974,9 @@ namespace sync {
 
         /// \brief Serves one bounded contiguous page from designated-writer
         /// scope-local history.
+        /// \param request Database, scope, receiver position and page limits.
+        /// \return Owned scoped page or a protocol error. A gap cannot be repaired
+        /// by treating this page as a baseline.
         ScopedPullResponse handle_scoped_pull(
                 const ScopedPullRequest& request) {
             try {
@@ -1946,6 +2142,8 @@ namespace sync {
         /// \details Receiver mode, descriptor admission, user mutations,
         /// retained duplicate evidence, and scoped progress commit together.
         /// The global `_mdbxc_applied` cursor is never changed.
+        /// \param request Scope descriptor, designated sender and ordered scoped batches.
+        /// \return Committed scope position on success or a protocol error.
         ScopedPushResponse handle_scoped_push(
                 const ScopedPushRequest& request) {
             ScopedPushResponse out;
@@ -2147,6 +2345,12 @@ namespace sync {
 
         /// \brief Builds a descriptor-bound scoped push from local retained
         /// history. Only the designated writer can produce this request.
+        /// \param scope_id Registered scope owned by this writer.
+        /// \param from_sequence First sequence to include; zero selects no batches.
+        /// \param to_sequence Inclusive end, clamped to the tail; zero selects the tail.
+        /// \return Owned request, with no batches for an empty range.
+        /// \throws std::logic_error For an unknown scope or a non-designated sender.
+        /// \throws std::runtime_error If requested history is missing or discontinuous.
         ScopedPushRequest make_scoped_push_request(
                 const std::string& scope_id, std::uint64_t from_sequence,
                 std::uint64_t to_sequence = 0u) const {
@@ -2193,9 +2397,9 @@ namespace sync {
 
         /// \brief Handles an incremental pull or explicitly configured
         /// full-snapshot export request.
-        /// \details When \c request.have is empty, replays all retained
-        /// changelog batches from seq=1 for all known origins. This is not
-        /// a full database snapshot. Non-empty cursors still
+        /// \details An incremental pull with an empty \c request.have starts
+        /// at sequence one; missing history can require recovery.
+        /// This is not a full database snapshot. Non-empty cursors still
         /// consider all known origins so newly discovered origins and
         /// multi-origin pagination are not stranded. Validates
         /// \c request.db_id against the local \c db_uuid; mismatched peers
@@ -2243,20 +2447,24 @@ namespace sync {
     public:
         /// \brief Returns retained changelog batches newer than
         /// \c request.have.
-        /// \details Empty \c request.have replays all retained changelog
-        /// batches from seq=1 for all known origins. This is not a full
-        /// database snapshot. Non-empty cursors filter each origin
+        /// \details An empty \c request.have starts at sequence one for all
+        /// known origins. This is not a full database snapshot.
+        /// Non-empty cursors filter each origin
         /// independently and still include origins missing from the cursor.
-        /// Origin discovery uses \c _mdbxc_origins when available, with a
-        /// changelog scan fallback for pre-index databases. Indexed origin
-        /// tails skip origins that have no new batches; changelog keys are
-        /// still used for exact \c have_seq+1 seeks so old values are not
-        /// decoded.
+        /// Each origin is sought at the next requested sequence so previously
+        /// applied values need not be decoded.
         /// Sets \c has_more=true when the walk stopped because of
         /// \c request.max_batches or the soft page budget
         /// \c request.max_bytes. A single retained batch may exceed
         /// \c max_bytes but is rejected when it exceeds
         /// \c request.max_single_batch_bytes.
+        /// This low-level reader does not check the database id. Use handle_pull()
+        /// for database validation and an engine-owned read transaction.
+        /// \param txn Borrowed active transaction on this environment.
+        /// \param dbi Changelog DBI open in the same snapshot.
+        /// \param request Incremental cursor and page limits.
+        /// \return Owned page or protocol error. Full snapshot requests are rejected.
+        /// \throws std::invalid_argument If the incremental transaction is null or foreign.
         PullResponse pull_changelog_page(MDBX_txn* txn, MDBX_dbi dbi,
                                         const PullRequest& request) {
             PullResponse out;
@@ -2302,6 +2510,11 @@ namespace sync {
         /// \c ok is set to \c false. Validates \c request.db_id against the
         /// local \c db_uuid; mismatched peers receive \c ok=false with no
         /// side effects.
+        /// The engine owns the writer. Notification and cursor lookup follow
+        /// commit; a lost response does not imply rollback.
+        /// \param request Database identity and ordered raw batches.
+        /// \return Status and receiver cursor, read separately after commit or rejection.
+        /// \throws MdbxException On a storage failure, including post-commit cursor reads.
         PushResponse handle_push(const PushRequest& request) {
             return apply_raw_page(request, nullptr);
         }
@@ -2371,6 +2584,8 @@ namespace sync {
 
     public:
         /// \brief Returns the current applied cursor across all known origins.
+        /// \return Owned raw receiver positions from a managed read snapshot, not
+        /// the local changelog tail or any logical delivery frontier.
         SyncCursor applied_cursor() const {
             SyncCursor cur;
             auto txn = m_conn->transaction(TransactionMode::READ_ONLY);
@@ -2378,8 +2593,11 @@ namespace sync {
         }
 
         /// \brief Reads the applied cursor using the caller-supplied txn.
-        /// \details Used inside \c handle_pull to avoid opening a second
-        /// sticky-thread transaction on the same thread.
+        /// \details Reuses the caller's snapshot, including any uncommitted changes
+        /// visible to that writer, instead of opening a second transaction.
+        /// \param txn Borrowed active transaction on this environment.
+        /// \return Owned raw receiver positions visible in that transaction.
+        /// \throws std::invalid_argument If the transaction is null or foreign.
         SyncCursor applied_cursor(MDBX_txn* txn) const {
             txn = checked_external_txn(txn, "SyncEngine::applied_cursor");
             SyncCursor cur;
@@ -2396,14 +2614,15 @@ namespace sync {
         ///
         /// Opens its own short-lived read-only transaction on the bound
         /// connection. The caller must not have another active transaction
-        /// for the same connection on the current thread (Mdbx would return
-        /// \c MDBX_BUSY). Right after a writable commit is fine.
+        /// for the same connection on the current thread. Right after a writable
+        /// commit is fine.
         /// \param from_seq First \c seq to include (use 1 to send from the
         /// beginning; use the peer's \c applied_cursor + 1 to send a delta).
         /// \param to_seq Last \c seq to include (use 0 to send up to the
         /// current local tail, inclusive).
         /// \return A \c PushRequest ready to send to the peer. Empty
-        /// \c batches when the requested range is empty (or past the tail).
+        /// \c batches for an empty range. An explicit end beyond the retained
+        /// tail is a gap, not an instruction to truncate.
         /// \throws std::runtime_error if the requested range is not
         /// contiguous in the local changelog (a hole means pruning,
         /// corruption, or a wrong origin).

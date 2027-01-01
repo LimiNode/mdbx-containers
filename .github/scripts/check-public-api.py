@@ -10,6 +10,7 @@ INPUTS = (
     "KeyValueTable.hpp", "detail/KeyValueAccess.ipp", "HashedKeyValueStore.hpp",
     "detail/hashed_key_value_store/PublicApi.hpp",
     "detail/hashed_key_value_store/AssignmentProxy.hpp",
+    "sync/engine/SyncEngine.hpp",
 )
 # Every public overload on these owners must have a brief. Minimums guard
 # against empty/partial extraction; additional overloads are checked too.
@@ -19,6 +20,7 @@ OWNERS = {
     "mdbxc::HashedKeyValueStore": 0,  # Primary template; the two layouts implement it.
     "mdbxc::detail::HashedKeyValueStoreAssignmentProxy": 3,
     "mdbxc::detail::HashedKeyValueStorePublicApi": 44,
+    "mdbxc::sync::SyncEngine": 61,
     **{f"mdbxc::HashedKeyValueStore<KeyT,ValueT,Hasher,HashedStoreLayout::{kind}>": 3
        for kind in ("LargeValues", "SmallValues")},
 }
