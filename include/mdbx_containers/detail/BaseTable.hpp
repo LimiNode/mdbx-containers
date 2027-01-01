@@ -84,6 +84,8 @@ namespace mdbxc {
                 detail::storage_v1::require(describe && describe(format), "MXCT: unsupported table or codec");
                 m_association = m_connection->bind_checked_map(m_name, txn, open_flags, format, false, m_dbi);
                 m_builtin_order = true;
+            } else if (!detail::valid_native_name(m_name)) {
+                throw std::invalid_argument("Table name must be nonempty and contain no NUL");
             } else if (m_connection->m_config->track_table_bindings) {
                 m_connection->bind_table(m_name, txn, open_flags, false, m_dbi, &m_builtin_order);
             } else {

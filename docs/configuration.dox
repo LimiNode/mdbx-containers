@@ -16,7 +16,9 @@ positional \c true for \c read_only could bind to a newly inserted size
 limit and leave the environment writable. Replace aggregate initializers
 (including C++20 designated initializers) with assignments as above.
 
-- **pathname**: Location of the database files. If `relative_to_exe` is true
+- **pathname**: Nonempty database path without embedded NUL. The same
+  restriction applies to backup paths and named DBIs, not binary keys or
+  values. If `relative_to_exe` is true
   and the path is relative, it is resolved against the directory of the running
   executable.
 - **size_lower**, **size_now**, **size_upper**, **growth_step**,
@@ -30,12 +32,26 @@ limit and leave the environment writable. Replace aggregate initializers
   For a new database, select an explicit power of two from 256 to 65536
   bytes if needed: the page size also limits key length. Reopening or copying
   an existing database does not convert it to another page size.
+  For the five size fields, -1 independently means keep/default. Other
+  values must be nonnegative and fit intptr_t. Supplied lower, current and
+  upper sizes must be ordered even when one component is omitted.
 - **max_readers**: Maximum number of concurrent readers set via
   [mdbx_env_set_maxreaders](https://libmdbx.dqdkfa.ru/group__c__settings.html#gae34df9a6441a7fc275f2ffcc362e738d). Increase this if many threads or processes need
   parallel read transactions. This does not change the mdbx-containers rule that
-  each `Transaction`/`MDBX_txn*` belongs to one thread.
+  each `Transaction`/`MDBX_txn*` belongs to one thread. Use 1..32767 or
+  0 for twice the hardware concurrency (at least two, capped at 32767).
 - **max_dbs**: Upper bound for the number of named sub-databases configured via
-  [mdbx_env_set_maxdbs](https://libmdbx.dqdkfa.ru/group__c__settings.html#gaa6a52dc5b2242d407f0382ac5d57e689). Set this to the total tables you expect.
+  [mdbx_env_set_maxdbs](https://libmdbx.dqdkfa.ru/group__c__settings.html#gaa6a52dc5b2242d407f0382ac5d57e689).
+  Count named handles, not wrappers (1..MDBX_MAX_DBI). Include companion
+  indexes, one MXCT catalog for Checked, or all active system stores for Sync.
+  A large-value hashed store needs two handles; six Checked maps need seven.
+- **storage_mode**: Unchecked (default) does not identify unmarked formats.
+  Checked requires an existing marked environment and exclusive ownership.
+  InitializeEmpty is writable-only, creates an inventory in an empty store
+  and transitions to Checked. It is not a fallback for failed admission.
+  Checked does not support Sync. See the
+  [Checked setup guide](https://github.com/LimiNode/mdbx-containers/blob/main/guides/table-api-guide.md#checked-map-setup)
+  for supported codecs and atomic schema initialization.
 - **track_table_bindings**: Enable before connecting when an ordinary table
   wrapper or managed sync first opens a DBI that will later need
   `KeyValueTable::open_existing`. Strict first opens record their own evidence
@@ -60,8 +76,10 @@ limit and leave the environment writable. Replace aggregate initializers
   potentially improving random I/O performance.
 - **no_subdir**: Adds `MDBX_NOSUBDIR` so the data and lock files are stored next
   to each other rather than inside a directory.
-- **sync_durable**: Adds `MDBX_SYNC_DURABLE` forcing an fsync after each commit
-  for maximum durability at the cost of latency.
+- **sync_durable**: True requires a non-relaxed writer at open. MDBX_SYNC_DURABLE
+  is zero; MDBX_ACCEDE can inherit weaker flags from another process. A
+  relaxed writer is rejected with MDBX_INCOMPATIBLE. False permits that
+  mode, but does not request it. Read-only opens impose no writer policy.
 - **writemap_mode**: Adds `MDBX_WRITEMAP` to map pages writable. This can speed
   up modifications but may increase virtual memory usage and requires reliable
   syncing.
@@ -100,8 +118,10 @@ only after transactions/cursors have already ended. MDBX documents these constra
 under `mdbx_env_close_ex()` in
 [Opening & Closing](https://libmdbx.dqdkfa.ru/group__c__opening.html).
 
-Tune these options to balance performance and durability. Combining
-`writemap_mode` with `sync_durable` mimics MDBX's default safe mode, while
-disabling `sync_durable` trades safety for throughput. For more guidance see
-the official MDBX documentation: https://libmdbx.dqdkfa.ru/.
+Config::validate checks static preconditions before filesystem side effects.
+It cannot establish file availability, the application schema or native limits
+for an existing store. Inspect effective geometry and flags with
+Connection::inspect_environment in an active transaction. Do not change
+native flags behind the wrapper. The open check is not a power-loss test.
+See the official MDBX documentation: https://libmdbx.dqdkfa.ru/.
 */

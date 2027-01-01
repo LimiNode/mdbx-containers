@@ -34,7 +34,7 @@ namespace dbi_detail {
     };
 
     inline NamedDbiInfo lookup_named_dbi(MDBX_txn* txn, const std::string& name) {
-        if (name.empty() || name.find('\0') != std::string::npos) {
+        if (!detail::valid_native_name(name)) {
             throw std::invalid_argument("Invalid named DBI");
         }
         NamedDbiInfo info;
