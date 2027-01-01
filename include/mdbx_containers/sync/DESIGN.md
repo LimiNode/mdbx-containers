@@ -1828,9 +1828,13 @@ on every continuation. Its default staging is bounded process memory. With
 `CompleteUserDatabase` pages are instead additionally recorded in one lazy
 reserved DBI, so a newly constructed engine can reconstruct the exact validated
 replacement plan and resume with the stored source continuation. This durable
-mode excludes `ManifestOnly` and logical-aware recovery in v1. Only the final
-page opens the replacement write transaction: it requires zero local changelog
-sequence, an empty applied cursor, and empty manifest DBIs, then applies the
+mode excludes `ManifestOnly` and logical-aware recovery in v1. The first page
+checks admission; the final writer repeats it before replacing data. All
+imports require empty manifest DBIs, no applied, retained or removed history,
+no mode or selective progress and no durable logical state, including replay,
+watermark, order, journal and outbox. Logical-aware recovery requires complete
+scope and claims full-global mode too. Never discard unknown target state to
+make it eligible (see `test_sync_snapshot_continuity`). Only then apply the
 staged `ClearTable` / `Put` plan. That same transaction removes persisted
 staging and, for a complete replacement, bootstraps `_mdbxc_applied` from the
 immutable source tail. Complete replacement additionally requires a destination
