@@ -26,7 +26,7 @@ OWNERS = {
     "mdbxc::MetadataTable": 47,
     "mdbxc::SequenceTable": 41,
     "mdbxc::TableSequence": 7,
-    "mdbxc::ValueTable": 29,
+    "mdbxc::ValueTable": 32,
     "mdbxc::BaseTable": 12,
     "mdbxc::KeyValueTable": 100,
     "mdbxc::KeyValueTable::AssignmentProxy": 3,

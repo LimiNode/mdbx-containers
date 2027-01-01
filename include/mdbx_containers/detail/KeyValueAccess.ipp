@@ -236,7 +236,6 @@
 
         void open_strict(std::shared_ptr<Connection> conn, const std::string& name,
                          const Transaction& txn, bool create) {
-
             const auto flags = get_mdbx_flags<KeyT>();
             prepare_schema_binding(std::move(conn), name, flags);
             using Expected = detail::storage_v1::MapExpectation<Options>;
