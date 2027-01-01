@@ -300,6 +300,21 @@ Do not reset progress or split a captured transaction at the receiver.
   durable progress, or prepare a verified separate baseline with a retained
   tail. Check the snapshot materialization and import bounds independently.
 
+For raw and logical-aware snapshots the hard limit applies to the whole
+encoded physical chunk, including manifest, cursor and continuation, not
+the transport envelope. Count one `ClearTable` per DBI plus one `Put` per
+row, including duplicates. A page at the default 10,000-operation bound
+continues on another page. Each value still has to fit the 4 MiB default;
+one operation cannot be split. A logical final baseline and transport
+framing need their own headroom. Align both endpoints and the channel.
+
+An ordinary captured commit may exceed the endpoint's codec profile even
+after a successful local commit. HTTP and WebSocket servers return an
+incremental `BatchTooLarge` without any batches if the error itself fits.
+Isolate with `max_batches=1`, adjust compatible limits on both sides, or
+use a separately validated complete baseline. Do not retry unchanged
+indefinitely. Direct peers do not pass through the transport codec.
+
 ### Empty Nodes And Admission
 
 Limit concurrent starts. A first request repeated without a continuation

@@ -335,7 +335,7 @@ namespace sync {
             try {
                 const PullResponse response = m_engine.handle_pull(decoded);
                 return make_binary(
-                    TransportMessageCodec::encode_pull_response(
+                    TransportMessageCodec::encode_server_pull_response(
                         response, &m_bounds));
             } catch (const std::exception& e) {
                 return make_error(500, e.what());

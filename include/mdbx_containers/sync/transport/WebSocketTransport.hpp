@@ -165,7 +165,7 @@ namespace sync {
                 TransportMessageCodec::decode_pull_request(
                     binary_message, &m_bounds);
             const PullResponse response = m_engine.handle_pull(request);
-            return TransportMessageCodec::encode_pull_response(
+            return TransportMessageCodec::encode_server_pull_response(
                 response, &m_bounds);
         }
 

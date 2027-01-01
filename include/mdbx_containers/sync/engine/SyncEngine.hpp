@@ -2553,6 +2553,15 @@ namespace sync {
             MDBX_val empty = { nullptr, 0u };
             const MDBX_val& actual_key = key == nullptr ? empty : *key;
             const MDBX_val& actual_value = value == nullptr ? empty : *value;
+            // A structural violation cannot be repaired by paging. Reject
+            // before copying the payload or publishing any continuation.
+            const CodecBounds bounds;
+            if (dbi_name.size() > bounds.max_dbi_name_len ||
+                actual_key.iov_len > bounds.max_storage_key_len ||
+                actual_value.iov_len > bounds.max_value_len) {
+                throw std::length_error(
+                    "full snapshot DBI, key or value exceeds codec bounds: " + dbi_name);
+            }
             const std::uint64_t add = snapshot_materialized_bytes_for(
                 dbi_name, actual_key, actual_value);
             budget.consume(1u, add, "full snapshot exceeds materialization budget");
@@ -3154,41 +3163,21 @@ namespace sync {
             return session;
         }
 
-        static std::string continuation_for(
-                FullSnapshotSession& session,
-                std::size_t next_operation,
-                std::uint64_t next_chunk_index) {
-            std::map<std::string, FullSnapshotContinuation>::const_iterator it =
-                session.continuations.begin();
-            for (; it != session.continuations.end(); ++it) {
-                if (it->second.next_operation == next_operation &&
-                    it->second.chunk_index == next_chunk_index) {
-                    return it->first;
-                }
-            }
-            const std::string token = session.snapshot_id + ":" +
-                std::to_string(next_chunk_index) + ":" +
-                std::to_string(next_operation);
-            FullSnapshotContinuation continuation;
-            continuation.next_operation = next_operation;
-            continuation.chunk_index = next_chunk_index;
-            session.continuations[token] = continuation;
-            return token;
-        }
-
+        // Probe only sizes, never a growing copy of the page or a live
+        // continuation. A short last operation can cost less than the token
+        // it removes. Stop only when even the token-free page cannot fit.
         static PullResponse make_full_snapshot_page(
                 FullSnapshotSession& session,
                 const PullRequest& request,
                 std::size_t start_operation,
                 std::uint64_t chunk_index,
                 LogicalRecoveryBaseline* final_baseline) {
-            if (request.max_single_batch_bytes == 0u) {
-                throw std::length_error(
-                    "full snapshot max_single_batch_bytes must be non-zero");
-            }
-            const std::uint64_t hard_limit = request.max_single_batch_bytes;
+            const CodecBounds bounds;
+            const std::uint64_t hard_limit = (std::min<std::uint64_t>)(
+                request.max_single_batch_bytes, bounds.max_snapshot_chunk_bytes);
             const std::uint64_t soft_limit = request.max_bytes;
-            FullSnapshotChunk chunk;
+            PullResponse out;
+            FullSnapshotChunk& chunk = out.snapshot_chunk;
             chunk.source_node_id = session.source_node_id;
             chunk.source_db_uuid = session.source_db_uuid;
             chunk.snapshot_id = session.snapshot_id;
@@ -3197,52 +3186,58 @@ namespace sync {
             chunk.replacement_scope = session.replacement_scope;
             chunk.manifest = session.manifest;
             chunk.batch.origin_node_id = session.source_node_id;
-            chunk.batch.seq = 0u;
-            chunk.batch.version = ChangeBatchCodec::batch_version();
 
-            std::size_t next_operation = start_operation;
-            std::vector<std::uint8_t> last_encoded;
-            FullSnapshotChunk last_chunk;
-            while (next_operation < session.operations.size()) {
-                chunk.batch.ops.push_back(session.operations[next_operation]);
-                const std::size_t candidate_next = next_operation + 1u;
-                chunk.has_more = candidate_next < session.operations.size();
-                chunk.continuation = chunk.has_more
-                    ? continuation_for(session, candidate_next, chunk_index + 1u)
-                    : std::string();
-                chunk.batch.batch_flags = chunk.has_more
-                    ? static_cast<std::uint32_t>(BATCH_HAS_MORE)
-                    : static_cast<std::uint32_t>(BATCH_NONE);
-                const std::vector<std::uint8_t> encoded =
-                    FullSnapshotCodec::encode(chunk);
-                if (encoded.size() > hard_limit) {
-                    if (last_encoded.empty()) {
-                        throw std::length_error(
-                            "full snapshot operation exceeds max_single_batch_bytes");
-                    }
-                    break;
+            const std::uint64_t header_bytes =
+                FullSnapshotCodec::header_bytes(chunk, bounds);
+            std::uint64_t batch_bytes = ChangeBatchCodec::encode(chunk.batch, &bounds).size();
+            const std::string prefix = session.snapshot_id + ":" +
+                std::to_string(chunk_index + 1u) + ":";
+            std::size_t end = start_operation;
+            std::uint64_t chosen_bytes = 0u;
+            for (std::size_t i = start_operation;
+                 i < session.operations.size() &&
+                 i - start_operation < bounds.max_ops_per_batch; ++i) {
+                batch_bytes += FullSnapshotCodec::operation_bytes(session.operations[i]);
+                if (batch_bytes > bounds.max_batch_total_bytes) break;
+                const std::uint64_t minimum = header_bytes + batch_bytes;
+                // The first whole operation can exceed the soft budget.
+                const bool enforce_soft = end != start_operation && soft_limit != 0u;
+                if (minimum > hard_limit || (enforce_soft && minimum > soft_limit)) break;
+                const std::uint64_t candidate = minimum + (i + 1u < session.operations.size()
+                    ? prefix.size() + std::to_string(i + 1u).size() : 0u);
+                if (candidate <= hard_limit && (!enforce_soft || candidate <= soft_limit)) {
+                    end = i + 1u;
+                    chosen_bytes = candidate;
                 }
-                if (!last_encoded.empty() && soft_limit != 0u &&
-                    encoded.size() > soft_limit) {
-                    break;
-                }
-                last_chunk = chunk;
-                last_encoded = encoded;
-                next_operation = candidate_next;
             }
-            if (last_encoded.empty()) {
-                throw std::length_error("full snapshot page contains no operations");
+            if (end == start_operation) {
+                throw std::length_error(
+                    "full snapshot operation exceeds max_single_batch_bytes or codec bounds");
             }
 
-            PullResponse out;
+            chunk.batch.ops.assign(session.operations.begin() + start_operation,
+                                   session.operations.begin() + end);
+            chunk.has_more = end < session.operations.size();
+            if (chunk.has_more) {
+                chunk.continuation = prefix + std::to_string(end);
+                chunk.batch.batch_flags = BATCH_HAS_MORE;
+            }
+            if (FullSnapshotCodec::encode(chunk, &bounds).size() != chosen_bytes) {
+                throw std::logic_error("full snapshot page wire size mismatch");
+            }
             out.ok = true;
             out.is_full_snapshot = true;
-            out.snapshot_chunk = last_chunk;
-            out.has_more = last_chunk.has_more;
+            out.has_more = chunk.has_more;
             out.remote_tail = session.source_tail;
             out.remote_tail_known = true;
             if (session.logical_recovery && !out.has_more && final_baseline != nullptr) {
                 *final_baseline = session.logical_recovery_baseline;
+            }
+            if (chunk.has_more) {
+                FullSnapshotContinuation continuation;
+                continuation.next_operation = end;
+                continuation.chunk_index = chunk_index + 1u;
+                session.continuations.emplace(chunk.continuation, continuation);
             }
             return out;
         }

@@ -1654,9 +1654,11 @@ Locked contract:
   fresher cursor, while DBI flag conflicts and an unconfigured snapshot source
   are permanent until the caller changes behavior. `SnapshotRequired` means the
   requested changelog range was pruned and cannot be recovered through
-  incremental pull. `BatchTooLarge` means a retained changelog entry exceeds
-  the requester's hard per-batch limit and is permanent until the requester
-  raises that limit or obtains the data through another path. Transport-local
+  incremental pull. `BatchTooLarge` covers retained batch, snapshot and codec
+  limits; HTTP/WS servers encode it instead of an oversized incremental
+  success if the error envelope fits. Never split the retained commit or
+  return a partial failed page. Align the wire profile or use a separately
+  verified baseline (see `test_sync_snapshot_pages`). Transport-local
   errors remain represented by adapter status, close codes, response headers,
   and `SyncTransportRetryHint`.
 - `CancellationToken` fields in request DTOs are local call-control state and
@@ -1769,6 +1771,15 @@ token, manifest version, immutable named-user-DBI manifest, and a nested raw
 batch with `seq=0`. Transport codec v5 carries the explicit session request and
 one snapshot chunk in `PullResponse`; it rejects mixed incremental/snapshot
 pages and malformed session state.
+
+The shared physical page builder accounts for the complete encoded chunk
+and nested batch, including one clear per table, all puts and the exact
+continuation length. It measures operations once, then checks the chosen
+page against the actual codec. A final page without its continuation can
+be smaller than a candidate with fewer operations. Only the returned
+continuation is registered. Default structural bounds always apply to
+physical snapshots; custom transport limits and the logical final baseline
+are separate. See `test_sync_snapshot_pages` for the 10,000-operation edge.
 
 `SyncEngine` exports two explicit snapshot scopes. `ManifestOnly` materializes
 the caller's configured user-DBI manifest in one read transaction, bounds active

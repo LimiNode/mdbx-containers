@@ -78,6 +78,15 @@ decode. `PullRequest::max_bytes` — soft page target; большой следу
 Caller в этом случае увеличивает limit, уменьшает writer-side batch либо
 использует out-of-band snapshot path.
 
+Согласуйте `CodecBounds` до соединения. Локально сохранённый commit может
+превысить предел числа операций, длины поля, размера пакета или сообщения.
+При превышении лимита кодирования incremental-ответа серверы HTTP и WebSocket
+возвращают неповторяемую ошибку `BatchTooLarge` без данных страницы, если
+помещается сам ответ об ошибке. Иначе остаётся транспортный сбой. Проверяйте
+декодированный результат даже при HTTP 200. Для отличия переполнения страницы
+от слишком большой неделимой транзакции попробуйте `max_batches=1`.
+Лимиты клиента и сервера согласуйте явно: запрос их не согласовывает.
+
 `SyncWorkerPermanentFailurePolicy` относится только к classified transport
 failure из `SyncTransportRetryHint`. Sync-level `SyncResponseErrorCode`
 попадает в worker round result, stage event и status snapshot; retryability на

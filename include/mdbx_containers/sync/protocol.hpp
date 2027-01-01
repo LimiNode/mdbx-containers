@@ -36,7 +36,7 @@ namespace sync {
         UnsupportedFullSnapshot = 2, ///< Peer does not provide full snapshots.
         ApplyConflict           = 3, ///< Push apply failed on a sync conflict.
         SnapshotRequired        = 4, ///< Requested changelog history was pruned.
-        BatchTooLarge           = 5, ///< A single retained batch exceeds the requested limit.
+        BatchTooLarge           = 5, ///< A batch, page or snapshot exceeds a size or codec bound.
         SnapshotNotConfigured   = 6, ///< Responder has no enabled snapshot export.
         SnapshotSessionInvalid  = 7, ///< Snapshot session is unknown, expired, or mismatched.
         SnapshotSessionBusy     = 8, ///< Responder reached its bounded snapshot-session capacity.
@@ -95,10 +95,11 @@ namespace sync {
         /// \details Optional; default-constructed tokens never cancel.
         /// Transports may poll it while waiting on interruptible operations.
         CancellationToken cancel_token;
-        /// \brief Hard limit for one encoded retained changelog batch.
+        /// \brief Hard limit for one encoded retained batch or full snapshot chunk.
         /// \details Responders reject a pull with \c BatchTooLarge when the
-        /// next required retained batch exceeds this value. This differs from
-        /// \c max_bytes, which is a soft page budget.
+        /// next required retained batch or indivisible snapshot operation with
+        /// metadata exceeds this value. This differs from \c max_bytes, a soft
+        /// target. Structural and transport bounds apply independently.
         std::uint64_t max_single_batch_bytes = 4ULL * 1024ULL * 1024ULL;
     };
 
