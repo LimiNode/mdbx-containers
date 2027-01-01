@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -129,6 +130,8 @@ namespace sync {
         bool erase(MDBX_txn* txn, const NodeId& origin, std::uint64_t seq) {
             txn = checked_txn(txn, "ChangeLogStore::erase");
             ensure_open();
+            if (!contains(txn, origin, seq)) return false;
+            record_removed_seq(txn, origin, seq);
             std::vector<std::uint8_t> key_buf;
             encode_key(origin, seq, key_buf);
             MDBX_val k = { key_buf.empty() ? nullptr : &key_buf[0], key_buf.size() };
@@ -156,9 +159,17 @@ namespace sync {
             encode_key(origin, up_to, hi_key);
             MDBX_val lo = { lo_key.empty() ? nullptr : &lo_key[0], lo_key.size() };
             MDBX_val hi = { hi_key.empty() ? nullptr : &hi_key[0], hi_key.size() };
-            MDBX_val k = lo;
+            // Persist only the actual final deletion, not a possibly much higher
+            // requested cutoff. Do this before removing any evidence.
+            MDBX_val k = hi;
             MDBX_val v;
-            int rc = mdbx_cursor_get(cursor.get(), &k, &v, MDBX_SET_RANGE);
+            int rc = mdbx_cursor_get(cursor.get(), &k, &v, MDBX_TO_KEY_LESSER_OR_EQUAL);
+            if (rc == MDBX_NOTFOUND) return 0u;
+            check_mdbx(rc, "ChangeLogStore prune boundary lookup failed");
+            if (decode_key_origin(k) != origin) return 0u;
+            record_removed_seq(txn, origin, decode_key_seq(k));
+            k = lo;
+            rc = mdbx_cursor_get(cursor.get(), &k, &v, MDBX_SET_RANGE);
             while (rc == MDBX_SUCCESS) {
                 if (k.iov_len < 24) break;
                 if (mdbx_cmp(txn, m_dbi, &k, &hi) > 0) break;
@@ -178,53 +189,52 @@ namespace sync {
             return removed;
         }
 
-        /// \brief Checks whether \c _mdbxc_origins exactly mirrors changelog tails.
+        /// \brief Checks \c _mdbxc_origins against retained keys and independent sequence evidence.
         /// \param txn Active transaction.
-        /// \return \c true when every changelog origin has one matching index
-        /// entry with the same max seq, and the index has no extra origins.
-        /// \complexity O(changelog entries + indexed origins).
+        /// \return True when the index includes all tails, even after pruning, and no extra origins.
+        /// \complexity One pass over retained keys, retention markers and the index.
         /// \note Intended for startup diagnostics, manual repair, or rare
         /// integrity checks. Do not call from the normal pull/sync hot path.
         bool origin_index_matches_changelog(MDBX_txn* txn) const {
             txn = checked_txn(txn, "ChangeLogStore::origin_index_matches_changelog");
             ensure_open();
-            const std::vector<OriginTail> expected =
-                collect_changelog_origin_tails(txn);
+            const OriginTails expected = collect_changelog_origin_tails(txn);
 
             OriginIndexStore origins(m_env);
             if (!origins.open_existing(txn)) {
                 return expected.empty();
             }
 
-            const std::vector<NodeId> actual_origins = origins.origins(txn);
-            if (actual_origins.size() != expected.size()) {
-                return false;
-            }
-            for (std::size_t i = 0; i < expected.size(); ++i) {
-                if (actual_origins[i] != expected[i].origin) {
-                    return false;
-                }
-                std::uint64_t actual_seq = 0;
-                if (!origins.last_seq(txn, actual_origins[i], actual_seq) ||
-                    actual_seq != expected[i].seq) {
-                    return false;
-                }
+            const auto actual = origins.origin_tails(txn);
+            if (actual.size() != expected.size()) return false;
+            auto it = expected.begin();
+            for (const auto& entry : actual) {
+                if (entry.origin != it->first || entry.last_seq != it->second) return false;
+                ++it;
             }
             return true;
         }
 
-        /// \brief Rebuilds \c _mdbxc_origins from changelog keys.
+        /// \brief Rebuilds \c _mdbxc_origins without losing pruned origins.
         /// \param txn Active transaction.
         /// \return Number of origins written to the rebuilt index.
         /// \pre Transaction must be writable.
-        /// \complexity O(changelog entries + indexed origins).
+        /// \throws std::logic_error If an indexed position could only be guessed.
+        /// \complexity One pass over retained keys, retention markers and the index.
         /// \note Explicit maintenance operation; ordinary pull does not call it.
         std::size_t rebuild_origin_index(MDBX_txn* txn) {
             txn = checked_txn(txn, "ChangeLogStore::rebuild_origin_index");
             ensure_open();
-            const std::vector<OriginTail> tails =
-                collect_changelog_origin_tails(txn);
+            const OriginTails tails = collect_changelog_origin_tails(txn);
             m_origins.open(txn);
+            // A legacy pruned origin and a spurious index entry are indistinguishable
+            // without a retained row, a local counter or a versioned removal marker.
+            for (const auto& entry : m_origins.origin_tails(txn)) {
+                const auto it = tails.find(entry.origin);
+                if (it == tails.end() || entry.last_seq > it->second) {
+                    throw std::logic_error("Cannot prove changelog tail during origin index rebuild");
+                }
+            }
             m_origins.clear(txn);
             write_origin_tails(txn, tails);
             m_origin_index_ready = true;
@@ -236,10 +246,13 @@ namespace sync {
             return checked_txn_env(txn, m_env, context);
         }
 
-        struct OriginTail {
-            NodeId origin;
-            std::uint64_t seq;
-        };
+        using OriginTails = std::map<NodeId, std::uint64_t>;
+
+        void record_removed_seq(MDBX_txn* txn, const NodeId& origin, std::uint64_t seq) {
+            MetaStore meta(m_env);
+            meta.open(txn);
+            meta.note_removed_seq(txn, origin, seq);
+        }
 
         static void encode_key(const NodeId& origin, std::uint64_t seq,
                                std::vector<std::uint8_t>& out) {
@@ -266,8 +279,10 @@ namespace sync {
             return detail::read_u64_be(bytes + 16);
         }
 
-        std::vector<OriginTail> collect_changelog_origin_tails(MDBX_txn* txn) const {
-            std::vector<OriginTail> out;
+        OriginTails collect_changelog_origin_tails(MDBX_txn* txn) const {
+            OriginTails out;
+            MetaStore meta(m_env);
+            if (meta.open_existing(txn)) out = meta.changelog_floors(txn);
             mdbxc::detail::MdbxCursorGuard cursor;
             check_mdbx(mdbx_cursor_open(txn, m_dbi, cursor.out()),
                        "ChangeLogStore origin scan cursor open failed");
@@ -276,15 +291,8 @@ namespace sync {
             while (rc == MDBX_SUCCESS) {
                 const NodeId origin = decode_key_origin(k);
                 const std::uint64_t seq = decode_key_seq(k);
-                if (out.empty() ||
-                    compare_node_id(out.back().origin, origin) != 0) {
-                    OriginTail tail;
-                    tail.origin = origin;
-                    tail.seq = seq;
-                    out.push_back(tail);
-                } else {
-                    out.back().seq = seq;
-                }
+                std::uint64_t& tail = out[origin];
+                if (seq > tail) tail = seq;
                 rc = mdbx_cursor_get(cursor.get(), &k, &v, MDBX_NEXT);
             }
             if (rc != MDBX_NOTFOUND) {
@@ -293,10 +301,9 @@ namespace sync {
             return out;
         }
 
-        void write_origin_tails(MDBX_txn* txn,
-                                const std::vector<OriginTail>& tails) {
-            for (std::size_t i = 0; i < tails.size(); ++i) {
-                m_origins.note_origin(txn, tails[i].origin, tails[i].seq);
+        void write_origin_tails(MDBX_txn* txn, const OriginTails& tails) {
+            for (const auto& entry : tails) {
+                m_origins.note_origin(txn, entry.first, entry.second);
             }
         }
 
@@ -314,8 +321,7 @@ namespace sync {
         }
 
         void backfill_origin_index(MDBX_txn* txn) {
-            const std::vector<OriginTail> tails =
-                collect_changelog_origin_tails(txn);
+            const OriginTails tails = collect_changelog_origin_tails(txn);
             write_origin_tails(txn, tails);
         }
 

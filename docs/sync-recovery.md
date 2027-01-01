@@ -23,6 +23,16 @@ When the source has pruned a batch needed to continue a receiver cursor, pull
 returns `SnapshotRequired` and no partial later history. The receiver must
 choose a recovery procedure instead of applying a non-contiguous stream.
 
+The origin index is not the only evidence of a source position. Keep the
+local sequence and per-origin removal markers in `_mdbxc_meta` with the
+changelog. Prune or erase only through `ChangeLogStore` and commit the
+metadata together with the deletion. Repairing the index does not restore
+removed batches. If a legacy index claims a position that cannot be confirmed
+independently, rebuilding it or exporting a complete snapshot fails. Do not
+clear the index to bypass this check. Recover from an authoritative copy or
+qualify a new history separately. Upgrade all writers before pruning; an old
+writer does not maintain removal markers.
+
 ## Snapshot Scopes
 
 | Scope | Source selection | Destination result | Cursor effect |

@@ -1120,6 +1120,7 @@ is rejected.
 | `0x03` | `schema_version` | u32 LE | Bumped only when `ChangeBatch` layout or semantics change incompatibly. |
 | `0x04` | `local_seq` | u64 LE | Monotonic per-node counter; `increment_local_seq` is the only mutator. |
 | `0x05` | `created_at_ms` | u64 LE | Wall-clock metadata, not authority for any conflict. |
+| `0x06 ‖ origin[16]` | removal evidence | version 1 byte (`0x01`), u64 LE | Greatest nonzero sequence actually erased or pruned, not the requested cutoff. |
 
 ### `_mdbxc_changelog` (ChangeLogStore)
 
@@ -1130,7 +1131,8 @@ is rejected.
 | Insertion | `MDBX_NOOVERWRITE` so accidental `(origin, seq)` reuse throws |
 | Retention | explicit `prune_up_to(origin, up_to)` removes records where `seq <= up_to` |
 
-`prune_up_to` opens a cursor, walks from `(origin, 0)` until `mdbx_cmp > (origin, up_to)`,
+`prune_up_to` seeks the last retained key at or below its inclusive limit,
+records that position if the origin matches, then walks from `(origin, 0)` until `mdbx_cmp > (origin, up_to)`,
 deletes each hit, then closes. The boundary comparison is on the bytewise
 key, which is why `seq` is big-endian in the key.
 Pull detects when `request.have + 1` is older than the earliest retained
@@ -1149,20 +1151,29 @@ continuation remains outside the implemented contract.
 | Key | `origin_node_id` (16 raw bytes) |
 | Value | u64 LE - max known changelog `seq` for that origin |
 
-This index is a discovery accelerator for hub-style pull. `ChangeLogStore::append`
-updates it atomically with the changelog row. Pull uses the indexed tail to skip
-origins where the requester already has `last_seq`, then still seeks exact
-`have_seq + 1` changelog keys for origins with possible new batches. When an
-upgraded database has legacy changelog rows but no `_mdbxc_origins`, the first
-writable append backfills the index by scanning existing changelog keys.
-Read-only pull keeps a compatibility fallback: if `_mdbxc_origins` is absent or
-empty, origin discovery scans `_mdbxc_changelog`.
+The index records positions independently of retention. `ChangeLogStore::append`
+updates it atomically with the changelog row. Pull also seeks the last retained
+key of each origin, even for a nonempty index: a missing origin or a stale
+lower entry must not hide a batch. This costs one tail seek per retained origin,
+not a scan of all retained batches. Only origins ahead of the requester need
+a batch walk from `have_seq + 1`. When an upgraded database has legacy
+changelog rows but no `_mdbxc_origins`, the first writable append backfills
+the index by scanning existing changelog keys.
 
-`ChangeLogStore::origin_index_matches_changelog()` compares the index against
-the changelog-derived origin tails. `ChangeLogStore::rebuild_origin_index()`
-is the explicit maintenance path for a manually damaged or otherwise partial
-`_mdbxc_origins` DBI; ordinary pull does not rebuild metadata in a read-only
-transaction.
+`erase` and `prune_up_to` preserve independent evidence in the same writer
+as deletion. Roll back the writer on failure. The known position combines
+retained tails, removal evidence and the local origin's `local_seq`. Do not
+count applied-only progress as a retained relay. Missing interior or terminal
+records below a known tail also require recovery, not an empty success.
+
+`ChangeLogStore::origin_index_matches_changelog()` compares this evidence
+with the index. Explicit `rebuild_origin_index()` and complete snapshot export
+reject an unconfirmed higher index entry. Ordinary indexed pull does not
+rebuild in a reader. Upgrade old writers before retention: absent evidence
+cannot distinguish an old pruned foreign history from an injected entry,
+and no metadata can reconstruct history erased before recording it. Do not
+drop the index to bypass the check. See `test_sync_snapshot_continuity` for
+rollback, holes, malformed evidence, multi-origin rebuild and reopen.
 
 These maintenance operations scan the changelog. Use them for startup
 diagnostics, manual repair, or rare integrity checks; do not place them in the

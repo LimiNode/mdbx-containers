@@ -564,6 +564,30 @@ void test_changelog_rebuilds_partial_origin_index() {
         auto txn = conn->transaction(mdbxc::TransactionMode::WRITABLE);
         ChangeLogStore log(conn->env_handle());
         log.open(txn.handle());
+        bool refused = false;
+        try {
+            log.rebuild_origin_index(txn.handle());
+        } catch (const std::logic_error&) {
+            refused = true;
+        }
+        OriginIndexStore origins(conn->env_handle());
+        origins.open(txn.handle());
+        std::uint64_t seq = 0u;
+        if (!refused || !origins.last_seq(txn.handle(), stale_origin, seq) || seq != 9u) {
+            throw std::runtime_error("unknown origin tail was guessed or discarded");
+        }
+        // Only this fixture knows the extra entry was injected, not pruned.
+        // Keep the real partial-index repair below as a positive control.
+        MDBX_val stale = { const_cast<std::uint8_t*>(stale_origin.data()), stale_origin.size() };
+        mdbxc::check_mdbx(mdbx_del(txn.handle(), origins.handle(), &stale, nullptr),
+                          "remove injected origin");
+        txn.commit();
+    }
+
+    {
+        auto txn = conn->transaction(mdbxc::TransactionMode::WRITABLE);
+        ChangeLogStore log(conn->env_handle());
+        log.open(txn.handle());
         const std::size_t origins_written = log.rebuild_origin_index(txn.handle());
         if (origins_written != 2u) {
             throw std::runtime_error("origin rebuild wrote wrong count");
