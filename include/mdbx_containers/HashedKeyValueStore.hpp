@@ -25,13 +25,6 @@ namespace mdbxc {
         SmallValues  ///< One MDBX_DUPSORT DBI; duplicate values contain key and payload bytes.
     };
 
-    template<class KeyT,
-             class ValueT,
-             class Hasher = XXH3Hasher,
-             HashedStoreLayout Layout = HashedStoreLayout::LargeValues>
-    class HashedKeyValueStore;
-
-    /// \class HashedKeyValueStore
     /// \ingroup mdbxc_tables
     /// \brief Map-like table with a hash index over string or byte-vector keys.
     /// \tparam KeyT Key type. Supported types are \c std::string,
@@ -53,9 +46,24 @@ namespace mdbxc {
     /// hasher such as \ref SipHashHasher. Changing the hasher or keyed hasher
     /// material for an existing store changes the lookup domain.
     ///
-    /// \note The default LargeValues layout opens two MDBX DBIs: the records
-    ///       table named by \p name and a hash index named
-    ///       \c name + "__hash_index".
+    /// Both layouts inherit their map operations from
+    /// \ref detail::HashedKeyValueStorePublicApi. Use one layout, hasher and
+    /// value codec per store; matching DBI flags alone do not validate them.
+    /// \thread_safety Not thread-safe. Prefer one wrapper per worker sharing a Connection.
+    template<class KeyT,
+             class ValueT,
+             class Hasher = XXH3Hasher,
+             HashedStoreLayout Layout = HashedStoreLayout::LargeValues>
+    class HashedKeyValueStore;
+
+    /// \ingroup mdbxc_tables
+    /// \brief Default hashed layout for payloads outside the DUPSORT size limit.
+    /// \tparam KeyT String or byte-vector key type.
+    /// \tparam ValueT Payload type.
+    /// \tparam Hasher Stable bucket selector for the lifetime of stored records.
+    /// \details Budget two DBIs: records and a companion with suffix
+    /// \c __hash_index. A new index entry needs an eight-byte duplicate value.
+    /// \thread_safety Not thread-safe. Use one wrapper per worker.
     template<class KeyT, class ValueT, class Hasher>
     class HashedKeyValueStore<KeyT, ValueT, Hasher, HashedStoreLayout::LargeValues> final
         : public BaseTable,
@@ -77,7 +85,7 @@ namespace mdbxc {
             ValueT>;
 
     public:
-        typedef std::pair<KeyT, ValueT> value_type;
+        typedef std::pair<KeyT, ValueT> value_type; ///< Original key and payload.
         using ApiBase::operator=;
 
         /// \brief Constructs a store using an existing connection.
@@ -629,15 +637,18 @@ namespace mdbxc {
         }
     };
 
-    /// \class HashedKeyValueStore
     /// \ingroup mdbxc_tables
     /// \brief Small-value specialization backed by one MDBX_DUPSORT DBI.
+    /// \tparam KeyT String or byte-vector key type.
+    /// \tparam ValueT Payload type.
+    /// \tparam Hasher Stable bucket selector for the lifetime of stored records.
     /// \details
     /// Stores one duplicate value per original key under the 64-bit hash bucket.
-    /// Duplicate values contain the original key bytes and serialized payload,
+    /// Duplicates contain an eight-byte length, original key and serialized payload,
     /// so this layout is intended only for small values. Use the default
     /// LargeValues layout when values may exceed the MDBX_DUPSORT duplicate
     /// value limit.
+    /// \thread_safety Not thread-safe. Use one wrapper per worker.
     template<class KeyT, class ValueT, class Hasher>
     class HashedKeyValueStore<KeyT, ValueT, Hasher, HashedStoreLayout::SmallValues> final
         : public BaseTable,
@@ -659,7 +670,7 @@ namespace mdbxc {
             ValueT>;
 
     public:
-        typedef std::pair<KeyT, ValueT> value_type;
+        typedef std::pair<KeyT, ValueT> value_type; ///< Original key and payload.
         using ApiBase::operator=;
 
         /// \brief Constructs a small-value store using an existing connection.
