@@ -126,10 +126,27 @@ configuration files, paths and IDs. Up to 16 routes are supported by default.
   indistinguishable joint rollback. A local success is not a remote receipt.
 - `message_bytes`, `ttl_ms` and `fresh_ms` control compatible limits. Fault
   testing only: `lose=N` drops one data reply at N; `barrier=before-local`,
-  `local`, `before-apply`, `applied`, `ack` or `cleaned` prints a barrier and
-  suspends the process. Do not use these controls in live configurations.
+  `local`, `before-apply`, `applied`, `ack`, `cleaned` or `published` (after
+  successful `dispatch`) prints a barrier and suspends the process.
+  Do not use these controls in live configurations.
 - The example explicitly registers **only** POST
   `/mdbxc/experimental/mxvo/1` on 127.0.0.1. Default Simple-Web listeners
   still expose pull/push only (logical and MXVO requests receive 404).
   HTTP 200 alone does not mean verified success. Exit 2 stops the command;
   inspect both durable sides before deciding how to recover.
+
+### What a controlled handover proves
+
+The test kills the sender after publication. The receiver can still serve
+the confirmed cut while its session, witness, freshness and lag checks hold.
+A later local commit without a receipt leaves **one commit at risk** in this
+fixture, not a general RPO bound. The stale read is refused. The supervisor
+recovers the original writer, catches up and verifies the application view.
+If it cannot reconcile the suffix, it must stop.
+
+Only after stopping both endpoints and revoking the old term does the test
+appoint a new writer. It rebuilds this small ASCII data set on a private path,
+checks rows and duplicate order before routing and starts a fresh follower on
+the former writer's host. Positions restart in the new term. This is a
+supervised application export, not promotion of a copied MDBX file, automatic
+failover, or a generic binary migration procedure.
