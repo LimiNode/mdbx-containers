@@ -174,6 +174,17 @@ int main() {
     }
     MDBXC_TEST_ASSERT(legacy_bad_cast);
 
+    // Both interpretations can succeed. Build a complete frame through
+    // the public API without depending on the compiler's spelling of a tag.
+    mdbxc::AnyValueTable<std::string> raw(conn, "test_any_tagged", MDBX_DB_DEFAULTS);
+    const std::string payload("a\0b", 3);
+    tagged.set<std::string>("framed", payload);
+    const auto frame = raw.get<std::string>("framed");
+    MDBXC_TEST_ASSERT(frame != payload);
+    raw.set<std::string>("raw", frame);
+    MDBXC_TEST_ASSERT(raw.get<std::string>("raw") == frame);
+    MDBXC_TEST_ASSERT(tagged.get<std::string>("raw") == payload);
+
 #if __cplusplus >= 201703L
     MDBXC_TEST_ASSERT(!legacy.find<int>("legacy").has_value());
 #else

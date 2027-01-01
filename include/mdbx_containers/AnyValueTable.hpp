@@ -356,8 +356,9 @@ namespace mdbxc {
         /// \param enabled Enables check when set to true.
         /// \note When enabled, newly written values are stored with a type-tag
         ///       prefix and reads validate that prefix before deserialization.
-        ///       Existing raw records behave as type mismatches while this flag
-        ///       is enabled.
+        ///       This switch neither converts records nor detects their format.
+        ///       Raw bytes can form a valid tagged value. Choose one mode from
+        ///       a trusted schema, not from the contents of individual records.
         void set_type_tag_check(bool enabled) noexcept { m_check_type_tag = enabled; }
 
     private:
