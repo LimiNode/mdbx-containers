@@ -110,6 +110,13 @@ void test_public_tables_reject_foreign_transactions() {
                                 [&kv, raw] { kv.insert_or_assign(1, 10, raw); });
         expect_invalid_argument("KeyTable raw txn",
                                 [&keys, raw] { keys.insert(1, raw); });
+        // Even a reversed range must validate ownership before returning empty.
+        expect_invalid_argument("KeyTable contains_range",
+                                [&keys, raw] { keys.contains_range(2, 1, raw); });
+        expect_invalid_argument("KeyValueTable count_range",
+                                [&kv, raw] { kv.count_range(2, 1, raw); });
+        expect_invalid_argument("KeyMultiValueTable count_range",
+                                [&multi, &foreign] { multi.count_range(2, 1, foreign); });
         expect_invalid_argument("ValueTable raw txn",
                                 [&value, raw] { value.set(10, raw); });
         expect_invalid_argument("SequenceTable raw txn",
