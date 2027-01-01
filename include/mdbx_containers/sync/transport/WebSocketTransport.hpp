@@ -164,9 +164,11 @@ namespace sync {
             const PullRequest request =
                 TransportMessageCodec::decode_pull_request(
                     binary_message, &m_bounds);
-            const PullResponse response = m_engine.handle_pull(request);
-            return TransportMessageCodec::encode_pull_response(
-                response, &m_bounds);
+            detail::SnapshotReply reply(m_engine);
+            auto encoded = TransportMessageCodec::encode_pull_response(
+                reply.pull(request), &m_bounds);
+            reply.issued();
+            return encoded;
         }
 
         std::vector<std::uint8_t> handle_push(
@@ -221,8 +223,11 @@ namespace sync {
             }
             const LogicalRecoveryRequest request =
                 LogicalRecoveryProtocolCodec::decode_request(binary_message, &m_bounds);
-            return LogicalRecoveryProtocolCodec::encode_response(
-                m_engine.handle_logical_recovery(request), &m_bounds);
+            detail::SnapshotReply reply(m_engine);
+            auto encoded = LogicalRecoveryProtocolCodec::encode_response(
+                reply.recover(request), &m_bounds);
+            reply.issued();
+            return encoded;
         }
 
         SyncEngine& m_engine;
