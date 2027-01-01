@@ -432,10 +432,13 @@ namespace sync {
         /// its manifest DBIs and leaves global raw-sync progress unchanged.
         /// \c CompleteUserDatabase replaces the complete named-user-DBI
         /// inventory and bootstraps the applied cursor from its source tail.
+        /// Neither scope may overwrite a destination with persistent logical state.
+        /// \param chunk Raw snapshot chunk, starting with page zero.
+        /// \return Import progress; only the final successful commit reports completion.
+        /// \throws std::logic_error If the target is not fresh or the page is incompatible.
         FullSnapshotImportResult apply_full_snapshot_chunk(
                 const FullSnapshotChunk& chunk) {
             FullSnapshotCodec::validate(chunk);
-            reject_versioned_full_snapshot_manifest(chunk.manifest);
             FullSnapshotImportResult result;
             Connection::SyncApplyNotification notification;
             bool notification_ready = false;
@@ -465,7 +468,9 @@ namespace sync {
                 const FullSnapshotChunk& chunk,
                 const LogicalRecoveryBaseline* baseline = nullptr) {
             FullSnapshotCodec::validate(chunk);
-            reject_versioned_full_snapshot_manifest(chunk.manifest);
+            if (chunk.replacement_scope != FullSnapshotScope::CompleteUserDatabase) {
+                throw std::invalid_argument("logical recovery requires CompleteUserDatabase");
+            }
             if (chunk.has_more ? baseline != nullptr : baseline == nullptr) {
                 throw std::invalid_argument(
                     "logical recovery baseline must accompany only the final page");
@@ -2581,18 +2586,19 @@ namespace sync {
             }
         }
 
+        bool has_persistent_logical_state(MDBX_txn* txn) const {
+            MDBX_env* env = m_conn->env_handle();
+            return SchemaRegistryStore(env).has_entries(txn) ||
+                   LogicalDeliveryStore(env).has_persistent_state(txn) ||
+                   LogicalDeliveryOrderStore(env).has_entries(txn) ||
+                   LogicalJournalStore(env).has_persistent_state(txn) ||
+                   LogicalOutboxStore(env).has_persistent_state(txn) ||
+                   existing_user_dbi_has_entries(txn, "_mdbxc_logical_dbi_bindings");
+        }
+
         void require_raw_only_complete_snapshot_source(MDBX_txn* txn) const {
             try {
-                SchemaRegistryStore schemas(m_conn->env_handle());
-                LogicalDeliveryStore delivery(m_conn->env_handle());
-                LogicalDeliveryOrderStore order(m_conn->env_handle());
-                LogicalJournalStore journal(m_conn->env_handle());
-                LogicalOutboxStore outbox(m_conn->env_handle());
-                if (schemas.has_entries(txn) ||
-                    delivery.has_persistent_state(txn) ||
-                    order.has_entries(txn) ||
-                    journal.has_persistent_state(txn) ||
-                    outbox.has_persistent_state(txn)) {
+                if (has_persistent_logical_state(txn)) {
                     throw FullSnapshotLogicalStateUnsupported();
                 }
             } catch (const FullSnapshotLogicalStateUnsupported&) {
@@ -2615,12 +2621,6 @@ namespace sync {
                         manifest[i].dbi_name);
                 }
             }
-        }
-
-        void reject_versioned_full_snapshot_manifest(
-                const std::vector<FullSnapshotManifestEntry>& manifest) const {
-            auto txn = m_conn->transaction(TransactionMode::READ_ONLY);
-            reject_versioned_full_snapshot_manifest(txn.handle(), manifest);
         }
 
         void collect_logical_recovery_baseline(
@@ -2972,27 +2972,10 @@ namespace sync {
             }
         }
 
-        void require_fresh_logical_recovery_target(MDBX_txn* txn) const {
-            SchemaRegistryStore schemas(m_conn->env_handle());
-            LogicalDeliveryStore delivery(m_conn->env_handle());
-            LogicalDeliveryOrderStore order(m_conn->env_handle());
-            LogicalJournalStore journal(m_conn->env_handle());
-            LogicalOutboxStore outbox(m_conn->env_handle());
-            if (schemas.has_entries(txn) || delivery.has_persistent_state(txn) ||
-                order.has_entries(txn) || journal.has_persistent_state(txn) ||
-                outbox.has_persistent_state(txn)) {
-                throw std::logic_error(
-                    "logical recovery destination has persistent logical state");
-            }
-        }
-
         void apply_logical_recovery_baseline(
                 MDBX_txn* txn,
                 const FullSnapshotImportSession& session,
                 const LogicalRecoveryBaseline& baseline) {
-            validate_logical_recovery_baseline(session, baseline);
-            require_fresh_logical_recovery_target(txn);
-
             SchemaRegistryStore schemas(m_conn->env_handle());
             LogicalDeliveryStore delivery(m_conn->env_handle());
             LogicalDeliveryOrderStore order(m_conn->env_handle());
@@ -3635,14 +3618,25 @@ namespace sync {
                 throw std::logic_error(
                     "full snapshot destination node identity appears in source tail");
             }
-            if (meta.get_local_seq(txn) != 0u) {
+            reject_versioned_full_snapshot_manifest(txn, session.manifest);
+            if (has_persistent_logical_state(txn)) {
+                throw std::logic_error(
+                    "full snapshot destination has persistent logical state");
+            }
+            if (!meta.changelog_floors(txn).empty() ||
+                existing_user_dbi_has_entries(txn, "_mdbxc_changelog") ||
+                existing_user_dbi_has_entries(txn, "_mdbxc_origins")) {
                 throw std::logic_error(
                     "full snapshot destination has local changelog history");
             }
-            SyncCursor applied;
-            if (!read_applied_cursor(txn, applied).last_seq_by_origin.empty()) {
+            if (existing_user_dbi_has_entries(txn, "_mdbxc_applied")) {
                 throw std::logic_error(
                     "full snapshot destination has an applied cursor");
+            }
+            if (existing_user_dbi_has_entries(txn, "_mdbxc_receiver_mode") ||
+                existing_user_dbi_has_entries(txn, "_mdbxc_selective_progress")) {
+                throw std::logic_error(
+                    "full snapshot destination already accepted replication");
             }
 
             if (session.replacement_scope ==
@@ -3723,20 +3717,13 @@ namespace sync {
                     chunk.replacement_scope ==
                         FullSnapshotScope::CompleteUserDatabase &&
                     !m_full_snapshot_import_options.persist_complete_staging;
-                std::unique_ptr<FullSnapshotImportSession> session(
-                    new FullSnapshotImportSession());
-                session->source_node_id = chunk.source_node_id;
-                session->source_db_uuid = chunk.source_db_uuid;
-                session->snapshot_id = chunk.snapshot_id;
-                session->source_tail = chunk.source_tail;
-                session->replacement_scope = chunk.replacement_scope;
-                session->manifest_version = chunk.manifest_version;
-                session->manifest = chunk.manifest;
-                session->logical_recovery = logical_recovery;
-                for (std::size_t i = 0u; i < session->manifest.size(); ++i) {
-                    session->replacement_state[session->manifest[i].dbi_name] =
-                        FullSnapshotImportSession::ReplacementState::NotSeen;
-                }
+                auto session = make_full_snapshot_import_session(chunk, logical_recovery);
+                // Avoid staging a known-incompatible image. This is only an
+                // early check: the final writer must repeat it before any put.
+                auto read = m_conn->transaction(TransactionMode::READ_ONLY);
+                MetaStore meta(m_conn->env_handle());
+                meta.open(read.handle());
+                require_fresh_full_snapshot_target(read.handle(), meta, *session);
                 m_full_snapshot_import_session = std::move(session);
             }
 
@@ -3778,8 +3765,7 @@ namespace sync {
                 MetaStore meta(m_conn->env_handle());
                 meta.open(txn.handle());
                 require_fresh_full_snapshot_target(txn.handle(), meta, session);
-                if (!logical_recovery &&
-                    session.replacement_scope ==
+                if (session.replacement_scope ==
                         FullSnapshotScope::CompleteUserDatabase) {
                     ReceiverReplicationModeStore receiver_mode(
                         m_conn->env_handle());
@@ -3795,7 +3781,6 @@ namespace sync {
                                                        *logical_baseline);
                     validate_logical_recovery_import_bounds(session,
                                                             *logical_baseline);
-                    require_fresh_logical_recovery_target(txn.handle());
                 }
 
                 std::vector<std::string> affected_dbi_names;

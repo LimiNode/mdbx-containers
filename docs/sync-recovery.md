@@ -70,8 +70,14 @@ sequenceDiagram
     W->>DB: one final transaction: replace user DBIs and bootstrap cursor
 ```
 
-The receiver validates every page against immutable page-zero metadata. It
-does not mutate user DBIs before the final page.
+The receiver validates every page against immutable page-zero metadata.
+For raw and logical-aware recovery, it checks the destination before staging
+and again in the final writer. No manifest DBI may already contain data.
+Even an empty DBI is unsafe if the receiver has prior replication state:
+this includes retained or removed history, applied progress, receiver mode,
+selective progress, logical schema, replay markers, watermarks, order,
+journal or outbox. The import rejects that state without clearing it.
+Use a separate fresh destination. No user DBI changes before the final commit.
 
 The source assigns each in-memory snapshot session, including logical-aware
 recovery, an opaque 128-bit identifier from the operating system's random
