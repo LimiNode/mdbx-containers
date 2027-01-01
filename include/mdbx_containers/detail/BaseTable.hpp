@@ -17,6 +17,7 @@
 namespace mdbxc {
 
     class TableSequence;
+    enum class HashedStoreLayout;
 
     namespace sync {
         template<class, class, class> class VersionedKeyValueTable;
@@ -58,9 +59,12 @@ namespace mdbxc {
             : BaseTable(std::move(connection), std::move(name), flags, nullptr) {}
 
     private:
+        template<class, class, class, HashedStoreLayout> friend class HashedKeyValueStore;
+        using DbiPreflight = void (*)(MDBX_txn*, const std::string&, MDBX_db_flags_t);
         using DescribeMap = bool (*)(detail::storage_v1::MapFormat&);
         BaseTable(std::shared_ptr<Connection> connection, std::string name,
-                  MDBX_db_flags_t flags, DescribeMap describe, bool checked_only = false)
+                  MDBX_db_flags_t flags, DescribeMap describe, bool checked_only = false,
+                  DbiPreflight preflight = nullptr)
             : m_connection(std::move(connection)), m_name(std::move(name)) {
             if (!m_connection) {
                 throw std::invalid_argument("BaseTable requires a non-null Connection");
@@ -89,6 +93,7 @@ namespace mdbxc {
             } else if (m_connection->m_config->track_table_bindings) {
                 m_connection->bind_table(m_name, txn, open_flags, false, m_dbi, &m_builtin_order);
             } else {
+                if (preflight) preflight(txn.handle(), m_name, open_flags);
                 check_mdbx(mdbx_dbi_open(txn.handle(), m_name.c_str(), open_flags, &m_dbi),
                            "Failed to open table");
             }

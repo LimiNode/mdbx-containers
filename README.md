@@ -485,6 +485,15 @@ cache.insert_or_assign("url:https://example.test", "queued");
 std::string state = cache.at("url:https://example.test");
 ```
 
+For `SmallValues`, a duplicate includes an 8-byte key length, the key and
+the serialized value. For `LargeValues`, a new index entry needs an 8-byte
+ordinal. Both must fit any positive `Config::max_dupsort_value_size`; native
+size limits apply even with that cap disabled. A size check precedes the
+first change to each row. If a hashed call fails **after** it has changed
+anything (including earlier rows in `append` or `reconcile`), its writer can
+no longer commit. Roll back the entire borrowed writer before retrying;
+automatic transactions roll back on failure.
+
 ### Key-only table
 
 ```cpp
