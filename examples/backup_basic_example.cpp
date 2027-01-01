@@ -1,6 +1,6 @@
 #include <mdbx_containers.hpp>
+#include "example_databases.hpp"
 #include <cstdint>
-#include <cstdio>
 #include <iostream>
 #include <map>
 #include <string>
@@ -8,10 +8,10 @@
 int main() {
     using namespace mdbxc;
 
-    const std::string db_path = "backup_basic_source.mdbx";
-    const std::string backup_path = "backup_basic_target.mdbx";
-    std::remove(db_path.c_str());
-    std::remove(backup_path.c_str());
+    // Both files belong to this run. Close both handles before cleanup.
+    example::Databases files;
+    const auto& db_path = files.first();
+    const auto& backup_path = files.second();
 
     {
         Config cfg;
@@ -44,10 +44,9 @@ int main() {
         std::map<int, std::string> data = kv.retrieve_all();
         std::cout << "verified " << data.size() << " records in backup" << std::endl;
         if (data.size() != 100u) return 1;
-        if (data.at(42) != "value_42") return 2;
+        for (int i = 0; i < 100; ++i)
+            if (data.at(i) != "value_" + std::to_string(i)) return 2;
     }
 
-    std::remove(db_path.c_str());
-    std::remove(backup_path.c_str());
     return 0;
 }
