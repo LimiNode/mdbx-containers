@@ -46,7 +46,7 @@ namespace sync {
         explicit SchemaRegistryStore(
                 MDBX_env* env,
                 const std::string& dbi_name = "_mdbxc_sync_schema")
-            : m_env(env), m_dbi_name(dbi_name), m_dbi(0), m_open(false) {}
+            : m_env(env), m_dbi_name(dbi_detail::checked_name(dbi_name)), m_dbi(0), m_open(false) {}
 
         /// \brief Opens the registry DBI inside the supplied transaction.
         void open(MDBX_txn* txn) {

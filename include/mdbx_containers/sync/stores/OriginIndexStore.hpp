@@ -34,7 +34,7 @@ namespace sync {
         /// \brief Constructs a wrapper bound to \p env.
         OriginIndexStore(MDBX_env* env,
                          const std::string& dbi_name = "_mdbxc_origins")
-            : m_env(env), m_dbi_name(dbi_name), m_dbi(0), m_open(false) {}
+            : m_env(env), m_dbi_name(dbi_detail::checked_name(dbi_name)), m_dbi(0), m_open(false) {}
 
         /// \brief Opens or creates the DBI inside the supplied transaction.
         void open(MDBX_txn* txn) {

@@ -34,7 +34,7 @@ namespace sync {
         /// \param env Live MDBX environment.
         /// \param dbi_name DBI name; defaults to \c _mdbxc_meta.
         MetaStore(MDBX_env* env, const std::string& dbi_name = "_mdbxc_meta")
-            : m_env(env), m_dbi_name(dbi_name), m_dbi(0), m_open(false) {}
+            : m_env(env), m_dbi_name(dbi_detail::checked_name(dbi_name)), m_dbi(0), m_open(false) {}
 
         /// \brief Opens the DBI inside the supplied transaction.
         /// \details Idempotent. Must be called before any other access.

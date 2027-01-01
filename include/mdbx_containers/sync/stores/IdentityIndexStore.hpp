@@ -40,7 +40,7 @@ namespace sync {
     public:
         IdentityIndexStore(MDBX_env* env,
                            const std::string& dbi_name = "_mdbxc_identity_index")
-            : m_env(env), m_dbi_name(dbi_name), m_dbi(0), m_open(false) {}
+            : m_env(env), m_dbi_name(dbi_detail::checked_name(dbi_name)), m_dbi(0), m_open(false) {}
 
         void open(MDBX_txn* txn) {
             txn = checked_txn(txn, "IdentityIndexStore::open");

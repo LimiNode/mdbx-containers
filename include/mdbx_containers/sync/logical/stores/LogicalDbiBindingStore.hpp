@@ -34,7 +34,7 @@ namespace sync {
         explicit LogicalDbiBindingStore(
                 MDBX_env* env,
                 const std::string& dbi_name = "_mdbxc_logical_dbi_bindings")
-            : m_env(env), m_dbi_name(dbi_name), m_dbi(0), m_open(false) {}
+            : m_env(env), m_dbi_name(dbi_detail::checked_name(dbi_name)), m_dbi(0), m_open(false) {}
 
         void register_or_verify(MDBX_txn* txn,
                                 const std::string& user_dbi_name,

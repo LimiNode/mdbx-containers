@@ -33,10 +33,16 @@ namespace dbi_detail {
         bool found = false;
     };
 
-    inline NamedDbiInfo lookup_named_dbi(MDBX_txn* txn, const std::string& name) {
+    // Validate before a store retains a name for zero-terminated native calls.
+    inline const std::string& checked_name(const std::string& name) {
         if (!detail::valid_native_name(name)) {
             throw std::invalid_argument("Invalid named DBI");
         }
+        return name;
+    }
+
+    inline NamedDbiInfo lookup_named_dbi(MDBX_txn* txn, const std::string& name) {
+        checked_name(name);
         NamedDbiInfo info;
         if (!catalog_contains(txn, name.data(), name.size())) return info;
         struct Match {
