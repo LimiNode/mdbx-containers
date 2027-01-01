@@ -214,10 +214,10 @@ namespace mdbxc {
             return get_or(std::move(default_value), checked_read_txn(txn));
         }
 
-        /// \brief Updates the stored value in place.
+        /// \brief Reads, modifies and writes back the singleton if present.
         /// \tparam Fn Functor accepting \c ValueT&.
-        /// \param fn Function applied to the stored value.
-        /// \param txn Optional transaction handle.
+        /// \param fn Called with a temporary only if present. Do not retain it.
+        /// \param txn Optional writer. Null reuses the thread transaction or starts one.
         /// \return \c true if the value existed and was updated.
         template<class Fn>
         bool update(Fn&& fn, MDBX_txn* txn = nullptr) {
@@ -234,10 +234,10 @@ namespace mdbxc {
             return res;
         }
 
-        /// \brief Updates the stored value in place using an external transaction.
+        /// \brief Reads, modifies and writes back the singleton if present.
         /// \tparam Fn Functor accepting \c ValueT&.
-        /// \param fn Function applied to the stored value.
-        /// \param txn Active transaction wrapper.
+        /// \param fn Called with a temporary only if present. Do not retain it.
+        /// \param txn Borrowed active writer on this connection.
         /// \return \c true if the value existed and was updated.
         template<class Fn>
         bool update(Fn&& fn, const Transaction& txn) {

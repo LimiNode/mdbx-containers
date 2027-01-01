@@ -51,12 +51,17 @@ namespace mdbxc {
     ///       compatible \c KeyOrderedMultiValueTable storage contract: the same
     ///       key comparator choice, ascending bytewise duplicate ordering, and
     ///       duplicate values encoded with this table's internal order prefix.
+    /// \warning Mutations using an explicit transaction do not commit it.
+    /// Roll back the whole writer after failure, especially after bulk append
+    /// or replacement, which may have changed earlier rows.
+    /// \thread_safety Use a separate wrapper and transaction per worker.
     template<class KeyT, class ValueT, class Options = DefaultTableOptions>
     class KeyOrderedMultiValueTable final : public BaseTable {
         template<class, class, class, class, class>
         friend class sync::KeyOrderedMultiValueTableDestructiveLogicalAdapter;
 
     public:
+        /// \brief One key and value, excluding the private order prefix.
         typedef std::pair<KeyT, ValueT> value_type;
 
         /// \brief Constructs table using existing connection.
@@ -97,7 +102,7 @@ namespace mdbxc {
         }
 
         /// \brief Loads all key-value pairs into a vector.
-        /// \param container Output vector.
+        /// \param container Destination. New pairs follow any existing entries.
         /// \param txn Optional transaction handle.
         void load(std::vector<value_type>& container, MDBX_txn* txn = nullptr) const {
             with_transaction([this, &container](MDBX_txn* t) {
@@ -106,7 +111,7 @@ namespace mdbxc {
         }
 
         /// \brief Loads all key-value pairs into a vector.
-        /// \param container Output vector.
+        /// \param container Destination. New pairs follow any existing entries.
         /// \param txn Active transaction wrapper.
         void load(std::vector<value_type>& container, const Transaction& txn) const {
             load(container, checked_read_txn(txn));
@@ -129,6 +134,7 @@ namespace mdbxc {
         }
 
         /// \brief Convenience wrapper around \ref retrieve_all_vector().
+        /// \return Owned pairs in MDBX key order and current append order within each key.
         std::vector<value_type> operator()() const {
             return retrieve_all_vector();
         }
@@ -161,6 +167,8 @@ namespace mdbxc {
         /// \param key Key to append to.
         /// \param value Value to append.
         /// \param txn Optional transaction handle.
+        /// \throws std::length_error If the prefixed value exceeds the configured duplicate limit.
+        /// \throws std::overflow_error If the per-key order is exhausted.
         void append(const KeyT& key, const ValueT& value, MDBX_txn* txn = nullptr) {
             with_transaction([this, &key, &value](MDBX_txn* t) {
                 db_append_one(key, value, t);
@@ -171,16 +179,28 @@ namespace mdbxc {
         /// \param key Key to append to.
         /// \param value Value to append.
         /// \param txn Active transaction wrapper.
+        /// \throws std::length_error If the prefixed value exceeds the configured duplicate limit.
+        /// \throws std::overflow_error If the per-key order is exhausted.
         void append(const KeyT& key, const ValueT& value, const Transaction& txn) {
             append(key, value, checked_write_txn(txn));
         }
 
         /// \brief Alias for \ref append().
+        /// \param key Key to append to.
+        /// \param value New occurrence; existing identical values are retained.
+        /// \param txn Optional writer. Null reuses the thread transaction or starts one.
+        /// \throws std::length_error If the prefixed value exceeds the configured duplicate limit.
+        /// \throws std::overflow_error If the per-key order is exhausted.
         void insert(const KeyT& key, const ValueT& value, MDBX_txn* txn = nullptr) {
             append(key, value, txn);
         }
 
         /// \brief Alias for \ref append().
+        /// \param key Key to append to.
+        /// \param value New occurrence; existing identical values are retained.
+        /// \param txn Borrowed active writer on this connection.
+        /// \throws std::length_error If the prefixed value exceeds the configured duplicate limit.
+        /// \throws std::overflow_error If the per-key order is exhausted.
         void insert(const KeyT& key, const ValueT& value, const Transaction& txn) {
             append(key, value, checked_write_txn(txn));
         }
@@ -204,6 +224,7 @@ namespace mdbxc {
         /// \brief Replaces all table content with pairs from a vector.
         /// \param container Source pairs in the desired stored order.
         /// \param txn Optional transaction handle.
+        /// \throws std::logic_error If this DBI is registered for logical Sync.
         void replace_with(const std::vector<value_type>& container, MDBX_txn* txn = nullptr) {
             with_transaction([this, &container](MDBX_txn* t) {
 #           if MDBXC_SYNC_ENABLED
@@ -217,6 +238,7 @@ namespace mdbxc {
         /// \brief Replaces all table content with pairs from a vector.
         /// \param container Source pairs in the desired stored order.
         /// \param txn Active transaction wrapper.
+        /// \throws std::logic_error If this DBI is registered for logical Sync.
         void replace_with(const std::vector<value_type>& container, const Transaction& txn) {
             replace_with(container, checked_write_txn(txn));
         }
@@ -242,6 +264,9 @@ namespace mdbxc {
         }
 
         /// \brief Checks whether a key exists.
+        /// \param key Key to look up.
+        /// \param txn Optional read handle. Null reuses the thread transaction or starts one.
+        /// \return True if the key has at least one value.
         bool contains(const KeyT& key, MDBX_txn* txn = nullptr) const {
             bool result = false;
             with_transaction([this, &key, &result](MDBX_txn* t) {
@@ -251,21 +276,34 @@ namespace mdbxc {
         }
 
         /// \brief Checks whether a key exists.
+        /// \param key Key to look up.
+        /// \param txn Borrowed active reader or writer on this connection.
+        /// \return True if the key has at least one value.
         bool contains(const KeyT& key, const Transaction& txn) const {
             return contains(key, checked_read_txn(txn));
         }
 
         /// \brief Checks whether a key-value pair exists.
+        /// \param key Key whose values to search.
+        /// \param value Value to compare by serialized bytes.
+        /// \param txn Optional read handle. Null reuses the thread transaction or starts one.
+        /// \return True if any occurrence matches, ignoring the order prefix.
         bool contains(const KeyT& key, const ValueT& value, MDBX_txn* txn = nullptr) const {
             return count(key, value, txn) > 0;
         }
 
         /// \brief Checks whether a key-value pair exists.
+        /// \param key Key whose values to search.
+        /// \param value Value to compare by serialized bytes.
+        /// \param txn Borrowed active reader or writer on this connection.
+        /// \return True if any occurrence matches, ignoring the order prefix.
         bool contains(const KeyT& key, const ValueT& value, const Transaction& txn) const {
             return contains(key, value, checked_read_txn(txn));
         }
 
         /// \brief Counts all stored pairs.
+        /// \param txn Optional read handle. Null reuses the thread transaction or starts one.
+        /// \return Total number of pairs, including repeated values.
         std::size_t count(MDBX_txn* txn = nullptr) const {
             std::size_t result = 0;
             with_transaction([this, &result](MDBX_txn* t) {
@@ -275,11 +313,16 @@ namespace mdbxc {
         }
 
         /// \brief Counts all stored pairs.
+        /// \param txn Borrowed active reader or writer on this connection.
+        /// \return Total number of pairs, including repeated values.
         std::size_t count(const Transaction& txn) const {
             return count(checked_read_txn(txn));
         }
 
         /// \brief Counts values stored for a key.
+        /// \param key Key to look up.
+        /// \param txn Optional read handle. Null reuses the thread transaction or starts one.
+        /// \return Number of occurrences under the key, or zero if absent.
         std::size_t count(const KeyT& key, MDBX_txn* txn = nullptr) const {
             std::size_t result = 0;
             with_transaction([this, &key, &result](MDBX_txn* t) {
@@ -289,11 +332,18 @@ namespace mdbxc {
         }
 
         /// \brief Counts values stored for a key.
+        /// \param key Key to look up.
+        /// \param txn Borrowed active reader or writer on this connection.
+        /// \return Number of occurrences under the key, or zero if absent.
         std::size_t count(const KeyT& key, const Transaction& txn) const {
             return count(key, checked_read_txn(txn));
         }
 
         /// \brief Counts exact value matches under a key.
+        /// \param key Key whose duplicates to search.
+        /// \param value Value to compare by serialized bytes.
+        /// \param txn Optional read handle. Null reuses the thread transaction or starts one.
+        /// \return Number of matching occurrences, ignoring order prefixes.
         std::size_t count(const KeyT& key, const ValueT& value, MDBX_txn* txn = nullptr) const {
             std::size_t result = 0;
             with_transaction([this, &key, &value, &result](MDBX_txn* t) {
@@ -303,21 +353,32 @@ namespace mdbxc {
         }
 
         /// \brief Counts exact value matches under a key.
+        /// \param key Key whose duplicates to search.
+        /// \param value Value to compare by serialized bytes.
+        /// \param txn Borrowed active reader or writer on this connection.
+        /// \return Number of matching occurrences, ignoring order prefixes.
         std::size_t count(const KeyT& key, const ValueT& value, const Transaction& txn) const {
             return count(key, value, checked_read_txn(txn));
         }
 
         /// \brief Checks whether the table has no pairs.
+        /// \param txn Optional read handle. Null reuses the thread transaction or starts one.
+        /// \return True if the table has no pairs.
         bool empty(MDBX_txn* txn = nullptr) const {
             return count(txn) == 0;
         }
 
         /// \brief Checks whether the table has no pairs.
+        /// \param txn Borrowed active reader or writer on this connection.
+        /// \return True if the table has no pairs.
         bool empty(const Transaction& txn) const {
             return empty(checked_read_txn(txn));
         }
 
         /// \brief Erases all values for a key.
+        /// \param key Key whose entire sequence to remove.
+        /// \param txn Optional writer. Null reuses the thread transaction or starts one.
+        /// \throws std::logic_error If this DBI is registered for logical Sync.
         /// \return \c true if the key existed.
         bool erase(const KeyT& key, MDBX_txn* txn = nullptr) {
             bool result = false;
@@ -331,12 +392,19 @@ namespace mdbxc {
         }
 
         /// \brief Erases all values for a key.
+        /// \param key Key whose entire sequence to remove.
+        /// \param txn Borrowed active writer on this connection.
+        /// \throws std::logic_error If this DBI is registered for logical Sync.
         /// \return \c true if the key existed.
         bool erase(const KeyT& key, const Transaction& txn) {
             return erase(key, checked_write_txn(txn));
         }
 
         /// \brief Erases all exact value matches under a key.
+        /// \param key Key whose duplicates to search.
+        /// \param value Value to remove by serialized byte equality.
+        /// \param txn Optional writer. Null reuses the thread transaction or starts one.
+        /// \throws std::logic_error If this DBI is registered for logical Sync.
         /// \return Number of removed values.
         std::size_t erase(const KeyT& key, const ValueT& value, MDBX_txn* txn = nullptr) {
             std::size_t removed = 0;
@@ -350,6 +418,10 @@ namespace mdbxc {
         }
 
         /// \brief Erases all exact value matches under a key.
+        /// \param key Key whose duplicates to search.
+        /// \param value Value to remove by serialized byte equality.
+        /// \param txn Borrowed active writer on this connection.
+        /// \throws std::logic_error If this DBI is registered for logical Sync.
         /// \return Number of removed values.
         std::size_t erase(const KeyT& key, const ValueT& value, const Transaction& txn) {
             return erase(key, value, checked_write_txn(txn));
@@ -360,6 +432,7 @@ namespace mdbxc {
         /// \param index Zero-based append-order index under \p key.
         /// \param txn Optional transaction handle.
         /// \return \c true if the indexed value existed and was removed.
+        /// \throws std::logic_error If this DBI is registered for logical Sync.
         bool erase_at(const KeyT& key, std::size_t index, MDBX_txn* txn = nullptr) {
             bool removed = false;
             with_transaction([this, &key, &index, &removed](MDBX_txn* t) {
@@ -372,11 +445,18 @@ namespace mdbxc {
         }
 
         /// \brief Erases the value at a zero-based position within one key.
+        /// \param key Key whose value sequence to edit.
+        /// \param index Zero-based position in the current sequence, not a persistent id.
+        /// \param txn Borrowed active writer on this connection.
+        /// \return True if the indexed value was present and removed.
+        /// \throws std::logic_error If this DBI is registered for logical Sync.
         bool erase_at(const KeyT& key, std::size_t index, const Transaction& txn) {
             return erase_at(key, index, checked_write_txn(txn));
         }
 
         /// \brief Removes all pairs.
+        /// \param txn Optional writer. Null reuses the thread transaction or starts one.
+        /// \throws std::logic_error If this DBI is registered for logical Sync.
         void clear(MDBX_txn* txn = nullptr) {
             with_transaction([this](MDBX_txn* t) {
 #           if MDBXC_SYNC_ENABLED
@@ -387,6 +467,8 @@ namespace mdbxc {
         }
 
         /// \brief Removes all pairs.
+        /// \param txn Borrowed active writer on this connection.
+        /// \throws std::logic_error If this DBI is registered for logical Sync.
         void clear(const Transaction& txn) {
             clear(checked_write_txn(txn));
         }

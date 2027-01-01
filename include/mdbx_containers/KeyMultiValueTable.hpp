@@ -41,9 +41,13 @@ namespace mdbxc {
     ///       preserves existing matching records, removes surplus records, and
     ///       inserts missing records. It does not reorder existing records to
     ///       match source iteration order.
+    /// \thread_safety Use a separate wrapper and transaction per worker.
+    /// Range callbacks run synchronously. Do not write, end the transaction
+    /// or retain references while walking the cursor.
     template<class KeyT, class ValueT, class Options = DefaultTableOptions>
     class KeyMultiValueTable final : public BaseTable {
     public:
+        /// \brief One public pair, without its internal duplicate prefix.
         typedef std::pair<KeyT, ValueT> value_type;
 
         /// \brief Constructs table using existing connection.
@@ -290,6 +294,8 @@ namespace mdbxc {
         // --- Streaming and range helpers ---
 
         /// \brief Calls a callback for every physical pair in an inclusive key range.
+        /// \tparam CallbackT Callable returning whether to continue. References are
+        /// borrowed only during each invocation.
         /// \param from_key Start key in MDBX key order.
         /// \param to_key End key in MDBX key order.
         /// \param callback Invoked as \c callback(const KeyT&, const ValueT&). Return \c true to continue.
@@ -307,6 +313,8 @@ namespace mdbxc {
         }
 
         /// \brief Calls a callback for every physical pair in an inclusive key range.
+        /// \tparam CallbackT Callable returning whether to continue. References are
+        /// borrowed only during each invocation.
         /// \param from_key Start key in MDBX key order.
         /// \param to_key End key in MDBX key order.
         /// \param callback Invoked as \c callback(const KeyT&, const ValueT&). Return \c true to continue.
@@ -322,11 +330,13 @@ namespace mdbxc {
         /// \brief Collects physical pairs matching a predicate within an inclusive range.
         /// \tparam ContainerT Single-value container template storing \c value_type,
         /// such as \c std::vector or \c std::set.
+        /// \tparam PredicateT Synchronous predicate; do not retain its arguments.
         /// \param from_key Start key in MDBX key order.
         /// \param to_key End key in MDBX key order.
         /// \param pred Predicate invoked as \c pred(const KeyT&, const ValueT&). Return \c true to collect.
         /// \param txn Optional transaction handle.
-        /// \return Container with matching pairs in MDBX order.
+        /// \return Matching pairs in MDBX order for the default vector.
+        /// Other containers may reorder or deduplicate them.
         /// \throws MdbxException if a database error occurs.
         /// \note Unlike \c range(), \c ContainerT is not a pair-associative container
         /// template; \c std::multimap is not supported by this overload.
@@ -346,11 +356,13 @@ namespace mdbxc {
         /// \brief Collects physical pairs matching a predicate within an inclusive range.
         /// \tparam ContainerT Single-value container template storing \c value_type,
         /// such as \c std::vector or \c std::set.
+        /// \tparam PredicateT Synchronous predicate; do not retain its arguments.
         /// \param from_key Start key in MDBX key order.
         /// \param to_key End key in MDBX key order.
         /// \param pred Predicate invoked as \c pred(const KeyT&, const ValueT&). Return \c true to collect.
         /// \param txn Active transaction wrapper.
-        /// \return Container with matching pairs in MDBX order.
+        /// \return Matching pairs in MDBX order for the default vector.
+        /// Other containers may reorder or deduplicate them.
         /// \throws MdbxException if a database error occurs.
         /// \note Unlike \c range(), \c ContainerT is not a pair-associative container
         /// template; \c std::multimap is not supported by this overload.
@@ -1131,6 +1143,10 @@ namespace mdbxc {
         }
 
         /// \brief Removes one matching key-value pair in an active transaction.
+        /// \param key Key whose duplicates to search.
+        /// \param value Serialized payload to match, excluding the internal prefix.
+        /// \param txn Borrowed active writer on this connection.
+        /// \return True if one occurrence was removed; other repeats remain.
         bool erase_one(const KeyT& key, const ValueT& value,
                        const Transaction& txn) {
             return erase_one(key, value, checked_write_txn(txn));

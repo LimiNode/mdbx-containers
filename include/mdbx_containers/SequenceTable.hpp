@@ -24,8 +24,10 @@ namespace mdbxc {
     /// Erasing a record does not shift following indices. insert_or_assign()
     /// and set() may create holes. append() uses max existing index + 1.
     /// \warning append() is not a global atomic sequence allocator.
-    ///          Concurrent writers appending without external synchronization
-    ///          may race for the same next index.
+    ///          An empty table starts at zero. Erasing the tail or rolling
+    ///          back a writer can make an index available for reuse.
+    /// \thread_safety Use a separate wrapper and transaction per worker.
+    /// Serialize allocation externally if callers require coordinated ids.
     template<class ValueT>
     class SequenceTable final : public BaseTable {
     public:
@@ -59,8 +61,7 @@ namespace mdbxc {
         /// \param txn Optional transaction handle.
         /// \return Index assigned to the value.
         /// \throws std::overflow_error if the index space is exhausted.
-        /// \warning append() computes next id from current max key; concurrent
-        ///          unsynchronized writers may race for the same next index.
+        /// \note The result is provisional until the writer commits.
         uint64_t append(const ValueT& value, MDBX_txn* txn = nullptr) {
             uint64_t result = 0;
             with_transaction([this, &value, &result](MDBX_txn* t) {
@@ -82,7 +83,8 @@ namespace mdbxc {
         /// \param values Source container of values.
         /// \param txn Optional transaction handle.
         /// \return Vector of assigned indices.
-        /// \warning Same concurrency warning as append().
+        /// \warning A failure may leave earlier inserts in a borrowed writer.
+        /// Roll it back before retrying.
         template<class ContainerT>
         std::vector<uint64_t> append_many(const ContainerT& values, MDBX_txn* txn = nullptr) {
             std::vector<uint64_t> result;
@@ -395,7 +397,7 @@ namespace mdbxc {
         }
 
         /// \brief Loads all values into a vector.
-        /// \param values Output vector.
+        /// \param values Destination. New elements follow any existing entries.
         /// \param txn Optional transaction handle.
         /// \note Values are returned in ascending index order.
         void load(std::vector<ValueT>& values, MDBX_txn* txn = nullptr) const {
@@ -405,7 +407,7 @@ namespace mdbxc {
         }
 
         /// \brief Loads all values into a vector using an external transaction.
-        /// \param values Output vector.
+        /// \param values Destination. New elements follow any existing entries.
         /// \param txn Active transaction wrapper.
         void load(std::vector<ValueT>& values, const Transaction& txn) const {
             load(values, checked_read_txn(txn));
@@ -428,7 +430,7 @@ namespace mdbxc {
         }
 
         /// \brief Loads all index-value pairs into a vector.
-        /// \param entries Output vector of (index, value) pairs.
+        /// \param entries Destination. New elements follow any existing entries.
         /// \param txn Optional transaction handle.
         /// \note Pairs are returned in ascending index order.
         void load_entries(std::vector<std::pair<uint64_t, ValueT>>& entries,
@@ -439,7 +441,7 @@ namespace mdbxc {
         }
 
         /// \brief Loads all index-value pairs using an external transaction.
-        /// \param entries Output vector of (index, value) pairs.
+        /// \param entries Destination. New elements follow any existing entries.
         /// \param txn Active transaction wrapper.
         void load_entries(std::vector<std::pair<uint64_t, ValueT>>& entries,
                           const Transaction& txn) const {

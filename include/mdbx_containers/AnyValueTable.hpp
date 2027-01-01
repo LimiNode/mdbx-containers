@@ -52,6 +52,11 @@ namespace mdbxc {
     /// \note Type-tag prefix verification is opt-in through
     ///       \c set_type_tag_check(true). It is disabled by default to preserve
     ///       compatibility with existing raw records.
+    /// \warning Tags are a record format, not a way to detect or migrate a DBI.
+    /// Raw bytes can coincide with a valid tagged record. Use one agreed format
+    /// per DBI and stable AnyValueTypeTag specializations across builds.
+    /// \thread_safety Keep tag policy fixed while in use. Use separate wrappers
+    /// per thread and keep supplied transactions on their owning thread.
     template <class KeyT, class Options = DefaultTableOptions>
     class AnyValueTable final : public BaseTable {
     public:
@@ -93,6 +98,10 @@ namespace mdbxc {
         }
 
         /// \brief Set value using external transaction.
+        /// \tparam T Type to serialize, independent of the previous type.
+        /// \param key Key to update.
+        /// \param value Replacement value.
+        /// \param txn Borrowed active writer on this connection.
         template <class T>
         void set(const KeyT& key, const T& value, const Transaction& txn) {
             set(key, value, checked_write_txn(txn));
@@ -116,6 +125,11 @@ namespace mdbxc {
         }
 
         /// \brief Insert value using external transaction.
+        /// \tparam T Type to serialize.
+        /// \param key Key to insert.
+        /// \param value Initial value.
+        /// \param txn Borrowed active writer on this connection.
+        /// \return False if the key already exists, regardless of type.
         template <class T>
         bool insert(const KeyT& key, const T& value, const Transaction& txn) {
             return insert<T>(key, value, checked_write_txn(txn));
@@ -130,6 +144,8 @@ namespace mdbxc {
         /// \param txn Optional transaction handle.
         /// \note When \p create_if_missing is true, a default-constructed \c T
         ///       is passed to \p fn and then stored.
+        /// \throws std::out_of_range For an absent key with creation disabled.
+        /// \throws std::bad_cast For an invalid or mismatched enabled tag.
         template <class T, class Fn>
         void update(const KeyT& key, Fn&& fn, bool create_if_missing = false, MDBX_txn* txn = nullptr) {
             with_transaction([this, &key, &fn, create_if_missing](MDBX_txn* t){
@@ -146,6 +162,14 @@ namespace mdbxc {
         }
 
         /// \brief Update using external transaction.
+        /// \tparam T Expected stored type.
+        /// \tparam Fn Callable accepting a mutable reference to a temporary T.
+        /// \param key Key to modify.
+        /// \param fn Called before writing. Do not retain the reference.
+        /// \param create_if_missing Start with a default value if absent.
+        /// \param txn Borrowed writer. Roll it back on callback or storage failure.
+        /// \throws std::out_of_range For an absent key with creation disabled.
+        /// \throws std::bad_cast For an invalid or mismatched enabled tag.
         template <class T, class Fn>
         void update(const KeyT& key, Fn&& fn, bool create_if_missing, const Transaction& txn) {
             update<T, Fn>(key, std::forward<Fn>(fn), create_if_missing, checked_write_txn(txn));
@@ -154,10 +178,12 @@ namespace mdbxc {
         // --- Read ---
 
         /// \brief Retrieve stored value or throw if missing.
+        /// \tparam T Expected stored type.
         /// \param key Key to look up.
         /// \param txn Optional transaction handle.
         /// \throws std::out_of_range if key not found.
         /// \throws std::bad_cast if type tag check fails.
+        /// \return Decoded value of type T.
         template <class T>
         T get(const KeyT& key, MDBX_txn* txn = nullptr) const {
             T out{};
@@ -172,6 +198,12 @@ namespace mdbxc {
         }
 
         /// \brief Retrieve using external transaction.
+        /// \tparam T Expected stored type.
+        /// \param key Key to look up.
+        /// \param txn Borrowed reader or writer on this connection.
+        /// \return Decoded value visible in the transaction.
+        /// \throws std::out_of_range If absent.
+        /// \throws std::bad_cast For an invalid or mismatched enabled tag.
         template <class T>
         T get(const KeyT& key, const Transaction& txn) const {
             return get<T>(key, checked_read_txn(txn));
@@ -202,16 +234,21 @@ namespace mdbxc {
         }
 
         /// \brief Find using external transaction.
+        /// \tparam T Expected stored type.
+        /// \param key Key to look up.
+        /// \param txn Borrowed reader or writer on this connection.
+        /// \return Decoded value, or std::nullopt on absence or tag mismatch.
         template <class T>
         std::optional<T> find(const KeyT& key, const Transaction& txn) const {
             return find<T>(key, checked_read_txn(txn));
         }
 
         /// \brief Get value or default if missing.
+        /// \tparam T Expected stored type.
         /// \param key Key to look up.
         /// \param default_value Value returned when key not found.
         /// \param txn Optional transaction handle.
-        /// \return Stored value or \p default_value when the key is absent.
+        /// \return Stored value, or \p default_value on absence or tag mismatch.
         template <class T>
         T get_or(const KeyT& key, T default_value, MDBX_txn* txn = nullptr) const {
             if (auto val = find<T>(key, txn)) {
@@ -221,10 +258,11 @@ namespace mdbxc {
         }
 
         /// \brief Get value or default using external transaction.
+        /// \tparam T Expected stored type.
         /// \param key Key to look up.
         /// \param default_value Value returned when key not found.
         /// \param txn Active transaction wrapper.
-        /// \return Stored value or \p default_value when the key is absent.
+        /// \return Stored value, or \p default_value on absence or tag mismatch.
         template <class T>
         T get_or(const KeyT& key, T default_value, const Transaction& txn) const {
             return get_or<T>(key, std::move(default_value), checked_read_txn(txn));
@@ -267,7 +305,7 @@ namespace mdbxc {
         /// \param key Key to look up.
         /// \param default_value Value returned when key not found.
         /// \param txn Optional transaction handle.
-        /// \return Stored value or \p default_value when the key is absent.
+        /// \return Stored value, or \p default_value on absence or tag mismatch.
         template <class T>
         T get_or(const KeyT& key, T default_value, MDBX_txn* txn = nullptr) const {
             auto res = find_compat<T>(key, txn);
@@ -282,7 +320,7 @@ namespace mdbxc {
         /// \param key Key to look up.
         /// \param default_value Value returned when key not found.
         /// \param txn Active transaction wrapper.
-        /// \return Stored value or \p default_value when the key is absent.
+        /// \return Stored value, or \p default_value on absence or tag mismatch.
         template <class T>
         T get_or(const KeyT& key, T default_value, const Transaction& txn) const {
             return get_or<T>(key, std::move(default_value), checked_read_txn(txn));
@@ -356,8 +394,8 @@ namespace mdbxc {
         /// \param enabled Enables check when set to true.
         /// \note When enabled, newly written values are stored with a type-tag
         ///       prefix and reads validate that prefix before deserialization.
-        ///       Existing raw records behave as type mismatches while this flag
-        ///       is enabled.
+        ///       The setting belongs to this wrapper. It never rewrites older
+        ///       records. Disabling it passes all bytes to the raw decoder.
         void set_type_tag_check(bool enabled) noexcept { m_check_type_tag = enabled; }
 
     private:
