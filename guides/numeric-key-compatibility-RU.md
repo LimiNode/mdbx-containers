@@ -171,7 +171,11 @@ python3 tools/migrate_v101/migrate.py --bin-dir tmp/import verify \
 [Тест с четырьмя таблицами](../tests/storage_checked_open/secondary_test.py)
 показывает перенос прикладной схемы, **не** расширяя набор входных форматов
 `migrate.py`. Используйте описанную выше сборку с установленным пакетом и
-запустите `ctest --test-dir tmp/import -R '^migration_secondary_index_v101$' --output-on-failure -V`.
+запустите:
+
+```bash
+ctest --test-dir tmp/import -R '^migration_secondary_index_v101$' --output-on-failure -V
+```
 
 1. Остановите запись и сохраните согласованную резервную копию. На
    отдельной копии используйте старый прикладной кодек. В одной читающей
