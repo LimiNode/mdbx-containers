@@ -10,7 +10,7 @@
         /// separately; the physical contract does not establish application ownership.
         static KeyValueTable open_checked_existing(Config config, const std::string& name) {
             if ((config.storage_mode != StorageMode::Unchecked && config.storage_mode != StorageMode::Checked) ||
-                config.pathname.empty() || config.pathname.find('\0') != std::string::npos)
+                !detail::valid_native_name(config.pathname))
                 throw std::invalid_argument("Checked attach requires an existing path and no initialization");
             config.storage_mode = StorageMode::Checked;
             auto connection = Connection::create(config);
@@ -240,7 +240,7 @@
             if (!conn || !conn->owns_active_transaction(txn) || detail::bounded_read_in_progress() ||
                 txn.mode() != (create ? TransactionMode::WRITABLE : TransactionMode::READ_ONLY))
                 throw std::invalid_argument("Invalid transaction for table initialization");
-            if (name.empty() || name.find('\0') != std::string::npos || is_reserved_dbi_name(name))
+            if (!detail::valid_native_name(name) || is_reserved_dbi_name(name))
                 throw std::invalid_argument("Invalid application table name");
             m_connection = std::move(conn);
             m_generation = m_connection->environment_generation();

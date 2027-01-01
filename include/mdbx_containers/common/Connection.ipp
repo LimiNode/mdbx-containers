@@ -341,7 +341,7 @@ namespace mdbxc {
                                                MDBX_db_flags_t expected) const {
         const unsigned allowed = MDBX_REVERSEKEY | MDBX_INTEGERKEY | MDBX_DUPSORT |
                                  MDBX_DUPFIXED | MDBX_INTEGERDUP | MDBX_REVERSEDUP;
-        if (!owns_active_transaction(txn) || name.empty() || name.find('\0') != std::string::npos ||
+        if (!owns_active_transaction(txn) || !detail::valid_native_name(name) ||
             is_reserved_dbi_name(name) || (static_cast<unsigned>(expected) & ~allowed) != 0) {
             throw std::invalid_argument("Invalid transaction, name or flags for table inspection");
         }
@@ -386,7 +386,7 @@ namespace mdbxc {
                                                   MDBX_db_flags_t flags, bool strict, MDBX_dbi& dbi,
                                                   bool* builtin) {
         if (builtin) *builtin = false;
-        if (name.empty() || name.find('\0') != std::string::npos) {
+        if (!detail::valid_native_name(name)) {
             throw std::invalid_argument("Invalid tracked DBI name");
         }
         // Serialize first managed bind, never probe a live comparator with a
@@ -486,6 +486,7 @@ namespace mdbxc {
     inline int Connection::open_sync_user_dbi(MDBX_txn* txn, const std::string& name,
                                                MDBX_db_flags_t flags, MDBX_dbi& dbi, bool* builtin) {
         if (builtin) *builtin = false;
+        if (!detail::valid_native_name(name)) return MDBX_EINVAL;
         // A caller-owned native transaction has no managed completion hook.
         // Preserve native apply, but never certify its comparator.
         WriterBindings* writer = nullptr;
@@ -1279,6 +1280,8 @@ namespace mdbxc {
 #   endif
 
     inline void Connection::backup_to(const std::string& path, const BackupOptions& options) {
+        if (!detail::valid_native_name(path))
+            throw std::invalid_argument("Invalid backup path");
         std::lock_guard<std::mutex> locker(m_mdbx_mutex);
         if (!m_env) {
             throw MdbxException("Connection is not connected.", MDBX_EINVAL);
@@ -1393,14 +1396,11 @@ namespace mdbxc {
         if (!environment_generation()) {
             throw std::overflow_error("Connection environment generations exhausted");
         }
+        check_mdbx(m_config->validation_result(), "Invalid MDBX configuration");
         const auto mode = m_config->storage_mode;
         const bool checked = mode != StorageMode::Unchecked;
-        detail::storage_v1::require(!checked || mode == StorageMode::Checked ||
-                mode == StorageMode::InitializeEmpty, "MXCT: unknown storage mode");
         detail::storage_v1::require(!m_storage_mode_set || checked == m_checked_connection,
                 "MXCT: use a new connection to change storage policy");
-        detail::storage_v1::require(mode != StorageMode::InitializeEmpty || !m_config->read_only,
-                "MXCT: cannot initialize read-only storage");
 #       if MDBXC_SYNC_ENABLED
         detail::storage_v1::require(!checked || (!m_sync_capture && m_logical_dbi_captures.empty()),
                 "MXCT: detach capture before initialization");
@@ -1483,12 +1483,15 @@ namespace mdbxc {
         namespace fs = std::filesystem;
 #       endif
 
-        const int readers = m_config->max_readers > 0
-            ? static_cast<int>(m_config->max_readers)
-            : static_cast<int>(std::thread::hardware_concurrency()) * 2;
+        unsigned readers = static_cast<unsigned>(m_config->max_readers);
+        if (!readers) {
+            const auto cpus = (std::max)(1u, std::thread::hardware_concurrency());
+            readers = cpus > Config::reader_limit() / 2 ? Config::reader_limit() : cpus * 2;
+        }
         const auto prepare = [this, &env, readers]() {
             check_mdbx(mdbx_env_create(&env), "Failed to create environment");
-            check_mdbx(mdbx_env_set_maxdbs(env, m_config->max_dbs), "Failed to set max databases");
+            check_mdbx(mdbx_env_set_maxdbs(env, static_cast<MDBX_dbi>(m_config->max_dbs)),
+                       "Failed to set max databases");
             check_mdbx(mdbx_env_set_maxreaders(env, readers), "Failed to set max readers");
         };
 
@@ -1496,7 +1499,6 @@ namespace mdbxc {
         if (m_config->storage_mode != StorageMode::Unchecked || policy != OpenPolicy::Default)
             env_flags |= MDBX_EXCLUSIVE;
         if (m_config->no_subdir)     env_flags |= MDBX_NOSUBDIR;
-        if (m_config->sync_durable)  env_flags |= MDBX_SYNC_DURABLE;
         if (m_config->read_only)     env_flags |= MDBX_RDONLY;
         if (!m_config->readahead)    env_flags |= MDBX_NORDAHEAD;
         if (m_config->writemap_mode) env_flags |= MDBX_WRITEMAP;
@@ -1541,6 +1543,10 @@ namespace mdbxc {
         };
 #endif
 
+        const auto require_durable = [](unsigned flags) {
+            if (flags & (MDBX_NOMETASYNC | MDBX_UTTERLY_NOSYNC))
+                throw MdbxException("Durable writes requested but MDBX uses relaxed sync", MDBX_INCOMPATIBLE);
+        };
         // A writable native open can initialize a short file even with mode
         // zero, or commit a geometry change before any transaction starts.
         // Probe the same resolved path first. Exclusive is used only for the
@@ -1554,6 +1560,13 @@ namespace mdbxc {
             if (existing_only || rc != MDBX_ENOFILE) {
                 check_mdbx(rc, "Failed to inspect existing environment");
                 if (m_config->storage_mode == StorageMode::Unchecked) {
+                    if (m_config->sync_durable) {
+                        // The lock file can already advertise a relaxed owner.
+                        // Reject it before requesting writable geometry.
+                        MDBX_envinfo info{};
+                        check_mdbx(mdbx_env_info_ex(env, nullptr, &info, sizeof(info)), "Inspect shared mode");
+                        require_durable(info.mi_mode);
+                    }
                     // Ordinary opens retain their resize policy only for
                     // unmarked databases. The probe never becomes m_env.
                     open_catalog(env, StorageMode::Unchecked, nullptr);
@@ -1575,6 +1588,13 @@ namespace mdbxc {
         }
         check_mdbx(open(env_flags, existing || m_config->read_only ? 0 : 0664),
                    "Failed to open environment");
+        // MDBX_SYNC_DURABLE is zero. ACCEDE may inherit a weaker mode
+        // from another process. Check the final writer before catalog setup.
+        if (m_config->sync_durable && !m_config->read_only) {
+            unsigned effective = 0;
+            check_mdbx(mdbx_env_get_flags(env, &effective), "Inspect effective MDBX flags");
+            require_durable(effective);
+        }
     }
 
 } // namespace mdbxc
