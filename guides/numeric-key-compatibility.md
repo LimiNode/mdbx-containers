@@ -150,6 +150,46 @@ raw values even with its tag switch enabled. Neither tagged nor raw
 `AnyValueTable` is admitted. Unknown schemas, arbitrary user indexes and
 metadata require their own migration plan.
 
+## Rebuild a signed secondary index from authoritative rows
+
+A positive application reference is still a **signed key** if the old
+index used `int64_t`. An unmarked DBI can keep the same flags and width
+while a lookup by reference misses. An upsert based on that miss can
+allocate a second ID. Do not repair this with a fallback lookup, in-place
+re-encoding or an unverified read-only open.
+
+The [four-table test](../tests/storage_checked_open/secondary_test.py)
+is an application migration rehearsal, **not** another input format for
+`migrate.py`. Use the same installed-package build as above and run:
+
+```bash
+ctest --test-dir tmp/import -R '^migration_secondary_index_v101$' --output-on-failure -V
+```
+
+1. Stop writers and retain a consistent offline backup. Use the old
+   application codec on a private copy. Enumerate every primary record
+   and group membership in one reader. Check each positive reference
+   against its actual owner, not just the index count. Zero is unassigned
+   in this schema. Stop on stale links, duplicates, unknown metadata or
+   discrepancies with the independent application inventory.
+2. Transfer logical rows and the stored next ID. Deleted and reserved IDs
+   make `max(live ID) + 1` unreliable. Derive the new signed index from the
+   rows using the **new** encoder. In this example distinct native DUPSORT
+   pairs become unique `(uint64_t(group) << 32) | id` keys. This preserves
+   several IDs per group, not repeated identical pairs. The application
+   must explicitly support this new schema.
+3. Use a fresh private Checked destination with five DBI slots, including
+   its catalog. Commit all data and indexes in one writer. A failed
+   import can leave an empty schema: never serve it. Reopen in a separate
+   process, compare all records and index links, group multiplicity,
+   deletions and sequence metadata, then test rollback with the old
+   executable and backup **before** permitting any writes. Switch the
+   application and store together only after these checks. With all
+   processes stopped, the test atomically replaces a selector for both
+   paths on the same filesystem and exercises rollback. This does not
+   prove power-loss durability. Never replace a mapped MDBX file or
+   silently discard writes made after cutover.
+
 ## Replication is not conversion
 
 The release has no sync. For old raw capture we used
