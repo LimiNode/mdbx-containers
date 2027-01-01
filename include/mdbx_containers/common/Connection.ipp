@@ -1474,37 +1474,14 @@ namespace mdbxc {
         namespace fs = std::filesystem;
 #       endif
 
-        int rc = 0;
-        check_mdbx(
-            mdbx_env_create(&env),
-            "Failed to create environment"
-        );
-
-        check_mdbx(
-            mdbx_env_set_geometry(
-                env,
-                m_config->size_lower,
-                m_config->size_now,
-                m_config->size_upper,
-                m_config->growth_step,
-                m_config->shrink_threshold,
-                m_config->page_size
-            ),
-            "Failed to set environment geometry"
-        );
-
-        check_mdbx(
-            mdbx_env_set_maxdbs(env, m_config->max_dbs),
-            "Failed to set max databases"
-        );
-
-        int readers = m_config->max_readers > 0
+        const int readers = m_config->max_readers > 0
             ? static_cast<int>(m_config->max_readers)
             : static_cast<int>(std::thread::hardware_concurrency()) * 2;
-        check_mdbx(
-            mdbx_env_set_maxreaders(env, readers),
-            "Failed to set max readers"
-        );
+        const auto prepare = [this, &env, readers]() {
+            check_mdbx(mdbx_env_create(&env), "Failed to create environment");
+            check_mdbx(mdbx_env_set_maxdbs(env, m_config->max_dbs), "Failed to set max databases");
+            check_mdbx(mdbx_env_set_maxreaders(env, readers), "Failed to set max readers");
+        };
 
         MDBX_env_flags_t env_flags = MDBX_ACCEDE;
         if (m_config->storage_mode != StorageMode::Unchecked || policy != OpenPolicy::Default)
@@ -1534,40 +1511,61 @@ namespace mdbxc {
 #           endif
 #       endif
         }
-        const auto permissions = m_config->storage_mode == StorageMode::Checked ||
-                                 policy == OpenPolicy::ExistingExclusive ? 0 : 0664;
-        if (permissions && !m_config->read_only) {
+        const bool existing_only = m_config->storage_mode == StorageMode::Checked ||
+                                   policy == OpenPolicy::ExistingExclusive;
+        if (!existing_only && !m_config->read_only) {
             create_directories(pathname);
         }
 
 #ifdef _WIN32
 #   if __cplusplus >= 201703L
-#       if __cplusplus >= 202002L
-        fs::path file_path = detail::path_from_utf8(pathname);
-#       else
-        std::wstring wide_path = utf8_to_wide(pathname);
-        fs::path file_path = fs::path(wide_path);
-#       endif
-        file_path = file_path.lexically_normal();
-        check_mdbx(
-            mdbx_env_openW(env, file_path.c_str(), env_flags, permissions),
-            "Failed to open environment"
-        );
+        const auto file_path = detail::path_from_utf8(pathname).lexically_normal();
 #   else
-        pathname = lexically_normal_compat(pathname);
-        std::wstring wide_path = utf8_to_wide(pathname);
-        check_mdbx(
-            mdbx_env_openW(env, wide_path.c_str(), env_flags, permissions),
-            "Failed to open environment"
-        );
+        const auto file_path = utf8_to_wide(lexically_normal_compat(pathname));
 #   endif
-
+        const auto open = [&env, &file_path](MDBX_env_flags_t flags, mdbx_mode_t mode) {
+            return mdbx_env_openW(env, file_path.c_str(), flags, mode);
+        };
 #else
-        check_mdbx(
-            mdbx_env_open(env, pathname.c_str(), env_flags, permissions),
-            "Failed to open environment"
-        );
+        const auto open = [&env, &pathname](MDBX_env_flags_t flags, mdbx_mode_t mode) {
+            return mdbx_env_open(env, pathname.c_str(), flags, mode);
+        };
 #endif
+
+        // A writable native open can initialize a short file even with mode
+        // zero, or commit a geometry change before any transaction starts.
+        // Probe the same resolved path first. Exclusive is used only for the
+        // fresh file reserved by MXVO itself; it must still be initialized.
+        bool existing = existing_only;
+        if (!m_config->read_only && policy != OpenPolicy::Exclusive) {
+            prepare();
+            const auto flags = static_cast<MDBX_env_flags_t>((env_flags & ~MDBX_WRITEMAP) | MDBX_RDONLY);
+            const int rc = open(flags, 0);
+            existing = rc == MDBX_SUCCESS;
+            if (existing_only || rc != MDBX_ENOFILE) {
+                check_mdbx(rc, "Failed to inspect existing environment");
+                if (m_config->storage_mode == StorageMode::Unchecked) {
+                    // Ordinary opens retain their resize policy only for
+                    // unmarked databases. The probe never becomes m_env.
+                    open_catalog(env, StorageMode::Unchecked, nullptr);
+                }
+            }
+            const int closed = mdbx_env_close(env);
+            if (closed != MDBX_BUSY) env = nullptr;
+            check_mdbx(closed, "Failed to close inspection environment");
+        }
+
+        // Recheck the catalog on the final handle in initialize(). The caller
+        // must keep the path and its format stable across both opens.
+        prepare();
+        if (!m_config->read_only && (!existing ||
+                (policy == OpenPolicy::Default && m_config->storage_mode == StorageMode::Unchecked))) {
+            check_mdbx(mdbx_env_set_geometry(env, m_config->size_lower, m_config->size_now,
+                       m_config->size_upper, m_config->growth_step, m_config->shrink_threshold,
+                       m_config->page_size), "Failed to set environment geometry");
+        }
+        check_mdbx(open(env_flags, existing || m_config->read_only ? 0 : 0664),
+                   "Failed to open environment");
     }
 
 } // namespace mdbxc

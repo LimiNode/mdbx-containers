@@ -124,6 +124,10 @@ a coherent joint rollback without an independent checkpoint is indistinguishable
    claim, the exact DBI inventory, schema, identities, durable positions, journal
    or replay evidence and data reconstructed from the witness. Unknown files
    are not repair targets. Provision a different path for every failed attempt.
+   Keep the path stable during the initial read-only probe and final exclusive
+   open. Existing nodes inherit the stored geometry. A smaller
+   `Limits::database_bytes` rejects a larger upper bound before claiming the
+   node; it never resizes the existing file to fit. A lock file may change.
 2. `Node::commit` is local success only. The journal and all changes commit in
    one writer. Replica application, marker and position commit together. With
    asynchronous dispatch, losing the source before replication can lose locally

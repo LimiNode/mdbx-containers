@@ -319,6 +319,28 @@ void rollback_and_rebuild(mdbxc::BackupMode mode, std::size_t limit) {
     std::cout << "rollback " << key << ": manual + worker reject empty/next; rebuilt 1..4\n";
 }
 
+void existing_geometry_is_a_limit() {
+    const auto s = descriptor();
+    Witness w(s);
+    {
+        Node source("size-limit", s, s.origin, w, Open::Create);
+        source.commit({{Type::Put, "k", "v"}});
+    }
+    const auto owners = w.owners;
+    vo::Limits smaller;
+    smaller.database_bytes /= 2;
+    rejects(Status::Configuration, [&s, &w, &smaller]() {
+        Node source("size-limit", s, s.origin, w, Open::Existing, smaller);
+    });
+    MDBXC_TEST_ASSERT(w.owners == owners);
+    // A smaller limit must not have been written back during the failed open.
+    rejects(Status::Configuration, [&s, &w, &smaller]() {
+        Node source("size-limit", s, s.origin, w, Open::Existing, smaller);
+    });
+    Node source("size-limit", s, s.origin, w, Open::Existing);
+    MDBXC_TEST_ASSERT(source.read(1).rows.at("k") == "v");
+}
+
 void mismatched_evidence_on_reopen() {
     const auto s = descriptor();
     Witness w(s), other(s);
@@ -558,6 +580,7 @@ void revocation_during_commit() {
 
 int main() {
     admission_and_resume();
+    existing_geometry_is_a_limit();
     mismatched_evidence_on_reopen();
     untrusted_frames_and_commit_fence();
     replacement_during_exchange();

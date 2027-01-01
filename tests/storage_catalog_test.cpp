@@ -8,7 +8,9 @@
 
 #include <atomic>
 #include <chrono>
+#include <fstream>
 #include <future>
+#include <iterator>
 #include <limits>
 #include <thread>
 
@@ -391,6 +393,89 @@ void qualified_codec() {
     MDBXC_TEST_ASSERT(!legacy->named_table_count(read) && !mx::Catalog::present(read.handle()));
 }
 
+std::string image(const std::string& path) {
+    std::ifstream input(path.c_str(), std::ios::binary);
+    MDBXC_TEST_ASSERT(input.good());
+    return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+}
+
+void preserve_geometry(bool marked, bool directory) {
+    auto cfg = config(marked ? "geometry-checked" : "geometry-plain");
+    cfg.pathname += directory ? "-directory" : ".mdbx";
+    cfg.no_subdir = !directory;
+    cfg.page_size = 4096;
+    cfg.growth_step = 1024 * 1024;
+    cfg.shrink_threshold = 4 * 1024 * 1024;
+    cfg.size_upper = 128 * 1024 * 1024;
+    if (!marked) cfg.storage_mode = Mode::Unchecked;
+    {
+        Map rows(cfg, "rows");
+        rows.insert_or_assign(0, 111);
+    }
+    const auto file = cfg.pathname + (directory ? "/mdbx.dat" : "");
+    const auto initial = image(file);
+    MDBXC_TEST_ASSERT(!initial.empty());
+    // Existing paths select the actual layout, regardless of the creation hint.
+    cfg.no_subdir = directory;
+    cfg.writemap_mode = directory;
+    cfg.size_upper *= 2;
+    cfg.growth_step *= 2;
+    cfg.storage_mode = marked ? Mode::Unchecked : Mode::Checked;
+    denied([&cfg] { mdbxc::Connection::create(cfg); });
+    MDBXC_TEST_ASSERT(image(file) == initial);
+    cfg.storage_mode = Mode::InitializeEmpty;
+    denied([&cfg] { mdbxc::Connection::create(cfg); });
+    MDBXC_TEST_ASSERT(image(file) == initial);
+    cfg.storage_mode = marked ? Mode::Checked : Mode::Unchecked;
+    if (marked) {
+        denied([&cfg] { Alias wrong(cfg, "rows"); });
+        MDBXC_TEST_ASSERT(image(file) == initial);
+    }
+    {
+        // The ordinary table constructor commits a writer on writable
+        // connections, even without CREATE. Isolate the actual reader path.
+        const auto conn = mdbxc::Connection::create(cfg);
+        auto read = conn->transaction(TransactionMode::READ_ONLY);
+        const auto rows = Map::open_existing(conn, "rows", read);
+        MDBXC_TEST_ASSERT(rows.at(0, read) == 111);
+        const auto info = conn->inspect_environment(read);
+        MDBXC_TEST_ASSERT(info.write_map == cfg.writemap_mode);
+        MDBXC_TEST_ASSERT(info.upper == static_cast<std::uint64_t>(marked ? cfg.size_upper / 2 : cfg.size_upper));
+        read.commit();
+    }
+    if (marked) MDBXC_TEST_ASSERT(image(file) == initial);
+}
+
+void initialize_existing_empty() {
+    auto cfg = config("empty-before-init.mdbx");
+    cfg.storage_mode = Mode::Unchecked;
+    cfg.page_size = 4096;
+    cfg.size_upper = 64 * 1024 * 1024;
+    mdbxc::Connection::create(cfg)->disconnect();
+    cfg.storage_mode = Mode::InitializeEmpty;
+    cfg.size_upper *= 2;
+    const auto conn = mdbxc::Connection::create(cfg);
+    auto read = conn->transaction(TransactionMode::READ_ONLY);
+    MDBXC_TEST_ASSERT(mx::Catalog::present(read.handle()));
+    MDBXC_TEST_ASSERT(conn->inspect_environment(read).upper == 64u * 1024 * 1024);
+}
+
+void reject_short_files() {
+    for (unsigned size : {0u, 1u, 255u, 256u}) {
+        auto cfg = config("short");
+        cfg.pathname += std::to_string(size) + ".mdbx";
+        const std::string original(size, 'q');
+        std::ofstream(cfg.pathname.c_str(), std::ios::binary) << original;
+        for (auto mode : {Mode::Checked, Mode::InitializeEmpty, Mode::Unchecked}) {
+            cfg.storage_mode = mode;
+            bool failed = false;
+            try { mdbxc::Connection::create(cfg); }
+            catch (const mdbxc::MdbxException&) { failed = true; }
+            MDBXC_TEST_ASSERT(failed && image(cfg.pathname) == original);
+        }
+    }
+}
+
 void absent_and_capacity() {
     auto legacy = config("legacy.mdbx");
     legacy.storage_mode = Mode::Unchecked;
@@ -677,6 +762,12 @@ int main() {
     absent_and_capacity();
     repeated_connect(false);
     repeated_connect(true);
+    for (bool directory : {false, true}) {
+        preserve_geometry(false, directory);
+        preserve_geometry(true, directory);
+    }
+    initialize_existing_empty();
+    reject_short_files();
     opening(false);
     opening(true);
     contention();
