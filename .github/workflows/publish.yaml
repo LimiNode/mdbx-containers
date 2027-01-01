@@ -9,6 +9,7 @@ on:
       - .github/workflows/publish.yaml
       - .github/doxygen-custom/**
       - .github/scripts/check-documentation.py
+      - .github/scripts/check-public-api.py
       - cmake/BuildDocumentation.cmake
       - CMakeLists.txt
       - Doxyfile
@@ -62,6 +63,8 @@ jobs:
           for root in development release; do
             echo "$root=$(git -C "$root" rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           done
+      - name: Check public map API documentation (C++11 and C++17)
+        run: python3 development/.github/scripts/check-public-api.py
       - uses: actions/upload-artifact@v4
         with:
           name: documentation

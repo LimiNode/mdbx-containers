@@ -36,6 +36,11 @@ namespace mdbxc {
     /// every source key and removes keys that are no longer present in the
     /// source; for vector input with duplicate keys, the last written value wins.
     ///
+    /// Mapped visitor arguments expire when the callback returns. During a callback,
+    /// do not reenter, change the transaction, inputs or budget, or retain views.
+    /// Callback exceptions propagate without undoing earlier visitor effects.
+    /// \thread_safety Conditionally thread-safe: only for the specializations and operations
+    /// qualified in the table API guide. Otherwise use one wrapper per worker.
     /// \warning Reading through \c operator[] inserts and persists a
     ///          default-constructed value when the key is missing, matching the
     ///          mutating behavior of \c std::map::operator[].
@@ -45,7 +50,7 @@ namespace mdbxc {
         static_assert(!std::is_reference<Options>::value,
                       "KeyValueTable Options must not be a reference");
     public:
-        typedef std::pair<KeyT, ValueT> value_type;
+        typedef std::pair<KeyT, ValueT> value_type; ///< Logical key and payload.
 
         /// \brief Open a named table on an existing connection, creating it by default.
         /// \details Construct once before starting operation transactions.
@@ -81,10 +86,14 @@ namespace mdbxc {
         /// \brief Destructor.
         ~KeyValueTable() override final = default;
 
-        /// \brief Decode a single admitted mapped value. Missing/refused values leave out unchanged.
-        /// \details Pass the same budget to subsequent calls for cumulative accounting.
-        /// Automatic reads require an idle thread on this connection; otherwise pass
-        /// its active read or write guard. No fallback from an invalid supplied guard.
+        /// \brief Decode a single value after admitting its stored bytes.
+        /// \param key Logical key to serialize and look up.
+        /// \param out Destination, unchanged on a miss, refusal or malformed input.
+        /// \param budget Cumulative physical limits; decoded object size is not bounded.
+        /// \param txn Active local reader or writer; never replaced by an automatic reader.
+        /// \return Complete on success, NotFound on a miss, MalformedValue on decode
+        ///         rejection or the corresponding transaction, table or budget refusal.
+        /// \throws MdbxException On native storage errors.
         ReadStatus find_bounded(const KeyT& key, ValueT& out, ReadBudget& budget,
                                 const Transaction& txn) const {
             return db_bounded_point(key, budget, txn, [&out, &budget](const MDBX_val& value) {
@@ -105,6 +114,12 @@ namespace mdbxc {
             });
         }
 
+        /// \brief Decode one admitted value in a short automatic reader.
+        /// \param key Logical key to look up.
+        /// \param out Destination, unchanged on a miss, refusal or malformed input.
+        /// \param budget Physical usage accumulates across calls.
+        /// \return InvalidTransaction for a busy thread; otherwise the explicit reader's status.
+        /// \throws MdbxException On native storage errors.
         ReadStatus find_bounded(const KeyT& key, ValueT& out, ReadBudget& budget) const {
             return automatic_read([this, &key, &out, &budget](const Transaction& txn) {
                 return find_bounded(key, out, budget, txn);
@@ -112,6 +127,13 @@ namespace mdbxc {
         }
 
         /// \brief Inspect an admitted value synchronously, with no owning copy or decode.
+        /// \tparam Visitor Callable accepting one MappedBytes; its return value is ignored.
+        /// \param key Logical key to look up.
+        /// \param budget Cumulative physical read limits.
+        /// \param visitor Called once on a hit, with a value valid only during the call.
+        /// \param txn Active local reader or writer, borrowed for the lookup.
+        /// \return Complete on a hit, NotFound on a miss, or a refusal status.
+        /// \throws MdbxException On native storage errors.
         /// \warning Do not retain views, reenter the library, move or end the transaction
         /// or mutate the budget/table during the callback. Callback exceptions propagate.
         template<class Visitor>
@@ -123,6 +145,13 @@ namespace mdbxc {
             });
         }
 
+        /// \brief Inspect one admitted value in a short automatic reader.
+        /// \tparam Visitor Callable accepting one MappedBytes; exceptions propagate.
+        /// \param key Logical key to look up.
+        /// \param budget Cumulative physical read limits.
+        /// \param visitor Synchronous consumer; do not retain the view or reenter the library.
+        /// \return InvalidTransaction for a busy thread; otherwise the explicit reader's status.
+        /// \throws MdbxException On native storage errors.
         template<class Visitor>
         ReadStatus with_value_view(const KeyT& key, ReadBudget& budget, Visitor&& visitor) const {
             return automatic_read([this, &key, &budget, &visitor](const Transaction& txn) {
@@ -130,14 +159,30 @@ namespace mdbxc {
             });
         }
 
-        /// \brief Inclusive range in table order. Return false to stop successfully.
-        /// \details As for with_value_view, both mapped views expire on callback return.
+        /// \brief Visit an inclusive range in table order.
+        /// \tparam Visitor Callable accepting key and value MappedBytes; false stops the scan.
+        /// \param from Inclusive first key; a reversed interval is empty.
+        /// \param to Inclusive last key in comparator order.
+        /// \param budget Shared physical limits; a boundary probe still costs one probe.
+        /// \param visitor Synchronous consumer; both views expire when it returns.
+        /// \param txn Active local reader or writer, borrowed for the scan.
+        /// \return Complete, Stopped on visitor request, or a refusal status.
+        /// \throws MdbxException On native storage errors.
+        /// \warning Do not reenter, mutate the budget or end the transaction in the callback.
         template<class Visitor>
         ReadStatus for_each_range_view(const KeyT& from, const KeyT& to, ReadBudget& budget,
                                        Visitor&& visitor, const Transaction& txn) const {
             return db_bounded_range(from, &to, budget, visitor, txn);
         }
 
+        /// \brief Visit an inclusive range using a short automatic reader.
+        /// \tparam Visitor Callable accepting key and value MappedBytes; false stops the scan.
+        /// \param from Inclusive first key in table order.
+        /// \param to Inclusive last key in table order.
+        /// \param budget Shared physical limits for candidates and probes.
+        /// \param visitor Synchronous consumer; neither view may escape the callback.
+        /// \return InvalidTransaction for a busy thread; otherwise the explicit reader's status.
+        /// \throws MdbxException On native storage errors. Visitor exceptions propagate.
         template<class Visitor>
         ReadStatus for_each_range_view(const KeyT& from, const KeyT& to, ReadBudget& budget,
                                        Visitor&& visitor) const {
@@ -146,16 +191,28 @@ namespace mdbxc {
             });
         }
 
-        /// \brief Visit a physical serialized prefix in the table's iteration order.
-        /// \details Scans from the first key and charges nonmatches as well. A
-        /// custom comparator need not place matching prefixes next to each other.
-        /// Same lifetime as with_value_view.
+        /// \brief Filter the table in iteration order by physical serialized prefix.
+        /// \tparam Visitor Callable accepting key and value MappedBytes; false stops the scan.
+        /// \param prefix Key to serialize as a prefix, not a comparator range.
+        /// \param budget Physical limits charged even for nonmatches, starting at the first key.
+        /// \param visitor Synchronous consumer; both views expire when it returns.
+        /// \param txn Active local reader or writer, borrowed for the scan.
+        /// \return Complete, Stopped, IncompatibleTable for integer keys, or another refusal.
+        /// \throws MdbxException On native storage errors.
+        /// \note A custom comparator need not place matching prefixes next to each other.
         template<class Visitor>
         ReadStatus for_each_prefix_view(const KeyT& prefix, ReadBudget& budget,
                                         Visitor&& visitor, const Transaction& txn) const {
             return db_bounded_range(prefix, nullptr, budget, visitor, txn);
         }
 
+        /// \brief Filter the table by serialized prefix in a short automatic reader.
+        /// \tparam Visitor Callable accepting key and value MappedBytes; false stops the scan.
+        /// \param prefix Key to serialize as a prefix.
+        /// \param budget Stored bytes and records are charged even for nonmatches.
+        /// \param visitor Synchronous consumer; neither view may escape the callback.
+        /// \return InvalidTransaction for a busy thread; otherwise the explicit reader's status.
+        /// \throws MdbxException On native storage errors. Visitor exceptions propagate.
         template<class Visitor>
         ReadStatus for_each_prefix_view(const KeyT& prefix, ReadBudget& budget,
                                         Visitor&& visitor) const {
@@ -167,6 +224,7 @@ namespace mdbxc {
         // --- Operators ---
 
         /// \brief Assigns a container (e.g., std::map or std::unordered_map) to the database.
+        /// \tparam ContainerT Associative source template.
         /// \param container The container with key-value pairs.
         /// \return Reference to this KeyValueTable.
         /// \throws MdbxException if a database error occurs.
@@ -458,6 +516,7 @@ namespace mdbxc {
         // --- Streaming and range helpers ---
 
         /// \brief Calls a callback for every key-value pair in an inclusive range.
+        /// \tparam CallbackT Callable deciding whether to continue after each pair.
         /// \param from_key Start key in MDBX key order.
         /// \param to_key End key in MDBX key order.
         /// \param callback Invoked as \c callback(const KeyT&, const ValueT&). Return \c true to continue.
@@ -475,6 +534,7 @@ namespace mdbxc {
         }
 
         /// \brief Calls a callback for every key-value pair in an inclusive range.
+        /// \tparam CallbackT Callable deciding whether to continue after each pair.
         /// \param from_key Start key in MDBX key order.
         /// \param to_key End key in MDBX key order.
         /// \param callback Invoked as \c callback(const KeyT&, const ValueT&). Return \c true to continue.
@@ -490,11 +550,12 @@ namespace mdbxc {
         /// \brief Collects key-value pairs matching a predicate within an inclusive range.
         /// \tparam ContainerT Pair-associative container template such as \c std::map or
         /// \c std::multimap, or \c std::vector for \c std::vector<std::pair<KeyT,ValueT>>.
+        /// \tparam PredicateT Callable selecting the decoded pairs to retain.
         /// \param from_key Start key in MDBX key order.
         /// \param to_key End key in MDBX key order.
         /// \param pred Predicate invoked as \c pred(const KeyT&, const ValueT&). Return \c true to collect.
         /// \param txn Optional transaction handle.
-        /// \return Container with matching pairs in MDBX order.
+        /// \return Matching pairs inserted in MDBX order; the container determines iteration order.
         /// \throws MdbxException if a database error occurs.
         template<template<class...> class ContainerT = std::vector, typename PredicateT>
         typename detail::key_value_result_container<ContainerT, KeyT, ValueT>::type
@@ -514,11 +575,12 @@ namespace mdbxc {
         /// \brief Collects key-value pairs matching a predicate within an inclusive range.
         /// \tparam ContainerT Pair-associative container template such as \c std::map or
         /// \c std::multimap, or \c std::vector for \c std::vector<std::pair<KeyT,ValueT>>.
+        /// \tparam PredicateT Callable selecting the decoded pairs to retain.
         /// \param from_key Start key in MDBX key order.
         /// \param to_key End key in MDBX key order.
         /// \param pred Predicate invoked as \c pred(const KeyT&, const ValueT&). Return \c true to collect.
         /// \param txn Active transaction wrapper.
-        /// \return Container with matching pairs in MDBX order.
+        /// \return Matching pairs inserted in MDBX order; the container determines iteration order.
         /// \throws MdbxException if a database error occurs.
         template<template<class...> class ContainerT = std::vector, typename PredicateT>
         typename detail::key_value_result_container<ContainerT, KeyT, ValueT>::type
@@ -1284,13 +1346,14 @@ namespace mdbxc {
         }
 
         /// \brief Updates an existing value by calling a mutator function.
+        /// \tparam Fn Callable modifying the decoded value inside the writer.
         /// \param key Key to update.
         /// \param fn Mutator function invoked as \c fn(ValueT&).
         /// \param txn Optional transaction handle.
         /// \return \c true if the key existed and was updated, \c false if the key was missing.
         /// \throws MdbxException if a database error occurs.
-        /// \note If \c txn is \c nullptr and \c fn throws, the internally created
-        /// transaction is rolled back. Caller-owned transactions remain caller-managed.
+        /// \note If \c fn throws, an automatic transaction rolls back. Explicit
+        /// and reused thread-bound writers remain the caller's responsibility.
         template<typename Fn>
         bool update(const KeyT& key, Fn fn, MDBX_txn* txn = nullptr) {
             bool result = false;
@@ -1301,6 +1364,7 @@ namespace mdbxc {
         }
 
         /// \brief Updates an existing value by calling a mutator function.
+        /// \tparam Fn Callable modifying the decoded value inside the writer.
         /// \param key Key to update.
         /// \param fn Mutator function invoked as \c fn(ValueT&).
         /// \param txn Active transaction wrapper.
