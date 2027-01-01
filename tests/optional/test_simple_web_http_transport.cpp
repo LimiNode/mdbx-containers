@@ -1,4 +1,5 @@
 #include <mdbx_containers/sync/transports/simple_web/HttpTransport.hpp>
+#include <mdbx_containers/KeyValueTable.hpp>
 
 #include "../test_assert.hpp"
 
@@ -89,6 +90,48 @@ void test_http_listener_rejects_oversized_body() {
     cleanup(path);
 }
 
+void test_snapshot_encoding_failure_releases_capacity() {
+    namespace ms = mdbxc::sync;
+    auto conn = open_env("http-snapshot.mdbx");
+    ms::FullSnapshotExportOptions options;
+    options.max_active_sessions = 1;
+    options.replacement_scope = ms::FullSnapshotScope::CompleteUserDatabase;
+    ms::SyncEngine engine(conn, ms::ConflictPolicy::Reject, options);
+    engine.initialize_local_identity(make_node(0x10), make_node(0xD0));
+    mdbxc::KeyValueTable<std::string, std::string> rows(conn, "rows");
+    rows.insert_or_assign("one", std::string(4096, 'a'));
+    rows.insert_or_assign("two", std::string(4096, 'b'));
+    ms::PullRequest request;
+    request.request_full_snapshot = true;
+    request.db_id = make_node(0xD0);
+    request.requester = make_node(0x20);
+    request.max_bytes = 5000; // clear + one row, leaving a real continuation
+    const auto body = ms::TransportMessageCodec::encode_pull_request(request);
+
+    for (bool small : {true, false}) {
+        ms::CodecBounds bounds;
+        if (small) bounds.max_snapshot_chunk_bytes = 1024;
+        ms::HttpSyncServer handler(engine, bounds);
+        ms::simple_web::HttpSyncListenerConfig config;
+        config.host = "127.0.0.1";
+        config.port = 0;
+        ms::simple_web::HttpSyncListener listener(handler, config);
+        listener.start();
+        ms::simple_web::HttpSyncClient client(config.host, listener.port(), std::chrono::seconds(5));
+        auto reply = client.post(ms::HttpSyncRoutes::pull_target(), ms::HttpSyncRoutes::content_type(),
+                                 body, ms::CancellationToken{});
+        listener.stop();
+        if (small) {
+            MDBXC_TEST_ASSERT(reply.status_code == 500);
+        } else {
+            MDBXC_TEST_ASSERT(reply.status_code == 200);
+            const auto page = ms::TransportMessageCodec::decode_pull_response(reply.body);
+            MDBXC_TEST_ASSERT(page.ok && page.has_more && page.snapshot_chunk.batch.ops.size() == 2);
+            MDBXC_TEST_ASSERT(page.snapshot_chunk.batch.ops.back().value == std::vector<std::uint8_t>(4096, 'a'));
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -107,6 +150,7 @@ int main() {
         listener_config.bounds.max_transport_message_bytes == 64u);
 
     test_http_listener_rejects_oversized_body();
+    test_snapshot_encoding_failure_releases_capacity();
 
     return 0;
 }

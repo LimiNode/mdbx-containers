@@ -119,8 +119,11 @@ namespace sync {
         int                  mdbx_error_code = MDBX_SUCCESS;
     };
 
+    namespace detail { class SnapshotReply; }
+
     /// \brief Pull/push/apply coordinator bound to a single \c Connection.
     class SyncEngine : public ILogicalDeliveryOutbox {
+        friend class detail::SnapshotReply;
         struct PullOrigin {
             NodeId origin;
             std::uint64_t last_seq;
@@ -177,7 +180,59 @@ namespace sync {
             LogicalRecoveryBaseline logical_recovery_baseline;
             std::map<std::string, FullSnapshotContinuation> continuations;
             std::chrono::steady_clock::time_point last_access;
+            bool issued = false; // Protected by m_full_snapshot_mutex, like last_access.
             std::mutex mutex;
+        };
+
+        // Only a new start acquires a slot. Keep it through the adapter's
+        // response construction. No cursor, reader or mutex escapes a call.
+        class SnapshotStart {
+        public:
+            explicit SnapshotStart(SyncEngine& engine) : m_engine(engine) {}
+            SnapshotStart(const SnapshotStart&) = delete;
+            SnapshotStart& operator=(const SnapshotStart&) = delete;
+
+            ~SnapshotStart() {
+                if (!m_reserved && !m_unissued) return;
+                std::lock_guard<std::mutex> lock(m_engine.m_full_snapshot_mutex);
+                if (m_reserved) --m_engine.m_full_snapshot_creating;
+                if (m_unissued) {
+                    auto& active = m_engine.m_full_snapshot_sessions;
+                    const auto it = active.find(m_unissued->snapshot_id);
+                    if (it != active.end() && it->second == m_unissued) active.erase(it);
+                }
+            }
+
+            void reserve_locked() {
+                if (m_reserved || m_unissued)
+                    throw std::logic_error("Snapshot start already in progress");
+                ++m_engine.m_full_snapshot_creating;
+                m_reserved = true;
+            }
+
+            bool publish_locked(const std::shared_ptr<FullSnapshotSession>& session, bool has_more) {
+                auto& active = m_engine.m_full_snapshot_sessions;
+                // A complete first page has no continuation to retain.
+                if (!has_more) return active.find(session->snapshot_id) == active.end();
+                if (!active.emplace(session->snapshot_id, session).second) return false;
+                m_unissued = session;
+                --m_engine.m_full_snapshot_creating;
+                m_reserved = false;
+                return true;
+            }
+
+            void issued() {
+                if (!m_unissued) return;
+                std::lock_guard<std::mutex> lock(m_engine.m_full_snapshot_mutex);
+                m_unissued->last_access = std::chrono::steady_clock::now();
+                m_unissued->issued = true;
+                m_unissued.reset();
+            }
+
+        private:
+            SyncEngine& m_engine;
+            bool m_reserved = false;
+            std::shared_ptr<FullSnapshotSession> m_unissued;
         };
 
         class FullSnapshotLogicalStateUnsupported : public std::runtime_error {
@@ -501,6 +556,15 @@ namespace sync {
         LogicalRecoveryResponse handle_logical_recovery(
                 const LogicalRecoveryRequest& request,
                 const CancellationToken* cancel_token = nullptr) {
+            SnapshotStart start(*this);
+            auto response = logical_reply(request, cancel_token, start);
+            start.issued();
+            return response;
+        }
+
+    private:
+        LogicalRecoveryResponse logical_reply(const LogicalRecoveryRequest& request,
+                                              const CancellationToken* cancel_token, SnapshotStart& start) {
             if (!db_id_matches(request.db_id)) {
                 LogicalRecoveryResponse mismatch;
                 mismatch.ok = false;
@@ -528,7 +592,7 @@ namespace sync {
 
             LogicalRecoveryBaseline baseline;
             PullResponse snapshot_response = handle_full_snapshot_pull(
-                snapshot_request, true, &baseline, cancel_token);
+                snapshot_request, start, true, &baseline, cancel_token);
             LogicalRecoveryResponse out;
             out.ok = snapshot_response.ok;
             out.has_more = snapshot_response.has_more;
@@ -545,6 +609,7 @@ namespace sync {
             return out;
         }
 
+    public:
 #if defined(MDBXC_TEST_LOGICAL_RECOVERY_MATERIALIZATION_CHECKPOINT)
         /// \brief Installs a test-only barrier before logical recovery scans.
         void set_logical_recovery_materialization_checkpoint_for_testing(
@@ -2130,8 +2195,9 @@ namespace sync {
         /// \c request.max_bytes rather than running out of changelog entries.
         /// A single retained batch may exceed \c max_bytes but is rejected
         /// when it exceeds \c request.max_single_batch_bytes. Full snapshots
-        /// require an empty receiver cursor and an explicit source manifest;
-        /// they materialize stable, bounded source pages, while import remains
+        /// require an empty receiver cursor. ManifestOnly uses the configured
+        /// manifest; CompleteUserDatabase inventories all user DBIs.
+        /// Both materialize stable, bounded source pages, while import remains
         /// a separate lifecycle operation. Incremental pulls read identity,
         /// progress and history in one managed snapshot, released before
         /// returning the response. No caller transaction is reused.
@@ -2139,6 +2205,14 @@ namespace sync {
         /// \return Owned page or a protocol error.
         /// \throws std::logic_error If the connection refuses read admission.
         PullResponse handle_pull(const PullRequest& request) {
+            SnapshotStart start(*this);
+            auto response = pull_reply(request, start);
+            start.issued();
+            return response;
+        }
+
+    private:
+        PullResponse pull_reply(const PullRequest& request, SnapshotStart& start) {
             if (compare_node_id(request.db_id, NodeId{}) == 0) {
                 return pull_db_id_mismatch();
             }
@@ -2158,9 +2232,10 @@ namespace sync {
                 }
             }
             // Full export owns its materialization transaction.
-            return handle_full_snapshot_pull(request);
+            return handle_full_snapshot_pull(request, start, false, nullptr, &request.cancel_token);
         }
 
+    public:
         /// \brief Returns retained changelog batches newer than
         /// \c request.have.
         /// \details Empty \c request.have replays all retained changelog
@@ -2580,6 +2655,10 @@ namespace sync {
                      std::shared_ptr<FullSnapshotSession>>::iterator it =
                 m_full_snapshot_sessions.begin();
             while (it != m_full_snapshot_sessions.end()) {
+                if (!it->second->issued) {
+                    ++it;
+                    continue;
+                }
                 const std::chrono::steady_clock::duration idle =
                     now - it->second->last_access;
                 if (idle >= m_full_snapshot_options.session_idle_timeout) {
@@ -3253,6 +3332,7 @@ namespace sync {
 
         PullResponse handle_full_snapshot_pull(
                 const PullRequest& request,
+                SnapshotStart& start,
                 bool logical_recovery = false,
                 LogicalRecoveryBaseline* final_baseline = nullptr,
                 const CancellationToken* cancel_token = nullptr) {
@@ -3311,7 +3391,7 @@ namespace sync {
                         out.error_retryable = true;
                         return out;
                     }
-                    ++m_full_snapshot_creating;
+                    start.reserve_locked();
                 }
                 try {
                     session = materialize_full_snapshot(
@@ -3324,51 +3404,35 @@ namespace sync {
                         *session, request, 0u, 0u, final_baseline);
                     throw_if_cancelled(cancel_token);
                 } catch (const mdbxc::detail::OsRandomError& e) {
-                    std::lock_guard<std::mutex> lock(m_full_snapshot_mutex);
-                    --m_full_snapshot_creating;
                     out.ok = false;
                     out.error = e.what();
                     return out;
                 } catch (const FullSnapshotCancelled& e) {
-                    std::lock_guard<std::mutex> lock(m_full_snapshot_mutex);
-                    --m_full_snapshot_creating;
                     out.ok = false;
                     out.error = e.what();
                     out.error_retryable = true;
                     return out;
                 } catch (const FullSnapshotLogicalStateUnsupported& e) {
-                    std::lock_guard<std::mutex> lock(m_full_snapshot_mutex);
-                    --m_full_snapshot_creating;
                     out.ok = false;
                     out.error = e.what();
                     out.error_code =
                         SyncResponseErrorCode::SnapshotLogicalStateUnsupported;
                     return out;
                 } catch (const FullSnapshotVersionedDbiUnsupported& e) {
-                    std::lock_guard<std::mutex> lock(m_full_snapshot_mutex);
-                    --m_full_snapshot_creating;
                     out.ok = false;
                     out.error = e.what();
                     out.error_code = SyncResponseErrorCode::UnsupportedFullSnapshot;
                     return out;
                 } catch (const std::length_error& e) {
-                    std::lock_guard<std::mutex> lock(m_full_snapshot_mutex);
-                    --m_full_snapshot_creating;
                     out.ok = false;
                     out.error = e.what();
                     out.error_code = SyncResponseErrorCode::BatchTooLarge;
                     return out;
-                } catch (...) {
-                    std::lock_guard<std::mutex> lock(m_full_snapshot_mutex);
-                    --m_full_snapshot_creating;
-                    throw;
                 }
                 {
                     std::lock_guard<std::mutex> lock(m_full_snapshot_mutex);
-                    --m_full_snapshot_creating;
                     prune_expired_full_snapshot_sessions_locked();
-                    session->last_access = std::chrono::steady_clock::now();
-                    if (!m_full_snapshot_sessions.emplace(session->snapshot_id, session).second) {
+                    if (!start.publish_locked(session, first_page.has_more)) {
                         out.ok = false;
                         out.error = "full snapshot session id collided with an active session";
                         out.error_code = SyncResponseErrorCode::SnapshotSessionBusy;
@@ -3385,7 +3449,7 @@ namespace sync {
                 std::map<std::string,
                          std::shared_ptr<FullSnapshotSession>>::const_iterator it =
                     m_full_snapshot_sessions.find(request.full_snapshot_id);
-                if (it == m_full_snapshot_sessions.end()) {
+                if (it == m_full_snapshot_sessions.end() || !it->second->issued) {
                     out.ok = false;
                     out.error = "full snapshot session is unknown or expired";
                     out.error_code = SyncResponseErrorCode::SnapshotSessionInvalid;
@@ -4872,6 +4936,26 @@ namespace sync {
         std::unique_ptr<FullSnapshotImportSession>
                                     m_full_snapshot_import_session;
     };
+
+    namespace detail {
+        // One dispatch, never reused. If building a transport response fails
+        // before hand-off, roll back only this call's newly published start.
+        class SnapshotReply {
+        public:
+            explicit SnapshotReply(SyncEngine& engine) : m_engine(engine), m_start(engine) {}
+            PullResponse pull(const PullRequest& request) {
+                return m_engine.pull_reply(request, m_start);
+            }
+            LogicalRecoveryResponse recover(const LogicalRecoveryRequest& request) {
+                return m_engine.logical_reply(request, nullptr, m_start);
+            }
+            void issued() { m_start.issued(); }
+
+        private:
+            SyncEngine& m_engine;
+            SyncEngine::SnapshotStart m_start;
+        };
+    } // namespace detail
 
 } // namespace sync
 } // namespace mdbxc
