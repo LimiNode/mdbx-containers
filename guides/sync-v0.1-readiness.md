@@ -143,9 +143,17 @@ a coherent joint rollback without an independent checkpoint is indistinguishable
    queue bytes and bounds at the known tail are required. ACK and cleanup commit
    atomically. No direct acknowledgement, manual pruning, adapter or native
    escape hatch is exposed on this endpoint.
-4. `CatchingUp` is not publication. `Reopen` means close the isolated target,
-   open as `Existing`, and dispatch again. First publication requires a reopened
-   verified cut. Dispatch may need a quiet interval if writes keep advancing.
+4. `CatchingUp` reports a remaining gap, not permission to read. A newer
+   tail alone does not invalidate a verified prefix. Beyond the receiver's
+   `Limits::max_lag` (default zero), a matching `Finish` echoes the proved
+   position with `CatchingUp` and no body. It does not publish or advance the
+   floor. Reuse requires the exact live receipt, unchanged owners, an unexpired
+   attempt and a committed writer tail. A transport exception is not that
+   receipt. Within the lag limit, a verified receiver may publish the cut;
+   the writer still reports `CatchingUp` if it observes a newer tail.
+   `Reopen` means close the isolated target, open as `Existing`, and dispatch
+   again. First publication requires a reopened verified cut. Initial cutover
+   may need a quiet interval if writes keep advancing.
    Only switch readers to the new target after `Complete` and a successful
    `read(H)`. Do not delete the previous target. A restart, expired freshness,
    missing witness, changed owner or unacceptable lag blocks a read. Recheck
@@ -156,6 +164,13 @@ a coherent joint rollback without an independent checkpoint is indistinguishable
    authority errors. Keep the witness, peers, hooks and nodes alive through
    the last call; stop scheduling, drain in-flight calls, then destroy nodes.
    One move of a connection or a worker is not a role change.
+
+A cold round checks H retained envelopes on the receiver. A warm round
+uses two control requests, D deliveries and one final request if it reaches
+the cut: O(D + 1) exchanges independent of H. A lost or doubtful reply
+forces another cold proof. A bounded worker cannot catch up if sustained
+input exceeds delivery capacity. Monitor both positions and the read policy;
+use `read(minimum)` for a required commit even when lag is allowed.
 
 Default ceilings: 4 MiB **encoded request**, 64 MiB retained envelope bytes,
 100,000 commits, 1,000,000 operations, 512 MiB database per endpoint,
