@@ -31,6 +31,14 @@ namespace mdbxc {
     /// In read-only connections, opens an existing DBI in a read-only
     /// transaction and ignores `MDBX_CREATE`.
     ///
+    /// For ordinary table operations, a null optional transaction reuses the
+    /// current thread's transaction on this connection or starts a short one.
+    /// An explicit handle is borrowed, never committed here. Keep it live on
+    /// this thread and roll back a supplied writer if an operation fails.
+    /// An inactive or foreign Transaction guard throws std::invalid_argument;
+    /// a mutation also requires a writer. Do not pass an ended guard's null
+    /// handle to an optional parameter: that would select the implicit path.
+    ///
     /// \thread_safety Do not share a wrapper for simultaneous operations
     /// unless its class and operations are qualified in the table API guide.
     /// Otherwise use per-thread wrappers over one Connection or external
@@ -118,9 +126,11 @@ namespace mdbxc {
         }
 
     public:
+        /// \brief Releases this wrapper's shared ownership of the connection.
         virtual ~BaseTable() = default;
         
         /// \brief True while this table belongs to the current open environment.
+        /// \return Current binding status, not a reservation against disconnect.
         bool is_connected() const {
             return has_current_binding() && m_connection->is_connected();
         }
@@ -145,30 +155,36 @@ namespace mdbxc {
         
         /// \brief Begins a manual transaction (must be committed or rolled back later).
         /// \param mode The transaction mode (default: WRITABLE).
-        /// \throws MdbxException if the transaction is already started or if beginning fails.
+        /// \throws std::logic_error If the calling thread already has a transaction.
+        /// \throws MdbxException On a native begin failure.
         void begin(TransactionMode mode = TransactionMode::WRITABLE) {
             require_current_binding();
             m_connection->begin(mode);
         }
 
         /// \brief Commits the current manual transaction.
-        /// \throws MdbxException if no transaction is active or commit/reset fails.
+        /// \throws std::logic_error If no manual transaction exists on this thread.
+        /// \throws MdbxException On a native commit or reset failure.
         void commit() {
             require_current_binding();
             m_connection->commit();
         }
 
         /// \brief Rolls back the current manual transaction.
-        /// \throws MdbxException if no transaction is active or rollback/reset fails.
+        /// \throws std::logic_error If no manual transaction exists on this thread.
+        /// \throws MdbxException On a native rollback or reset failure.
         void rollback() {
             require_current_binding();
             m_connection->rollback();
         }
         
         /// \brief Executes an operation inside an automatic transaction.
-        /// \param operation The function to execute.
+        /// \details Starts a new transaction, commits on normal return and
+        /// attempts rollback before propagating an exception from the callback.
+        /// \tparam Func Nullary callable; its return value is ignored.
+        /// \param operation Called synchronously. Do not end the transaction inside it.
         /// \param mode The transaction mode (default: WRITABLE).
-        /// \throws MdbxException if an error occurs during execution.
+        /// \throws std::logic_error If a transaction is already active on this thread.
         template<typename Func>
         void execute_in_transaction(Func operation, TransactionMode mode = TransactionMode::WRITABLE) {
             require_current_binding();
@@ -185,16 +201,19 @@ namespace mdbxc {
         }
 
         /// \brief Returns the MDBX DBI name used by this table wrapper.
+        /// \return Reference to the wrapper's name. Copy it before replacing the wrapper.
         const std::string& dbi_name() const noexcept {
             return m_name;
         }
 
         /// \brief Returns the persistent MDBX flags of this table DBI.
+        /// \return Flags cached at bind time; they do not identify the physical codec.
         std::uint32_t dbi_flags() const noexcept {
             return m_dbi_flags;
         }
 
         /// \brief Returns the shared MDBX connection used by this table wrapper.
+        /// \return A shared owner. This does not pin the environment open.
         std::shared_ptr<Connection> connection() const {
             return m_connection;
         }
