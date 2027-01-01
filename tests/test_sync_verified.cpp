@@ -543,6 +543,100 @@ void catchup_and_deadlines() {
     MDBXC_TEST_ASSERT(target.read(2).rows == a.read().rows);
 }
 
+void continuous_tail(std::uint64_t allowed) {
+    const auto s = descriptor();
+    const auto c = id(57);
+    Witness w(s);
+    vo::Limits policy;
+    policy.max_lag = allowed;
+    const auto prefix = "moving-" + std::to_string(allowed);
+    Node source(prefix + "-source", s, s.origin, w, Open::Create, policy);
+    source.commit({{Type::Put, "key", "0"}});
+    {
+        Node staged(prefix + "-target", s, c, w, Open::Create, policy);
+        MDBXC_TEST_ASSERT(source.dispatch(c, staged).status == Status::Reopen);
+    }
+    Node target(prefix + "-target", s, c, w, Open::Existing, policy);
+    completed(source.dispatch(c, target));
+    source.commit({{Type::Put, "key", "1"}});
+    unsigned incoming = 1;
+    Link traffic([&source, &target, &incoming](Message request) {
+        // Alternate both sides of the Finish request boundary.
+        if (request.op == Op::Finish && request.position % 2 != 0)
+            source.commit({{Type::Put, "key", std::to_string(++incoming)}});
+        auto bytes = target.exchange(request.encode());
+        if (request.op == Op::Deliver && request.position % 2 == 0)
+            source.commit({{Type::Put, "key", std::to_string(++incoming)}});
+        return bytes;
+    });
+    vo::Worker poll(source, c, traffic, 2, 0);
+    const unsigned rounds = 64;
+    for (unsigned i = 1; i <= rounds; ++i) {
+        const auto result = poll.run_once();
+        MDBXC_TEST_ASSERT(result.status == Status::CatchingUp && result.through == i + 1 &&
+                          result.sent == 1 && result.proved == 0 && incoming == i + 1);
+        MDBXC_TEST_ASSERT(source.inspect(c).acknowledged == i + 1 && w.history.size() == i + 2);
+        MDBXC_TEST_ASSERT(target.inspect().ready == (allowed != 0));
+        MDBXC_TEST_ASSERT(w.floors.at(c) == (allowed ? i + 1 : 1));
+        if (allowed)
+            MDBXC_TEST_ASSERT(target.read(i + 1).rows.at("key") == std::to_string(i));
+        else
+            rejects(Status::Revalidate, [&target]() { target.read(); });
+        rejects(Status::Revalidate, [&target, i]() { target.read(i + 2); });
+    }
+    MDBXC_TEST_ASSERT(traffic.calls == 4 * rounds);
+    source.commit({{Type::Remove, "key", ""}});
+    MDBXC_TEST_ASSERT(!target.inspect().ready);
+    const auto final = source.dispatch(c, target);
+    completed(final);
+    MDBXC_TEST_ASSERT(final.sent == 2 && final.proved == 0 && target.read().rows.empty());
+    std::cout << "MXVO max_lag=" << allowed << " moving deliveries=" << rounds
+              << " proofs=0 RPCs=" << traffic.calls << " lag=1; overload and delete verified\n";
+}
+
+void doubtful_finish_requires_cold_proof() {
+    const auto s = descriptor();
+    const auto c = id(58);
+    Witness w(s);
+    Node source("doubt-source", s, s.origin, w, Open::Create);
+    source.commit({{Type::Put, "k", "0"}});
+    {
+        Node staged("doubt-target", s, c, w, Open::Create);
+        MDBXC_TEST_ASSERT(source.dispatch(c, staged).status == Status::Reopen);
+    }
+    Node target("doubt-target", s, c, w, Open::Existing);
+    completed(source.dispatch(c, target));
+    for (unsigned fault = 0; fault < 6; ++fault) {
+        Link link([&source, &target, &w, c, fault](Message request) -> Bytes {
+            if (request.op != Op::Finish) return target.exchange(request.encode());
+            if (fault == 0) {
+                // There is no new commit. A matching echo alone proves nothing.
+                request.reply = true;
+                request.status = Status::CatchingUp;
+                request.through = request.position;
+                return request.encode();
+            }
+            source.commit({{Type::Put, "k", std::to_string(fault)}});
+            auto reply = Message::decode(target.exchange(request.encode()), request.limit);
+            MDBXC_TEST_ASSERT(reply.status == Status::CatchingUp);
+            if (fault == 1) reply.attempt = id(210);
+            if (fault == 2) ++reply.through;
+            if (fault == 3) w.receipts.erase(c);
+            if (fault == 4) throw vo::Error(Status::CatchingUp, "not a verified reply");
+            if (fault == 5) throw std::runtime_error("lost response");
+            return reply.encode();
+        });
+        const auto result = source.dispatch(c, link);
+        MDBXC_TEST_ASSERT(result.status == (fault == 5 ? Status::Transport :
+                                           fault == 4 ? Status::CatchingUp : Status::Unverified));
+        if (fault) MDBXC_TEST_ASSERT(!target.inspect().ready);
+        const auto before = target.inspect().through;
+        const auto retry = source.dispatch(c, target);
+        completed(retry);
+        MDBXC_TEST_ASSERT(retry.proved == before && target.read().rows == source.read().rows);
+    }
+}
+
 void revocation_during_commit() {
     auto s = descriptor();
     Witness w(s);
@@ -586,6 +680,9 @@ int main() {
     replacement_during_exchange();
     independent_partition_correction();
     catchup_and_deadlines();
+    continuous_tail(0);
+    continuous_tail(1);
+    doubtful_finish_requires_cold_proof();
     revocation_during_commit();
     for (auto mode : {mdbxc::BackupMode::Normal, mdbxc::BackupMode::Compact}) {
         for (auto limit : {0u, 1u}) {
