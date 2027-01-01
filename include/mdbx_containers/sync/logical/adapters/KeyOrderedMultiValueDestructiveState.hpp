@@ -254,8 +254,8 @@ namespace sync {
             : m_env(env),
               m_state_dbi_name(state_dbi_name),
               m_by_key_dbi_name(by_key_dbi_name) {
-            if (m_env == nullptr || m_state_dbi_name.empty() ||
-                m_by_key_dbi_name.empty() ||
+            if (m_env == nullptr || !mdbxc::detail::valid_native_name(m_state_dbi_name) ||
+                !mdbxc::detail::valid_native_name(m_by_key_dbi_name) ||
                 m_state_dbi_name == m_by_key_dbi_name) {
                 throw std::invalid_argument(
                     "Ordered element state DBI configuration is invalid");

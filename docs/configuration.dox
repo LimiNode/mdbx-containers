@@ -17,8 +17,10 @@ limit and leave the environment writable. Replace aggregate initializers
 (including C++20 designated initializers) with assignments as above.
 
 - **pathname**: Nonempty database path without embedded NUL. The same
-  restriction applies to backup paths and named DBIs, not binary keys or
-  values. If `relative_to_exe` is true
+  restriction applies to backup paths and named DBIs, including custom
+  names of Sync stores and their indexes. An invalid store name throws
+  `std::invalid_argument` at construction. Binary keys and values still
+  use explicit lengths. If `relative_to_exe` is true
   and the path is relative, it is resolved against the directory of the running
   executable.
 - **size_lower**, **size_now**, **size_upper**, **growth_step**,

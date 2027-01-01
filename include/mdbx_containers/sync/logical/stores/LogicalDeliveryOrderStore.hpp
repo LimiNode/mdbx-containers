@@ -32,7 +32,7 @@ namespace sync {
                 MDBX_env* env,
                 const std::string& dbi_name = "_mdbxc_logical_delivery_order")
             : m_env(env),
-              m_dbi_name(dbi_name),
+              m_dbi_name(dbi_detail::checked_name(dbi_name)),
               m_dbi(0) {}
 
         /// \brief Creates or opens the order-state DBI in \p txn.

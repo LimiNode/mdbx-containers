@@ -107,6 +107,53 @@ void put_raw_schema_record(MDBX_txn* txn,
                       "raw schema registry put failed");
 }
 
+template<class Store>
+void require_name_rejection(MDBX_env* env, const std::string& name) {
+    try { Store store(env, name); }
+    catch (const std::invalid_argument&) { return; }
+    throw std::runtime_error("invalid Sync store name accepted");
+}
+
+void test_store_names() {
+    using namespace mdbxc::sync;
+    mdbxc::Config config;
+    config.pathname = "store-names.mdbx";
+    auto connection = mdbxc::Connection::create(config);
+    auto* env = connection->env_handle();
+    for (const std::string& bad : {std::string("valid\0other", 11), std::string()}) {
+        require_name_rejection<MetaStore>(env, bad);
+        require_name_rejection<AppliedStore>(env, bad);
+        require_name_rejection<OriginIndexStore>(env, bad);
+        require_name_rejection<IdentityIndexStore>(env, bad);
+        require_name_rejection<ChangeLogStore>(env, bad);
+        require_name_rejection<FullSnapshotImportStore>(env, bad);
+        require_name_rejection<ReceiverReplicationModeStore>(env, bad);
+        require_name_rejection<ScopedChangeLogStore>(env, bad);
+        require_name_rejection<ScopedProgressStore>(env, bad);
+        require_name_rejection<SelectiveReplicationStore>(env, bad);
+        require_name_rejection<SchemaRegistryStore>(env, bad);
+        require_name_rejection<LogicalDbiBindingStore>(env, bad);
+        require_name_rejection<LogicalDeliveryStore>(env, bad);
+        require_name_rejection<LogicalDeliveryOrderStore>(env, bad);
+        require_name_rejection<LogicalJournalStore>(env, bad);
+        require_name_rejection<LogicalOutboxStore>(env, bad);
+        unsigned refused = 0;
+        try { SelectiveReplicationStore store(env, "scopes", bad); }
+        catch (const std::invalid_argument&) { ++refused; }
+        try { OrderedElementStateStore store(env, "state", bad); }
+        catch (const std::invalid_argument&) { ++refused; }
+        try { OrderedElementStateStore store(env, bad, "index"); }
+        catch (const std::invalid_argument&) { ++refused; }
+        if (refused != 3) throw std::runtime_error("invalid secondary DBI name accepted");
+    }
+    // The complete name is still available for an explicit, valid store.
+    MetaStore valid(env, "valid");
+    auto tx = connection->transaction();
+    valid.open(tx.handle());
+    if (valid.increment_local_seq(tx.handle()) != 1) throw std::runtime_error("bad custom store");
+    tx.commit();
+}
+
 void test_meta_store() {
     using namespace mdbxc::sync;
     const std::string p = "test_sync_stores_meta.mdbx";
@@ -1506,6 +1553,7 @@ void test_stores_require_open() {
 } // namespace
 
 int main() {
+    test_store_names();
     test_meta_store();
     test_origin_index_store();
     test_receiver_replication_mode_store_is_durable_and_strict();
