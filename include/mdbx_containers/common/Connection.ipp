@@ -1386,6 +1386,14 @@ namespace mdbxc {
                 detail::storage_v1::require(first.iov_len == format.physical[
                         detail::storage_v1::Key + detail::storage_v1::Width],
                         "MXCT: incompatible integer key width");
+                if (format.physical[detail::storage_v1::Kind] == detail::storage_v1::SingletonKind) {
+                    MDBX_stat stat;
+                    check_mdbx(mdbx_dbi_stat(txn.handle(), dbi, &stat, sizeof(stat)), "Inspect MXCT singleton");
+                    const std::uint64_t zero = 0;
+                    detail::storage_v1::require(stat.ms_entries == 1 && first.iov_len <= sizeof(zero) &&
+                            std::memcmp(first.iov_base, &zero, first.iov_len) == 0,
+                            "MXCT: singleton must contain only the zero key");
+                }
             }
         }
         return association;

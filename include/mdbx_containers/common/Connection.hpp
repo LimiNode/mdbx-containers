@@ -50,7 +50,7 @@ namespace mdbxc {
 
     /// Counts in one managed Checked snapshot; not ownership of application schema.
     struct CheckedInventory {
-        std::uint64_t user_maps;      ///< Registered application maps, including empty maps.
+        std::uint64_t user_maps;      ///< Registered maps and singletons, including empty ones.
         std::uint64_t internal_dbis;  ///< Named DBIs reserved by the Checked storage profile.
     };
 
@@ -272,7 +272,7 @@ namespace mdbxc {
         /// Explicitly scans the catalog. For a conservative O(1) bound use catalog_entries.
         std::uint64_t named_table_count(const Transaction& txn) const;
 
-        /// \brief Count application maps and internal named DBIs in an audited Checked profile.
+        /// \brief Count maps, including singletons, and internal named DBIs in a Checked profile.
         /// \param txn Active local managed transaction, read or write.
         /// \return Counts from the caller's snapshot, including its own pending registrations.
         /// \throws std::invalid_argument if the transaction is not active and local.

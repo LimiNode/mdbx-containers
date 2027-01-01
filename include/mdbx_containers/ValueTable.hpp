@@ -23,10 +23,10 @@ namespace mdbxc {
     /// fixed internal key, so the public API exposes value semantics rather
     /// than key-value semantics.
     ///
-    /// \note The singleton invariant is guaranteed for operations performed
-    ///       through ValueTable. Opening the same MDBX DBI through another table
-    ///       type can intentionally create extra physical rows; \c clear()
-    ///       removes all rows in the DBI.
+    /// \note Checked storage distinguishes this table from a general map with
+    ///       the same integer key type. In Unchecked storage other wrappers
+    ///       can create extra rows; \c clear() removes all rows in the DBI.
+    /// \thread_safety Use a separate wrapper and local guards per worker.
     template<class ValueT>
     class ValueTable final : public BaseTable {
     public:
@@ -39,7 +39,8 @@ namespace mdbxc {
                    MDBX_db_flags_t flags = MDBX_DB_DEFAULTS | MDBX_CREATE)
             : BaseTable(std::move(connection),
                         std::move(name),
-                        flags | get_mdbx_flags<std::uint32_t>()) {}
+                        flags | get_mdbx_flags<std::uint32_t>(),
+                        detail::storage_v1::describe_singleton<ValueT>) {}
 
         /// \brief Constructs table using configuration.
         /// \param config Configuration settings.
@@ -48,12 +49,50 @@ namespace mdbxc {
         explicit ValueTable(const Config& config,
                             std::string name = "value_store",
                             MDBX_db_flags_t flags = MDBX_DB_DEFAULTS | MDBX_CREATE)
-            : BaseTable(Connection::create(config),
-                        std::move(name),
-                        flags | get_mdbx_flags<std::uint32_t>()) {}
+            : ValueTable(Connection::create(config), std::move(name), flags) {}
 
         /// \brief Destructor.
         ~ValueTable() override = default;
+
+        /// \brief Open a committed Checked singleton without creating it.
+        /// \param conn Exclusive Checked connection for the entire schema.
+        /// \param name Exact application DBI name.
+        /// \param reader Active read-only transaction on this connection.
+        /// \return Verified singleton reusable after this reader ends.
+        /// \throws std::invalid_argument For an invalid guard or name.
+        /// \throws MdbxException For missing, unmarked or incompatible storage.
+        static ValueTable open_existing(std::shared_ptr<Connection> conn, const std::string& name,
+                                        const Transaction& reader) {
+            ValueTable table;
+            require_schema_transaction(conn, reader, false);
+            table.bind_singleton(std::move(conn), name, reader, false);
+            return table;
+        }
+
+        /// \brief Create an empty Checked singleton in the schema writer.
+        /// \param conn Exclusive Checked connection.
+        /// \param name New application DBI name.
+        /// \param writer Active local writer. Commit only after the whole schema is ready.
+        /// \throws std::invalid_argument For an invalid guard or name.
+        /// \throws MdbxException For a name collision, unsupported profile or native error.
+        /// \warning Roll back the writer on failure. No provisional wrapper escapes.
+        static void create_only(std::shared_ptr<Connection> conn, const std::string& name,
+                                Transaction& writer) {
+            create_singleton(std::move(conn), name, writer, nullptr);
+        }
+
+        /// \brief Create and seed a Checked singleton in the schema writer.
+        /// \param conn Exclusive Checked connection.
+        /// \param name New application DBI name.
+        /// \param writer Active local writer; the caller commits or rolls it back.
+        /// \param initial Value to insert and verify before returning.
+        /// \throws std::invalid_argument For an invalid guard or name.
+        /// \throws MdbxException For incompatible storage, an existing table or a failed seed.
+        /// \warning Roll back the whole writer on failure, including earlier tables.
+        static void create_only(std::shared_ptr<Connection> conn, const std::string& name,
+                                Transaction& writer, const ValueT& initial) {
+            create_singleton(std::move(conn), name, writer, &initial);
+        }
 
         /// \brief Sets the singleton value, replacing any existing value.
         /// \param value Value to store.
@@ -323,6 +362,37 @@ namespace mdbxc {
         }
 
     private:
+        ValueTable() = default;
+
+        void bind_singleton(std::shared_ptr<Connection> conn, const std::string& name,
+                            const Transaction& txn, bool create) {
+            prepare_schema_binding(std::move(conn), name, get_mdbx_flags<std::uint32_t>());
+            bind_catalog_table(txn, create, detail::storage_v1::describe_singleton<ValueT>);
+        }
+
+        static void create_singleton(std::shared_ptr<Connection> conn, const std::string& name,
+                                     Transaction& writer, const ValueT* initial) {
+            require_schema_transaction(conn, writer, true);
+            try {
+                ValueTable table;
+                table.bind_singleton(std::move(conn), name, writer, true);
+                if (!initial) return;
+                if (!table.db_insert(*initial, writer.handle()))
+                    throw MdbxException("Duplicate singleton seed", MDBX_KEYEXIST);
+                SerializeScratch sc_key, sc_value;
+                const auto key = make_key(sc_key);
+                const auto expected = serialize_value(*initial, sc_value);
+                MDBX_val actual;
+                check_mdbx(mdbx_get(writer.handle(), table.m_dbi, &key, &actual), "Read singleton seed");
+                if (actual.iov_len != expected.iov_len ||
+                    (actual.iov_len && std::memcmp(actual.iov_base, expected.iov_base, actual.iov_len)))
+                    throw MdbxException("Singleton seed readback failed", MDBX_CORRUPTED);
+            } catch (...) {
+                if (writer.is_active_on_this_thread()) writer.mark_uncommittable();
+                throw;
+            }
+        }
+
         static std::uint32_t singleton_key() {
             return 0u;
         }

@@ -310,8 +310,14 @@ once. For subsequent opens, including read-only, use `mdbxc::StorageMode::Checke
 On an open connection, `connect(config)` ignores other settings but rejects
 a different storage mode with `MDBX_INCOMPATIBLE`. After initialization the
 active mode is `Checked`. Use a new connection to change storage policy.
-This exclusive profile admits a limited set of `KeyValueTable` maps and
-reserves one extra DBI. Sync and other families are not supported in it.
+This exclusive profile admits supported `KeyValueTable` maps and `ValueTable`
+singletons and reserves one extra DBI. Sync and other families are not
+supported. A singleton and a general map are **not** interchangeable even when
+both use `uint32_t` keys. Use `ValueTable::create_only` in the same writer as
+the maps and `ValueTable::open_existing` in their reader. Supported byte
+vectors and strings share the same octet encoding. For custom payloads,
+pre-encode to bytes in an `EncodedMapOptions` map and supply an application
+codec ID and revision. Never infer a codec from a struct size or DBI flags.
 Use `inspect_checked_inventory(txn)` to distinguish registered maps (including
 empty maps) from internal named DBIs in that snapshot. It does not enumerate
 tables or identify the owner of an application's schema; it refuses Unchecked.

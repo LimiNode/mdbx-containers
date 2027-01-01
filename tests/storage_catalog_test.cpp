@@ -327,6 +327,177 @@ void indirect_access() {
 #   endif
 }
 
+void octets_and_singleton() {
+    using Bytes = std::vector<std::uint8_t>;
+    using Profiles = mdbxc::KeyValueTable<std::string, Bytes>;
+    using Singleton = mdbxc::ValueTable<Bytes>;
+    using Plain = mdbxc::KeyValueTable<std::uint32_t, Bytes>;
+    using Contract = mdbxc::EncodedMapOptions<11, 42, 3>;
+    using Encoded = mdbxc::KeyValueTable<Bytes, Bytes, Contract>;
+    const Bytes data{0xff, 0, 0x7f};
+    const std::string raw(reinterpret_cast<const char*>(data.data()), data.size());
+    auto cfg = config("octet-storage.mdbx");
+    cfg.max_dbs = 4;
+    const auto conn = mdbxc::Connection::create(cfg);
+    {
+        auto txn = conn->transaction();
+        Profiles::create_only(conn, "rows", txn, {{raw, data}});
+        Singleton::create_only(conn, "state", txn, data);
+        Encoded::create_only(conn, "encoded", txn, {{data, data}});
+        assert_inventory(conn, txn, 3);
+        txn.rollback();
+    }
+    assert_empty(conn);
+    {
+        auto txn = conn->transaction();
+        Profiles::create_only(conn, "rows", txn, {{raw, data}, {"empty", {}}});
+        Singleton::create_only(conn, "state", txn, data);
+        Encoded::create_only(conn, "encoded", txn, {{data, data}});
+        txn.commit();
+    }
+    Singleton singleton(conn, "state");
+    MDBXC_TEST_ASSERT(singleton.get() == data);
+    denied([&conn] { Plain alias(conn, "state"); });
+    denied([&conn] { Singleton alias(conn, "rows"); });
+    denied([&conn] { Profiles alias(conn, "encoded"); });
+    denied([&conn] { Encoded alias(conn, "rows"); });
+    denied([&conn] { mdbxc::ValueTable<std::uint32_t> alias(conn, "state"); });
+    using Strings = mdbxc::KeyValueTable<std::string, std::string, Contract>;
+    MDBXC_TEST_ASSERT(Strings(conn, "encoded").at(raw) == raw);
+    MDBXC_TEST_ASSERT(Text(conn, "rows").at(raw) == raw);
+    {
+        auto txn = conn->transaction();
+        invalid([&conn, &txn] { Singleton::open_existing(conn, "state", txn); });
+        singleton.set({}, txn);
+        MDBXC_TEST_ASSERT(singleton.has_value(txn) && singleton.get(txn).empty());
+        txn.rollback();
+    }
+    conn->disconnect();
+    cfg.storage_mode = Mode::Checked;
+    cfg.read_only = true;
+    conn->connect(cfg);
+    auto txn = conn->transaction(TransactionMode::READ_ONLY);
+    auto rows = Profiles::open_existing(conn, "rows", txn);
+    auto reopened = Singleton::open_existing(conn, "state", txn);
+    auto encoded = Encoded::open_existing(conn, "encoded", txn);
+    MDBXC_TEST_ASSERT(rows.at(raw, txn) == data && rows.at("empty", txn).empty());
+    MDBXC_TEST_ASSERT(encoded.at(data, txn) == data && reopened.get(txn) == data);
+    denied([&conn, &txn] { Plain::open_existing(conn, "state", txn); });
+    denied([&conn, &txn] { Singleton::open_existing(conn, "absent", txn); }, MDBX_NOTFOUND);
+    invalid([&conn, &txn] { Singleton::create_only(conn, "absent", txn); });
+    assert_inventory(conn, txn, 3);
+    txn.commit();
+    MDBXC_TEST_ASSERT(reopened.get() == data);
+}
+
+void reject_unproven_singleton() {
+    using Native = mdbxc::ValueTable<std::uint32_t>;
+    struct Record { std::uint32_t field; };
+    using Custom = mdbxc::ValueTable<Record>;
+    static_assert(sizeof(Record) == sizeof(std::uint32_t), "Same-width negative control");
+    auto cfg = config("unmarked-singleton.mdbx");
+    cfg.storage_mode = Mode::Unchecked;
+    {
+        const auto old = mdbxc::Connection::create(cfg);
+        Native cell(old, "state");
+        cell.set(42u);
+        auto read = old->transaction(TransactionMode::READ_ONLY);
+        denied([&old, &read] { Native::open_existing(old, "state", read); });
+        MDBXC_TEST_ASSERT(cell.get(read) == 42u);
+    }
+    cfg.storage_mode = Mode::Checked;
+    for (bool ro : {true, false}) {
+        cfg.read_only = ro;
+        denied([&cfg] { Native cell(cfg, "state"); });
+    }
+    cfg.storage_mode = Mode::InitializeEmpty;
+    denied([&cfg] { Native cell(cfg, "state"); });
+    cfg.storage_mode = Mode::Unchecked;
+    MDBXC_TEST_ASSERT(Native(cfg, "state").get() == 42u);
+
+    const auto conn = mdbxc::Connection::create(config("custom-singleton.mdbx"));
+    {
+        auto writer = conn->transaction();
+        Native::create_only(conn, "rows", writer, 42u);
+        denied([&conn, &writer] { Custom::create_only(conn, "custom", writer); });
+        MDBXC_TEST_ASSERT(!writer.is_active_on_this_thread());
+        writer.rollback();
+    }
+    assert_empty(conn);
+    {
+        auto writer = conn->transaction();
+        Native::create_only(conn, "state", writer, 42u);
+        writer.commit();
+    }
+    denied([&conn] { Custom cell(conn, "state"); });
+    auto reader = conn->transaction(TransactionMode::READ_ONLY);
+    denied([&conn, &reader] { Custom::open_existing(conn, "state", reader); });
+    MDBXC_TEST_ASSERT(Native::open_existing(conn, "state", reader).get(reader) == 42u);
+    assert_inventory(conn, reader, 1);
+}
+
+void singleton_admission() {
+    using Singleton = mdbxc::ValueTable<std::string>;
+    auto cfg = config("singleton-schema.mdbx");
+    cfg.max_dbs = 3;
+    const auto conn = mdbxc::Connection::create(cfg);
+    {
+        auto txn = conn->transaction();
+        Map::create_only(conn, "rows", txn);
+        Text::create_only(conn, "other", txn);
+        denied([&conn, &txn] { Singleton::create_only(conn, "state", txn); }, MDBX_DBS_FULL);
+        MDBXC_TEST_ASSERT(!txn.is_active_on_this_thread());
+        bool rejected = false;
+        try { txn.commit(); }
+        catch (const mdbxc::MdbxException&) { rejected = true; }
+        MDBXC_TEST_ASSERT(rejected);
+        if (txn.handle()) txn.rollback();
+    }
+    assert_empty(conn);
+    {
+        auto txn = conn->transaction();
+        Text::create_only(conn, "rows", txn);
+        mx::fail_after_catalog_write() = 2;
+        denied([&conn, &txn] { Singleton::create_only(conn, "state", txn, "seed"); }, MDBX_EIO);
+        MDBXC_TEST_ASSERT(!txn.is_active_on_this_thread());
+        txn.rollback();
+    }
+    assert_empty(conn);
+    {
+        auto txn = conn->transaction();
+        Alias::create_only(conn, "rows", txn, {{0u, 42u}});
+        Singleton::create_only(conn, "state", txn);
+        txn.commit();
+    }
+    Singleton state(conn, "state");
+    MDBXC_TEST_ASSERT(state.empty());
+    state.set("ok");
+    denied([&conn] { mdbxc::ValueTable<std::uint32_t> alias(conn, "rows"); });
+    {
+        auto txn = conn->transaction();
+        denied([&conn, &txn] { Singleton::create_only(conn, "state", txn); }, MDBX_KEYEXIST);
+        MDBXC_TEST_ASSERT(!txn.is_active_on_this_thread());
+        txn.rollback();
+    }
+    MDBXC_TEST_ASSERT(state.get() == "ok");
+
+    // Contradict a legitimate marker without changing INTEGERKEY or the value codec.
+    for (bool extra : {true, false}) {
+        auto txn = conn->transaction();
+        MDBX_dbi dbi;
+        mdbxc::check_mdbx(mdbx_dbi_open(txn.handle(), "state", MDBX_INTEGERKEY, &dbi), "Fixture DBI");
+        mdbxc::SerializeScratch sc;
+        const auto key = mdbxc::serialize_key<true>(std::uint32_t(1), sc);
+        auto val = mdbxc::SerializeScratch::view("extra", 5);
+        mdbxc::check_mdbx(mdbx_put(txn.handle(), dbi, &key, &val, MDBX_UPSERT), "Fixture row");
+        if (!extra) MDBXC_TEST_ASSERT(state.erase(txn));
+        txn.commit();
+        denied([&conn] { Singleton bad(conn, "state"); });
+        auto read = conn->transaction(TransactionMode::READ_ONLY);
+        denied([&conn, &read] { Singleton::open_existing(conn, "state", read); });
+    }
+}
+
 void application_codec() {
     using Format = mdbxc::EncodedMapOptions<0x1234, 0x5678, 1>;
     using Other = mdbxc::EncodedMapOptions<0x1234, 0x5679, 1>;
@@ -906,6 +1077,9 @@ int main() {
     codec();
     checked_inventory();
     indirect_access();
+    octets_and_singleton();
+    reject_unproven_singleton();
+    singleton_admission();
     application_codec();
     qualified_codec();
     rollback_and_retry();
