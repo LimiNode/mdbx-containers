@@ -236,6 +236,23 @@ namespace sync {
 
     private:
         friend class ChangeLogStore;
+        friend class SyncEngine;
+
+        static std::uint8_t key_raw_baseline() { return 0x07; }
+
+        bool read_raw_baseline(MDBX_txn* txn, MDBX_val& value) const {
+            std::uint8_t tag = key_raw_baseline();
+            MDBX_val key = { &tag, 1u };
+            const int rc = mdbx_get(txn, m_dbi, &key, &value);
+            if (rc == MDBX_NOTFOUND) return false;
+            check_mdbx(rc, "MetaStore raw baseline read failed");
+            return true;
+        }
+
+        void write_raw_baseline(MDBX_txn* txn, const std::uint8_t* bytes, std::size_t size) {
+            write_fixed(txn, key_raw_baseline(), bytes, size);
+        }
+
         static std::uint8_t key_removed_seq() { return 0x06; }
         static std::uint8_t removed_seq_version() { return 1u; }
 

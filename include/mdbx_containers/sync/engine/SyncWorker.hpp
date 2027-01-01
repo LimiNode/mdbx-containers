@@ -129,6 +129,14 @@ namespace sync {
         /// \details The worker does not own the observer. When set, the
         /// observer must outlive the worker.
         ISyncWorkerObserver* observer = nullptr;
+
+        /// \brief Nonzero source identity opts into snapshot-first raw replica bootstrap.
+        /// \details Use one dedicated destination and a peer pinned to one trusted,
+        /// uninterrupted history. Start or resume CompleteUserDatabase, then pull
+        /// the tail, even when replay from sequence one would otherwise succeed.
+        /// Do not mix with logical recovery/delivery or write locally. Zero keeps
+        /// ordinary incremental and SnapshotRequired fallback behaviour.
+        NodeId bootstrap_raw_source{};
     };
 
     /// \brief Best-effort progress estimate for a worker catch-up round.
@@ -162,6 +170,9 @@ namespace sync {
         SyncResponseErrorCode sync_error_code =
             SyncResponseErrorCode::None;
         bool sync_error_retryable = false; ///< Sync-level recovery hint.
+        /// \brief Explicit raw bootstrap reached the advertised cut of every origin.
+        /// \details Not a data audit, freshness lease or permission to serve reads.
+        bool raw_cut_confirmed = false;
     };
 
     /// \brief Fine-grained observer event for sync round stages.
@@ -544,6 +555,10 @@ namespace sync {
         };
 
         static void validate_options(const SyncWorkerOptions& options) {
+            if (!is_zero_sync_id(options.bootstrap_raw_source) &&
+                (options.enable_logical_delivery || options.enable_logical_recovery_fallback)) {
+                throw std::invalid_argument("raw bootstrap cannot mix with logical delivery or recovery");
+            }
             if (options.max_batches == 0) {
                 throw std::invalid_argument(
                     "SyncWorkerOptions::max_batches must be greater than zero");
@@ -574,6 +589,34 @@ namespace sync {
             }
         }
 
+        // A complete snapshot includes applied-only origins. A later applied
+        // change not present in the source changelog cannot be relayed via raw
+        // pull, and must not yield a successful empty catch-up.
+        static bool validate_bootstrap_tail(const PullRequest& request, PullResponse& response) {
+            if (!response.remote_tail_known || response.is_full_snapshot ||
+                (response.has_more && response.batches.empty())) return false;
+            auto& tail = response.remote_tail.last_seq_by_origin;
+            for (const auto& entry : response.remote_have.last_seq_by_origin) {
+                auto& known = tail[entry.first];
+                if (entry.second > known) known = entry.second;
+            }
+            for (const auto& entry : tail) {
+                if (is_zero_sync_id(entry.first) || entry.first == request.requester ||
+                    entry.second == 0u) return false;
+            }
+            SyncCursor projected = request.have;
+            if (cursor_distance(response.remote_tail, projected) != 0u) return false;
+            for (const auto& batch : response.batches) {
+                auto& through = projected.last_seq_by_origin[batch.origin_node_id];
+                if (batch.seq == 0u || batch.seq != through + 1u ||
+                    batch.seq > response.remote_tail.last_seq_for(batch.origin_node_id)) {
+                    return false;
+                }
+                through = batch.seq;
+            }
+            return response.has_more == (projected.last_seq_by_origin != tail);
+        }
+
         SyncWorkerRoundResult run_once_impl() {
             SyncWorkerRoundResult result;
             SyncWorkerProgressEstimate progress;
@@ -590,7 +633,18 @@ namespace sync {
                 request.max_single_batch_bytes =
                     m_options.max_single_batch_bytes;
 
+                const NodeId& source = m_options.bootstrap_raw_source;
+                const bool bootstrap = !is_zero_sync_id(source);
+                if (bootstrap && !m_engine.has_raw_baseline(source)) {
+                    result = run_full_snapshot_fallback(request, result);
+                    if (!result.ok || stop_requested()) return result;
+                    if (!m_engine.has_raw_baseline(source)) {
+                        throw std::logic_error("raw bootstrap did not commit a baseline");
+                    }
+                    request.have = m_engine.applied_cursor();
+                }
                 bool has_more = false;
+                SyncCursor advertised;
                 do {
                     if (stop_requested()) {
                         result.has_more = has_more;
@@ -611,6 +665,15 @@ namespace sync {
                         request.cancel_token = cancel_token;
                         response = m_peer.pull(request);
                     }
+                    if (bootstrap && response.ok &&
+                        (!validate_bootstrap_tail(request, response) ||
+                         cursor_distance(response.remote_tail, advertised) != 0u)) {
+                        response.ok = false;
+                        response.error = "raw bootstrap requires a complete, contiguous and known tail";
+                        response.error_code = SyncResponseErrorCode::SnapshotRequired;
+                        response.error_retryable = false;
+                    }
+                    if (bootstrap && response.ok) advertised = response.remote_tail;
                     {
                         SyncWorkerStageEvent event = make_stage_event(
                             SyncWorkerStage::PullFinished, result);
@@ -638,7 +701,7 @@ namespace sync {
                         notify_stage_changed(event);
                     }
                     if (!response.ok) {
-                        if (response.error_code ==
+                        if (!bootstrap && response.error_code ==
                                 SyncResponseErrorCode::SnapshotRequired) {
                             if (m_options.enable_logical_recovery_fallback &&
                                 m_peer.supports_logical_recovery()) {
@@ -689,7 +752,7 @@ namespace sync {
                             result.has_more = has_more;
                             return result;
                         }
-                        applied = m_engine.handle_push(apply);
+                        applied = m_engine.apply_raw_page(apply, bootstrap ? &source : nullptr);
                         SyncCursor after_apply = request.have;
                         if (applied.ok) {
                             after_apply = m_engine.applied_cursor();
@@ -755,6 +818,14 @@ namespace sync {
                         return result;
                     }
                     result.has_more = has_more;
+                    if (bootstrap && !has_more && !stop_requested()) {
+                        if (!m_engine.has_raw_baseline(source) ||
+                            m_engine.applied_cursor().last_seq_by_origin !=
+                                response.remote_tail.last_seq_by_origin) {
+                            throw std::logic_error("raw bootstrap could not confirm the applied cut");
+                        }
+                        result.raw_cut_confirmed = true;
+                    }
                 } while (has_more && m_options.drain_pages);
 
                 if (!has_more && m_options.enable_logical_delivery &&
@@ -1039,6 +1110,18 @@ namespace sync {
                         "full snapshot pull returned an invalid response shape";
                     return result;
                 }
+                const bool bootstrap = !is_zero_sync_id(m_options.bootstrap_raw_source);
+                if (bootstrap &&
+                    (response.snapshot_chunk.source_node_id != m_options.bootstrap_raw_source ||
+                     response.snapshot_chunk.source_db_uuid != request.db_id ||
+                     !response.remote_tail_known ||
+                     response.remote_tail.last_seq_by_origin !=
+                         response.snapshot_chunk.source_tail.last_seq_by_origin)) {
+                    result.ok = false;
+                    result.error = "raw bootstrap snapshot source or tail mismatch";
+                    result.sync_error_code = SyncResponseErrorCode::SnapshotSessionInvalid;
+                    return result;
+                }
                 if (response.snapshot_chunk.replacement_scope !=
                     FullSnapshotScope::CompleteUserDatabase) {
                     m_engine.discard_full_snapshot_import();
@@ -1067,7 +1150,7 @@ namespace sync {
                 }
 
                 const FullSnapshotImportResult imported =
-                    m_engine.apply_full_snapshot_chunk(response.snapshot_chunk);
+                    m_engine.apply_raw_snapshot_chunk(response.snapshot_chunk, bootstrap);
                 {
                     SyncWorkerStageEvent event = make_stage_event(
                         SyncWorkerStage::ApplyFinished, result);

@@ -121,6 +121,7 @@ namespace sync {
 
     /// \brief Pull/push/apply coordinator bound to a single \c Connection.
     class SyncEngine : public ILogicalDeliveryOutbox {
+        friend class SyncWorker;
         using PullOrigin = std::map<NodeId, std::uint64_t>::value_type;
 
         struct ApplyBinding {
@@ -438,6 +439,12 @@ namespace sync {
         /// \throws std::logic_error If the target is not fresh or the page is incompatible.
         FullSnapshotImportResult apply_full_snapshot_chunk(
                 const FullSnapshotChunk& chunk) {
+            return apply_raw_snapshot_chunk(chunk, false);
+        }
+
+    private:
+        FullSnapshotImportResult apply_raw_snapshot_chunk(
+                const FullSnapshotChunk& chunk, bool record_baseline) {
             FullSnapshotCodec::validate(chunk);
             FullSnapshotImportResult result;
             Connection::SyncApplyNotification notification;
@@ -447,7 +454,8 @@ namespace sync {
                     m_full_snapshot_import_mutex);
                 try {
                     result = apply_full_snapshot_chunk_locked(
-                        chunk, nullptr, false, notification, notification_ready);
+                        chunk, nullptr, false, notification, notification_ready,
+                        record_baseline);
                 } catch (...) {
                     m_full_snapshot_import_session.reset();
                     throw;
@@ -459,6 +467,7 @@ namespace sync {
             return result;
         }
 
+    public:
         /// \brief Stages or atomically applies one logical-aware recovery page.
         /// \details The final page carries its immutable logical baseline. The
         /// user-DBI replacement and logical schema/replay/order state commit in
@@ -2220,6 +2229,11 @@ namespace sync {
         /// local \c db_uuid; mismatched peers receive \c ok=false with no
         /// side effects.
         PushResponse handle_push(const PushRequest& request) {
+            return apply_raw_page(request, nullptr);
+        }
+
+    private:
+        PushResponse apply_raw_page(const PushRequest& request, const NodeId* bootstrap_source) {
             PushResponse out;
             if (!db_id_matches(request.db_id)) {
                 out.ok = false;
@@ -2236,6 +2250,10 @@ namespace sync {
                 const Connection::SyncApplyWriteGuard sync_apply_guard =
                     m_conn->sync_apply_write_guard();
                 auto txn = m_conn->transaction(TransactionMode::WRITABLE);
+                if (bootstrap_source != nullptr &&
+                    !verify_raw_baseline(txn.handle(), *bootstrap_source, &request)) {
+                    throw std::logic_error("raw bootstrap position was lost before apply");
+                }
                 for (const ChangeBatch& batch : request.batches) {
                     const ApplyOutcome outcome =
                         apply_batch_ex(txn.handle(), batch);
@@ -2260,6 +2278,9 @@ namespace sync {
                         }
                     }
                 }
+                if (bootstrap_source != nullptr) {
+                    record_raw_baseline(txn.handle(), *bootstrap_source);
+                }
                 txn.commit();
                 if (applied_batches != 0u) {
                     notification =
@@ -2274,6 +2295,7 @@ namespace sync {
             return out;
         }
 
+    public:
         /// \brief Returns the current applied cursor across all known origins.
         SyncCursor applied_cursor() const {
             SyncCursor cur;
@@ -2342,6 +2364,8 @@ namespace sync {
         }
 
     private:
+#include "raw_baseline.ipp"
+
         static ScopedPullResponse scoped_pull_failure(
                 const std::string& error,
                 SelectiveReplicationErrorCode error_code,
@@ -2455,19 +2479,25 @@ namespace sync {
                 !options.manifest.empty();
         }
 
+        using RawTableStats = std::map<std::string, MDBX_stat>;
+
         std::vector<FullSnapshotManifestEntry>
-        enumerate_user_snapshot_manifest(MDBX_txn* txn) const {
+        enumerate_user_snapshot_manifest(MDBX_txn* txn, RawTableStats* stats = nullptr) const {
             std::vector<FullSnapshotManifestEntry> manifest;
             struct Inventory {
                 std::vector<FullSnapshotManifestEntry>& entries;
+                RawTableStats* stats;
                 std::exception_ptr error;
-            } inventory{manifest, {}};
+            } inventory{manifest, stats, {}};
             const auto collect = [](void* ctx, const MDBX_txn*, const MDBX_val* key, MDBX_db_flags_t flags,
-                                    const MDBX_stat*, MDBX_dbi) noexcept -> int {
+                                    const MDBX_stat* stat, MDBX_dbi) noexcept -> int {
                 auto& output = *static_cast<Inventory*>(ctx);
                 try {
                     FullSnapshotManifestEntry entry;
                     entry.dbi_name.assign(static_cast<const char*>(key->iov_base), key->iov_len);
+                    if (output.stats != nullptr) {
+                        output.stats->emplace(entry.dbi_name, *stat);
+                    }
                     if (!is_reserved_snapshot_dbi(entry.dbi_name)) {
                         entry.dbi_flags = persistent_dbi_flags(static_cast<std::uint32_t>(flags));
                         output.entries.push_back(std::move(entry));
@@ -3633,7 +3663,9 @@ namespace sync {
                 throw std::logic_error(
                     "full snapshot destination has an applied cursor");
             }
-            if (existing_user_dbi_has_entries(txn, "_mdbxc_receiver_mode") ||
+            MDBX_val marker;
+            if (meta.read_raw_baseline(txn, marker) ||
+                existing_user_dbi_has_entries(txn, "_mdbxc_receiver_mode") ||
                 existing_user_dbi_has_entries(txn, "_mdbxc_selective_progress")) {
                 throw std::logic_error(
                     "full snapshot destination already accepted replication");
@@ -3695,7 +3727,8 @@ namespace sync {
                 const LogicalRecoveryBaseline* logical_baseline,
                 bool logical_recovery,
                 Connection::SyncApplyNotification& notification,
-                bool& notification_ready) {
+                bool& notification_ready,
+                bool record_baseline = false) {
             bool starting_nonpersistent_complete_import = false;
             if (chunk.replacement_scope != FullSnapshotScope::ManifestOnly &&
                 chunk.replacement_scope !=
@@ -3816,6 +3849,9 @@ namespace sync {
                         FullSnapshotScope::CompleteUserDatabase) {
                     FullSnapshotImportStore staged(m_conn->env_handle());
                     staged.discard(txn.handle());
+                    if (record_baseline) {
+                        record_raw_baseline(txn.handle(), session.source_node_id);
+                    }
                 }
                 txn.commit();
                 result.completed = true;

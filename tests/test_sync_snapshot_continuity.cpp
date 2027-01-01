@@ -366,12 +366,286 @@ void test_freshness(bool logical) {
     }
 }
 
+class BootstrapPeer : public ms::DirectSyncPeer {
+public:
+    explicit BootstrapPeer(ms::SyncEngine& source) : ms::DirectSyncPeer(&source) {}
+
+    ms::PullResponse pull(const ms::PullRequest& request) override {
+        auto response = ms::DirectSyncPeer::pull(request);
+        if (request.request_full_snapshot) {
+            if (request.full_snapshot_id.empty()) ++starts;
+        } else {
+            ++polls;
+        }
+        if (after_read) after_read(request, response);
+        return ms::TransportMessageCodec::decode_pull_response(
+            ms::TransportMessageCodec::encode_pull_response(response));
+    }
+
+    std::function<void(const ms::PullRequest&, ms::PullResponse&)> after_read;
+    std::size_t starts = 0u;
+    std::size_t polls = 0u;
+};
+
+ms::SyncWorkerOptions bootstrap() {
+    ms::SyncWorkerOptions options;
+    options.bootstrap_raw_source = writer;
+    options.max_batches = 1u;
+    options.max_bytes = 1u;
+    return options;
+}
+
+void test_snapshot_first() {
+    const auto conn = connect("bootstrap_source.mdbx");
+    ms::SyncEngine source(conn, ms::ConflictPolicy::Reject, complete());
+    source.initialize_local_identity(writer, db);
+    Map rows(conn, "rows");
+    rows.insert_or_assign("unlogged", "before capture");
+    rows.insert_or_assign("deleted", "old");
+    Map empty(conn, "empty");
+    {
+        ms::ThreadLocalChangeAccumulator sink(conn);
+        ms::SyncCaptureScope guard(conn, sink);
+        rows.insert_or_assign("captured", "first");
+    }
+    BootstrapPeer peer(source);
+
+    // Empty-cursor fallback remains incremental, not an implicit initial load.
+    {
+        const auto incremental = connect("incremental.mdbx");
+        ms::SyncEngine replica(incremental);
+        replica.initialize_local_identity(reader, db);
+        ms::SyncWorkerOptions replay;
+        replay.enable_full_snapshot_fallback = true;
+        const auto result = ms::SyncWorker(replica, peer, replay).run_once();
+        MDBXC_TEST_ASSERT(result.ok && !result.raw_cut_confirmed);
+        MDBXC_TEST_ASSERT(Map(incremental, "rows").count() == 1u);
+        const auto rejected = ms::SyncWorker(replica, peer, bootstrap()).run_once();
+        MDBXC_TEST_ASSERT(!rejected.ok && !rejected.raw_cut_confirmed && peer.starts == 0u);
+    }
+
+    const std::string path = "bootstrap_target.mdbx";
+    ms::FullSnapshotImportOptions import;
+    import.persist_complete_staging = true;
+    peer.after_read = [&conn, &rows](const ms::PullRequest& request, ms::PullResponse& response) {
+        if (!request.request_full_snapshot) throw std::runtime_error("expected snapshot first");
+        if (response.snapshot_chunk.chunk_index != 0u) throw std::runtime_error("lost continuation");
+        MDBXC_TEST_ASSERT(response.has_more);
+        {
+            ms::ThreadLocalChangeAccumulator sink(conn);
+            ms::SyncCaptureScope guard(conn, sink);
+            rows.insert_or_assign("captured", "during snapshot");
+            rows.erase("deleted");
+        }
+        append_remote(conn, remote_a, 1, rows, "a", "new origin");
+    };
+    {
+        const auto target = connect(path);
+        ms::SyncEngine replica(target);
+        replica.initialize_local_identity(reader, db);
+        replica.set_full_snapshot_import_options(import);
+        const auto failed = ms::SyncWorker(replica, peer, bootstrap()).run_once();
+        MDBXC_TEST_ASSERT(!failed.ok && !failed.raw_cut_confirmed && peer.starts == 1u);
+        MDBXC_TEST_ASSERT(failed.error == "lost continuation");
+        MDBXC_TEST_ASSERT(replica.full_snapshot_import_resume().available);
+        MDBXC_TEST_ASSERT(replica.applied_cursor().last_seq_by_origin.empty());
+        auto read = target->transaction(Mode::READ_ONLY);
+        MDBXC_TEST_ASSERT(!mdbxc::dbi_detail::named_dbi_exists(read.handle(), "rows"));
+    }
+    peer.after_read = [](const ms::PullRequest& request, ms::PullResponse&) {
+        if (!request.request_full_snapshot) throw std::runtime_error("first tail pull lost");
+    };
+    {
+        const auto target = connect(path);
+        ms::SyncEngine replica(target);
+        replica.initialize_local_identity(reader, db);
+        replica.set_full_snapshot_import_options(import);
+        const auto failed = ms::SyncWorker(replica, peer, bootstrap()).run_once();
+        MDBXC_TEST_ASSERT(!failed.ok && !failed.raw_cut_confirmed && peer.starts == 1u);
+        MDBXC_TEST_ASSERT(failed.error == "first tail pull lost");
+        MDBXC_TEST_ASSERT(!replica.full_snapshot_import_resume().available);
+        MDBXC_TEST_ASSERT(replica.applied_cursor().last_seq_for(writer) == 1u);
+        Map output(target, "rows");
+        MDBXC_TEST_ASSERT(output.count() == 3u && output.at("captured") == "first");
+        MDBXC_TEST_ASSERT(output.at("unlogged") == "before capture" && output.at("deleted") == "old");
+        auto read = target->transaction(Mode::READ_ONLY);
+        MDBXC_TEST_ASSERT(mdbxc::dbi_detail::named_dbi_exists(read.handle(), "empty"));
+    }
+    peer.after_read = {};
+    {
+        const auto target = connect(path);
+        ms::SyncEngine replica(target);
+        replica.initialize_local_identity(reader, db);
+        auto options = bootstrap();
+        options.drain_pages = false;
+        const auto first = ms::SyncWorker(replica, peer, options).run_once();
+        MDBXC_TEST_ASSERT(first.ok && first.has_more && !first.raw_cut_confirmed);
+        MDBXC_TEST_ASSERT(first.batches_applied == 1u && peer.starts == 1u);
+    }
+    {
+        const auto target = connect(path);
+        ms::SyncEngine replica(target);
+        replica.initialize_local_identity(reader, db);
+        auto wrong = bootstrap();
+        wrong.bootstrap_raw_source = remote_a;
+        const auto denied = ms::SyncWorker(replica, peer, wrong).run_once();
+        MDBXC_TEST_ASSERT(!denied.ok && !denied.raw_cut_confirmed && peer.starts == 1u);
+        ms::SyncWorker worker(replica, peer, bootstrap());
+        const auto done = worker.run_once();
+        MDBXC_TEST_ASSERT(done.ok && done.raw_cut_confirmed && !done.has_more);
+        MDBXC_TEST_ASSERT(done.batches_applied == 2u && peer.starts == 1u);
+        MDBXC_TEST_ASSERT(replica.applied_cursor().last_seq_for(writer) == 3u);
+        MDBXC_TEST_ASSERT(replica.applied_cursor().last_seq_for(remote_a) == 1u);
+        Map output(target, "rows");
+        MDBXC_TEST_ASSERT(output.count() == 3u && output.at("unlogged") == "before capture");
+        MDBXC_TEST_ASSERT(output.at("captured") == "during snapshot" && output.at("a") == "new origin");
+        MDBXC_TEST_ASSERT(!output.contains("deleted"));
+        const auto repeated = worker.run_once();
+        MDBXC_TEST_ASSERT(repeated.ok && repeated.batches_applied == 0u && repeated.raw_cut_confirmed);
+
+        peer.after_read = [](const ms::PullRequest&, ms::PullResponse& response) {
+            response.remote_tail.last_seq_by_origin.erase(remote_a);
+        };
+        const auto rewind = worker.run_once();
+        MDBXC_TEST_ASSERT(!rewind.ok && !rewind.raw_cut_confirmed);
+        peer.after_read = [](const ms::PullRequest&, ms::PullResponse& response) {
+            response.remote_tail_known = false;
+            response.remote_tail.last_seq_by_origin.clear();
+        };
+        const auto unknown = worker.run_once();
+        MDBXC_TEST_ASSERT(!unknown.ok && !unknown.raw_cut_confirmed);
+        peer.after_read = [](const ms::PullRequest&, ms::PullResponse& response) {
+            response.has_more = true;
+            response.remote_tail.last_seq_by_origin[writer] = 4u;
+        };
+        const auto stalled = worker.run_once();
+        MDBXC_TEST_ASSERT(!stalled.ok && !stalled.raw_cut_confirmed);
+        peer.after_read = {};
+
+        // An applied-only origin appeared on the source. It cannot deliver
+        // this change from its raw log; an empty pull is not convergence.
+        ms::PushRequest foreign;
+        foreign.db_id = db;
+        ms::ChangeBatch batch;
+        batch.origin_node_id = remote_b;
+        batch.seq = 1u;
+        ms::ChangeOp put;
+        put.op_type = ms::ChangeOpType::Put;
+        put.dbi_name = "rows";
+        put.storage_key = {'b'};
+        put.value = {'1'};
+        batch.ops.push_back(put);
+        foreign.batches.push_back(batch);
+        MDBXC_TEST_ASSERT(source.handle_push(foreign).ok && rows.at("b") == "1");
+        const auto blocked = worker.run_once();
+        MDBXC_TEST_ASSERT(!blocked.ok && !blocked.raw_cut_confirmed);
+        MDBXC_TEST_ASSERT(blocked.sync_error_code == ms::SyncResponseErrorCode::SnapshotRequired);
+        MDBXC_TEST_ASSERT(output.count() == 3u && !output.contains("b"));
+        MDBXC_TEST_ASSERT(replica.applied_cursor().is_empty_for(remote_b));
+
+        const auto calls = peer.polls;
+        Map unexpected(target, "extra");
+        MDBXC_TEST_ASSERT(!worker.run_once().ok && peer.polls == calls);
+    }
+}
+
 void write_fixture(MDBX_txn* txn, const char* name, std::vector<std::uint8_t> key,
                    std::vector<std::uint8_t> value) {
     MDBX_dbi dbi;
     mdbxc::check_mdbx(mdbx_dbi_open(txn, name, MDBX_CREATE, &dbi), "open fixture");
     MDBX_val k{key.data(), key.size()}, v{value.data(), value.size()};
     mdbxc::check_mdbx(mdbx_put(txn, dbi, &k, &v, MDBX_UPSERT), "write fixture");
+}
+
+void test_uncaptured_bootstrap() {
+    const auto conn = connect("empty_log.mdbx");
+    auto options = complete();
+    options.max_active_sessions = 12u;
+    ms::SyncEngine source(conn, ms::ConflictPolicy::Reject, options);
+    source.initialize_local_identity(writer, db);
+    Map rows(conn, "rows");
+    const std::string large(72u * 1024u, 'v');
+    rows.insert_or_assign("large", large);
+    rows.insert_or_assign("small", "old");
+    using Events = mdbxc::KeyMultiValueTable<int, std::string>;
+    Events events(conn, "events");
+    events.insert(1, "a");
+    events.insert(1, "b");
+    Map empty(conn, "empty");
+    BootstrapPeer peer(source);
+
+    for (unsigned index = 0u; index < 10u; ++index) {
+        const auto target = connect("empty_log_" + std::to_string(index) + ".mdbx");
+        ms::SyncEngine replica(target);
+        auto node = reader;
+        node[1] = static_cast<std::uint8_t>(index);
+        replica.initialize_local_identity(node, db);
+        ms::SyncWorker worker(replica, peer, bootstrap());
+        const auto imported = worker.run_once();
+        MDBXC_TEST_ASSERT(imported.ok && imported.raw_cut_confirmed);
+        MDBXC_TEST_ASSERT(replica.applied_cursor().last_seq_by_origin.empty());
+        Map copy(target, "rows");
+        MDBXC_TEST_ASSERT(copy.count() == 2u && copy.at("large") == large);
+        MDBXC_TEST_ASSERT(copy.at("small") == "old");
+        Events received(target, "events");
+        MDBXC_TEST_ASSERT(received.count(1) == 2u);
+        MDBXC_TEST_ASSERT(received.contains(1, std::string("a")));
+        MDBXC_TEST_ASSERT(received.contains(1, std::string("b")));
+        MDBXC_TEST_ASSERT(worker.run_once().raw_cut_confirmed);
+        const auto polls = peer.polls;
+        if (index == 0u) {
+            // Same cardinality, name and flags. No local capture to warn us.
+            copy.insert_or_assign("small", "foreign");
+        } else if (index == 1u || index == 2u || index == 3u) {
+            auto txn = target->transaction(Mode::WRITABLE);
+            ms::MetaStore meta(target->env_handle());
+            meta.open(txn.handle());
+            if (index == 1u) {
+                write_fixture(txn.handle(), "_mdbxc_meta", {0x07u}, {99u});
+            } else if (index == 2u) {
+                meta.set_db_uuid(txn.handle(), remote_b);
+            } else {
+                meta.set_node_id(txn.handle(), remote_a);
+            }
+            txn.commit();
+        } else if (index == 9u) {
+            Map new_table(conn, "outside_cut");
+            ms::ThreadLocalChangeAccumulator sink(conn);
+            ms::SyncCaptureScope guard(conn, sink);
+            new_table.insert_or_assign("k", "after bootstrap");
+            const auto refused = worker.run_once();
+            MDBXC_TEST_ASSERT(!refused.ok && !refused.raw_cut_confirmed);
+            MDBXC_TEST_ASSERT(replica.applied_cursor().is_empty_for(writer));
+            auto txn = target->transaction(Mode::READ_ONLY);
+            MDBXC_TEST_ASSERT(!mdbxc::dbi_detail::named_dbi_exists(txn.handle(), "outside_cut"));
+            continue;
+        } else {
+            continue;
+        }
+        const auto refused = worker.run_once();
+        MDBXC_TEST_ASSERT(!refused.ok && !refused.raw_cut_confirmed && peer.polls == polls);
+    }
+    MDBXC_TEST_ASSERT(peer.starts == 10u);
+
+    const auto fresh = connect("new_node.mdbx");
+    ms::SyncEngine replica(fresh);
+    replica.initialize_local_identity(reader, db);
+    auto wrong = bootstrap();
+    wrong.bootstrap_raw_source = reader;
+    MDBXC_TEST_ASSERT(!ms::SyncWorker(replica, peer, wrong).run_once().ok);
+    bool invalid = false;
+    try {
+        wrong.enable_logical_delivery = true;
+        ms::SyncWorker unsupported(replica, peer, wrong);
+    } catch (const std::invalid_argument&) {
+        invalid = true;
+    }
+    MDBXC_TEST_ASSERT(invalid);
+    wrong = bootstrap();
+    wrong.bootstrap_raw_source = remote_a;
+    const auto rejected = ms::SyncWorker(replica, peer, wrong).run_once();
+    MDBXC_TEST_ASSERT(!rejected.ok && !rejected.raw_cut_confirmed);
+    MDBXC_TEST_ASSERT(replica.applied_cursor().last_seq_by_origin.empty());
 }
 
 void test_retention_evidence() {
@@ -468,6 +742,8 @@ void test_malformed_evidence() {
 int main() {
     test_retention_evidence();
     test_malformed_evidence();
+    test_uncaptured_bootstrap();
+    test_snapshot_first();
     test_freshness(false);
     test_freshness(true);
     test_retention();
