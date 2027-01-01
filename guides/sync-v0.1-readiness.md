@@ -78,7 +78,8 @@ rules, see [Sync table coverage matrix](sync-table-coverage.md).
   classified the current transport failure as permanent.
 - `SyncWorker` keeps retrying permanent transport hints by default for backward
   compatibility. Set `SyncWorkerPermanentFailurePolicy::StopWorker` when a
-  permanent hint should stop the background loop in `Failed`.
+  permanent hint or a non-retryable `BatchTooLarge` response should stop
+  the background loop in `Failed`.
 - Authentication, DB allow-list decisions, request ids, trace ids, rate-limit
   headers, HTTP status, and WebSocket close codes remain adapter-local
   metadata.

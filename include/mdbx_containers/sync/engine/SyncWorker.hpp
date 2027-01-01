@@ -31,7 +31,7 @@ namespace sync {
         Applying, ///< Worker is applying a pulled page locally.
         Backoff,  ///< Last round failed; worker is waiting before retry.
         Stopping, ///< Stop has been requested; current operation is draining.
-        Failed,   ///< Worker thread exited after an unexpected exception.
+        Failed,   ///< Worker exited on an exception or an opted-in permanent failure.
     };
 
     /// \brief Fine-grained sync round stage reported to observers.
@@ -47,7 +47,7 @@ namespace sync {
         BackoffStarted, ///< Background worker entered retry backoff.
     };
 
-    /// \brief Policy for classified permanent transport failures.
+    /// \brief Policy for permanent transport failures and non-retryable oversized batches.
     enum class SyncWorkerPermanentFailurePolicy {
         KeepRetrying, ///< Keep using normal background retry/backoff.
         StopWorker    ///< Stop the background loop in \c Failed state.
@@ -115,13 +115,12 @@ namespace sync {
         /// starting after the current peer call returns.
         std::size_t max_logical_deliveries = 0u;
 
-        /// \brief How the background worker handles permanent transport hints.
-        /// \details The default keeps v0.1 retry hints advisory. Set to
-        /// \c StopWorker when a classified permanent transport failure should
-        /// leave the worker in \c SyncWorkerState::Failed instead of entering
-        /// retry backoff. Sync-level response errors are reported separately
-        /// through \c SyncWorkerRoundResult and status snapshots; this policy
-        /// does not stop on them.
+        /// \brief Whether the background worker stops on a permanent failure.
+        /// \details By default the worker backs off and retries. With
+        /// \c StopWorker a permanent transport hint or a non-retryable
+        /// \c BatchTooLarge response leaves it in \c SyncWorkerState::Failed.
+        /// The latter can arrive over a successful transport. Other Sync
+        /// response errors alone do not trigger this policy.
         SyncWorkerPermanentFailurePolicy permanent_failure_policy =
             SyncWorkerPermanentFailurePolicy::KeepRetrying;
 
@@ -1549,8 +1548,9 @@ namespace sync {
                 const SyncWorkerRoundResult& result) const {
             return m_options.permanent_failure_policy ==
                 SyncWorkerPermanentFailurePolicy::StopWorker &&
-                result.retry_hint.available &&
-                !result.retry_hint.retryable;
+                ((result.retry_hint.available && !result.retry_hint.retryable) ||
+                 (result.sync_error_code == SyncResponseErrorCode::BatchTooLarge &&
+                  !result.sync_error_retryable));
         }
 
         bool stop_requested() const {

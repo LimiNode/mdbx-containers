@@ -136,9 +136,9 @@ For HTTP, transport status and sync DTO status are separate:
 - sync-level retryability means protocol recovery, for example re-pulling from
   the persistent cursor after a sequence gap, not blindly resending the same
   request;
-- `SyncWorkerPermanentFailurePolicy` applies only to classified transport
-  failures from `SyncTransportRetryHint`; sync-level response errors are
-  surfaced in worker round results, stage events, and status snapshots;
+- `SyncWorkerPermanentFailurePolicy` covers permanent transport hints and
+  non-retryable `BatchTooLarge` responses. Sync-level errors are reported
+  in worker round results, stage events, and status snapshots;
 - HTTP `408`, `425`, `429`, `500`, `502`, `503`, and `504` are retryable by
   default;
 - HTTP policy/framing failures such as `400`, `401`, `403`, `413`, and `415`
@@ -208,7 +208,9 @@ also stay advisory by default: `SyncWorkerPermanentFailurePolicy::KeepRetrying`
 preserves the normal retry loop. Use
 `SyncWorkerPermanentFailurePolicy::StopWorker` when a classified permanent
 transport failure should move the background worker to `Failed` instead of
-backoff.
+backoff. The same opt-in policy stops on a non-retryable `BatchTooLarge`
+response, including over HTTP 200 without a transport hint. Align the limits
+before restarting. Other Sync response errors alone do not trigger it.
 
 ## Structured Logging
 

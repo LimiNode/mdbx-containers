@@ -41,7 +41,8 @@ Sync экспериментален и включается через `MDBXC_SY
 - Cancellation best-effort. `request_stop()` отменяет token и вызывает
   `request_cancel()`, но shutdown может ждать неотменяемый transport call.
 - `SyncTransportRetryHint` рекомендателен. По умолчанию worker повторяет и
-  permanent transport failures; `StopWorker` переводит его в `Failed`.
+  permanent transport failures; `StopWorker` переводит его в `Failed`
+  при таком отказе или неповторяемой ошибке `BatchTooLarge`.
 - Аутентификация, DB allow-list, trace/request id, rate limits и HTTP/WS
   статусы остаются adapter-local. `requester`/`sender` сверяются с
   authenticated transport identity до dispatch в engine.
