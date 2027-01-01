@@ -3,6 +3,9 @@
 #define MDBX_CONTAINERS_HEADER_EXAMPLES_SYNC_24_VERIFIED_BASELINE_HPP_INCLUDED
 
 #include "witness.hpp"
+#include <mdbx_containers/KeyValueTable.hpp>
+#include <mdbx_containers/KeyOrderedMultiValueTable.hpp>
+#include <cstring>
 
 // One application-specific pre-capture image. No inference from user DBI
 // flags alone: the independent producer explicitly declares its scope,

@@ -77,6 +77,11 @@ Include the narrowest aggregate that owns the API being used.
 | Transport-neutral HTTP/WS seams | `mdbx_containers/sync/transport.hpp` | Codec, middleware, policy, HTTP and WebSocket adapters. |
 | Concrete optional backends | `mdbx_containers/sync/transports/*.hpp` | Backend-specific provider aggregates. |
 
+`sync/verified.hpp` supplies the MXVO API and its prerequisites. It no longer
+imports every logical adapter, table and vector type. If you also use those
+APIs, include `sync/adapters.hpp`, the corresponding table header, or
+`vector.hpp` explicitly. Either include order with `sync.hpp` is supported.
+
 Concrete headers under `sync/transports/...` are documented integration entry
 points for applications that intentionally select a backend. Other headers
 below `sync/` are internal leaves; include their owning aggregate instead.

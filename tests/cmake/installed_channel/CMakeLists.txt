@@ -49,6 +49,12 @@ if(EXPECT_PRERELEASE)
     add_test(NAME installed_channel_reconfigure COMMAND "${CMAKE_COMMAND}"
         "-DTEST_PACKAGE_DIR=${config_dir}" "-DTEST_GENERATOR=${CMAKE_GENERATOR}"
         -P "${CMAKE_CURRENT_LIST_DIR}/reconfigure.cmake")
+
+    # Verify both public include orders and link them in one installed consumer.
+    add_executable(installed_verified_order verified_first.cpp sync_first.cpp)
+    target_compile_definitions(installed_verified_order PRIVATE MDBXC_SYNC_ENABLED=1)
+    target_link_libraries(installed_verified_order PRIVATE mdbx_containers::mdbx_containers)
+    add_test(NAME installed_verified_order COMMAND installed_verified_order)
 endif()
 add_executable(installed_channel main.cpp)
 target_link_libraries(installed_channel PRIVATE mdbx_containers::mdbx_containers)
