@@ -206,6 +206,33 @@ container capacities, and temporary copies remain implementation-dependent.
 cancellation produces a retryable response and discards the unpublished source
 session. `DirectSyncPeer` implements this contract.
 
+## Snapshot-First Raw Replica
+
+For a dedicated, initially fresh follower of one known history, set
+`SyncWorkerOptions::bootstrap_raw_source` to the expected nonzero source
+`NodeId`. This is independent of fallback. Zero keeps ordinary replay.
+Configure `CompleteUserDatabase` on the source; do not enable logical
+delivery or recovery. Bind the peer externally to that source and history:
+an ordinary incremental response does not authenticate the responder.
+
+The worker loads or resumes a complete baseline before replay, even with no
+log or a contiguous log starting at one. A local marker commits with the
+baseline and each later apply. Keep this mode and the same source ID after
+restart. Old replicas with progress but no marker require a new target.
+If retention overtakes the cut, preserve the old target and start again on
+another fresh one. An applied-only origin can be included in the baseline;
+subsequent updates must actually be available for relay.
+
+`SyncWorkerRoundResult::raw_cut_confirmed` means the committed cursor
+matches the known positions advertised by that pull, for every represented
+origin, with no pending page. It stays false on ordinary replay, incomplete
+pagination or a failed round. It does not certify the data, future lag or
+authority. Admit reads only after independent verification. Require fixed
+DBIs and compatible raw codecs, supported capture for every later mutation,
+one worker and no local writes. Stop on DDL, restore, source switch or
+unproven history. A drop/recreate after the cut can be invisible to raw
+replay, even under the same name and flags.
+
 ## Readiness And Source Changes
 
 The application decides when to serve reads. A worker's running state, a

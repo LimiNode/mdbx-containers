@@ -1121,6 +1121,16 @@ is rejected.
 | `0x04` | `local_seq` | u64 LE | Monotonic per-node counter; `increment_local_seq` is the only mutator. |
 | `0x05` | `created_at_ms` | u64 LE | Wall-clock metadata, not authority for any conflict. |
 | `0x06 ‖ origin[16]` | removal evidence | version 1 byte (`0x01`), u64 LE | Greatest nonzero sequence actually erased or pruned, not the requested cutoff. |
+| `0x07` | dedicated raw follower | v1 marker (below) | Only for explicit snapshot-first bootstrap. |
+
+Marker v1 is `0x01`, source, target and DB IDs (16 bytes each), u32 table
+count, sorted entries (u32 name length, name bytes, u32 flags, u64 row
+count), u32 origin count and sorted pairs (16-byte origin, u64 position).
+Numbers are LE. Rebuild the expected bytes from bounded local state and
+compare exactly; never allocate using lengths from the marker. It changes
+atomically with complete import and subsequent apply. Check committed DBI
+modification IDs against mode/applied stores before apply, not a predicted
+writer ID. The marker is not a content digest, lineage proof or wire field.
 
 ### `_mdbxc_changelog` (ChangeLogStore)
 
@@ -1861,6 +1871,16 @@ valid sync response, not a transport failure.
 `SyncWorkerPermanentFailurePolicy` is transport-only; workers still expose
 sync-level response errors through round results, stage events, and status
 snapshots without treating them as permanent transport failures.
+
+For one pre-authorized, uninterrupted raw history, setting
+`SyncWorkerOptions::bootstrap_raw_source` starts with a complete baseline
+even without a gap. It requires a dedicated, fresh target or a matching
+marker. Do not mix with logical paths, local edits, table membership changes
+or unfenced restores. Incremental pull does not identify the sender or report
+DDL. `raw_cut_confirmed` requires complete, contiguous progress through all
+advertised tails and applied-only positions, not just a successful call.
+This is not read admission. See `test_sync_snapshot_continuity` for pre-capture
+rows, concurrent mutations, resume, marker rejection and missing relay.
 
 ### Remaining full snapshot work
 
