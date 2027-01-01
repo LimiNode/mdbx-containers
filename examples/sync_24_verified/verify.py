@@ -136,8 +136,21 @@ def smoke(s):
 def baseline(s):
     source, target = s.config(1, 2), s.config(2)
     original = s.root / 'before-capture'
+    occupied = s.root / 'reserved'
+    occupied.touch()
+    s.run(source, 'fixture', occupied, rc=2, contains='publish new fixture')
+    check(occupied.read_bytes() == b'', 'fixture replaced an empty file')
     s.run(source, 'fixture', original)
     before = original.read_bytes()
+    s.run(source, 'fixture', original, 'empty-events', rc=2, contains='publish new fixture')
+    check(before and original.read_bytes() == before, 'fixture replaced an existing image')
+    check(not list(s.root.glob('*.mxvo-fixture')), 'fixture staging directory left behind')
+    stale = s.root / 'stale.mxvo-fixture'
+    stale.mkdir()
+    (stale / 'image').write_bytes(b'keep')
+    s.run(source, 'fixture', s.root / 'stale', rc=2, contains='reserve fixture directory')
+    check((stale / 'image').read_bytes() == b'keep' and not (s.root / 'stale').exists(),
+          'fixture reused an interrupted staging directory')
     s.run(source, 'provision')
     s.run(s.config(1, 2, incarnation=8), 'import', original, rc=2, contains='foreign source format')
     check(not (s.root / '1').exists(), 'foreign import initialized a writer')
