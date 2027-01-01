@@ -41,13 +41,13 @@ limit and leave the environment writable. Replace aggregate initializers
   `KeyValueTable::open_existing`. Strict first opens record their own evidence
   even with the default `false`. This connection-local check neither owns
   DBI handles nor persists a comparator or codec on disk.
-- **max_dupsort_value_size**: Proactive limit for values written as
-  `MDBX_DUPSORT` duplicate values. The default is `-1`, which disables the
-  proactive check and lets MDBX report any storage-size error. Set a positive
-  value, for example `16 * 1024`, to enable an application-level limit. This
-  affects layouts that store user payload in duplicate values, such as
-  `KeyMultiValueTable` and
-  `HashedKeyValueStore<..., HashedStoreLayout::SmallValues>`.
+- **max_dupsort_value_size**: Positive byte cap on stored `MDBX_DUPSORT`
+  duplicate values. Non-positive values (default `-1`) disable this application
+  cap, not MDBX limits. It applies to duplicate values in `KeyMultiValueTable`
+  and `KeyOrderedMultiValueTable`. In `HashedKeyValueStore`, `SmallValues`
+  checks the complete duplicate (8-byte length + key + serialized value);
+  `LargeValues` checks the 8-byte ordinal when adding a hash index entry.
+  Both layouts also check the native packed record limit before writing it.
 - **read_only**: When true adds `MDBX_RDONLY` so the environment is opened in
   read-only mode. Table wrappers open existing DBIs through a read-only
   transaction and automatically clear `MDBX_CREATE` from DBI flags during

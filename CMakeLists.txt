@@ -483,6 +483,7 @@ if(MDBXC_BUILD_TESTS)
         test_sync_stress
     )
     set(MDBXC_SYNC_DISABLED_TESTS
+        hashed_write_no_sync_test
         map_atomicity_no_sync_test
         equivalent_key_no_sync_test
         transaction_table_no_sync_test
@@ -601,6 +602,8 @@ if(MDBXC_BUILD_TESTS)
     mdbxc_add_test_target(equivalent_key_no_sync_test tests/equivalent_key_test.cpp)
     mdbxc_add_test_target(map_atomicity_no_sync_test tests/map_atomicity_test.cpp)
     set_tests_properties(map_atomicity_test map_atomicity_no_sync_test PROPERTIES TIMEOUT 60)
+    mdbxc_add_test_target(hashed_write_no_sync_test tests/hashed_write_test.cpp)
+    set_tests_properties(hashed_write_test hashed_write_no_sync_test PROPERTIES TIMEOUT 60)
     mdbxc_add_test_target(transaction_no_sync_test tests/transaction_test.cpp)
     mdbxc_add_test_target(explicit_transaction_no_sync_test tests/explicit_transaction_test.cpp)
     target_sources(transaction_test PRIVATE tests/support/transaction_consumer.cpp)

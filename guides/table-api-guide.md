@@ -634,14 +634,29 @@ Restrictions and common mistakes:
 - Reuse the same hasher and key material for existing data; changing them makes
   existing records unreachable through normal key lookup until rebuilt.
 - The default `HashedStoreLayout::LargeValues` keeps payload bytes out of
-  DUPSORT duplicate values and supports large serialized values.
-- `HashedStoreLayout::SmallValues` stores `original_key + serialized_value` as
-  the duplicate value under `hash64`. It is opt-in and intended for small
-  values only.
+  DUPSORT duplicate values. Records use unique 16-byte keys (hash + ordinal);
+  the constructor rejects `MDBX_DUPSORT` and `MDBX_INTEGERKEY` on this DBI.
+- `HashedStoreLayout::SmallValues` stores the complete packed record under
+  `hash64`. The constructor rejects `MDBX_DUPFIXED` and `MDBX_INTEGERDUP`:
+  packed duplicates can change length on replacement.
 - Increase `Config::max_dbs` by two per default LargeValues store. SmallValues
   consumes one DBI.
 - Do not open the same DBI name with different layouts; the physical formats
-  are incompatible.
+  are incompatible. Neither layout accepts `MDBX_DB_ACCEDE`: existing flags
+  must not replace the required layout. Actual flags are checked on both
+  records and index handles. Use `MDBX_DB_DEFAULTS` to open an existing
+  store created with default flags. This does not verify comparator, hasher
+  or value codec identity.
+
+Both layouts check each row's packed size **before** its first mutation.
+A size rejection (`std::length_error`) on a single row leaves a borrowed
+writer usable. If an exception interrupts a hashed operation after a
+successful mutation, even on an earlier row of `append` or `reconcile`, the
+library marks the **whole** writer as failed via `mdbx_txn_break`. A caught
+exception cannot turn a partial update into a committed one. Roll back the
+borrowed transaction (or abort the native writer) before retrying. Do not
+assume a writer is reusable after a native error. An automatic transaction
+rolls back on failure. Hashed writes are not captured for raw replication.
 
 Use it for:
 
@@ -653,12 +668,16 @@ Use it for:
 ## DUPSORT value limits
 
 `Config::max_dupsort_value_size` proactively rejects oversized duplicate values
-before `mdbx_put` when set to a positive value. The default is `-1`, so the
-proactive check is disabled and MDBX returns its own storage error. Set an
-explicit positive limit, such as `16 * 1024`, to enable an application-level
-guard. This limit applies to `KeyMultiValueTable` and
-`KeyOrderedMultiValueTable` stored duplicate values, and to
-`HashedKeyValueStore<..., HashedStoreLayout::SmallValues>`.
+before `mdbx_put` when set to a positive value. A non-positive value (default
+`-1`) disables only the application cap. The cap applies to stored duplicates
+in `KeyMultiValueTable` and `KeyOrderedMultiValueTable`. In a hashed store:
+
+- `SmallValues`: count 8 bytes of key length + original key bytes + serialized
+  value bytes. The entire duplicate must also fit the native page-dependent
+  limit (`inspect_environment(txn).max_dupsort_value_bytes`).
+- `LargeValues`: the cap applies to the **8-byte ordinal** when adding an
+  index entry, not to the record payload. Replacing an existing record needs
+  no new index entry. Its packed bytes must fit the native non-DUPSORT limit.
 
 ## KeyTable
 
