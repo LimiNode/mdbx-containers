@@ -618,6 +618,7 @@ namespace mdbxc {
     template <bool SafeIntegerKey = true, typename T>
     typename std::enable_if<
         !std::is_same<T, std::string>::value &&
+        !is_key_byte_vector<T>::value &&
         !std::is_trivially_copyable<T>::value &&
         !is_canonical_bytewise_key<T>::value, MDBX_val>::type
     serialize_key(const T& key, SerializeScratch& sc) {
@@ -658,13 +659,7 @@ namespace mdbxc {
     /// \brief Serializes a key stored in a byte vector.
     /// \tparam T Vector type containing bytes.
     template<bool SafeIntegerKey = true, typename T>
-    typename std::enable_if<
-#       if __cplusplus >= 201703L
-        std::is_same<T, std::vector<std::byte>>::value ||
-#       endif
-        std::is_same<T, std::vector<uint8_t>>::value ||
-        std::is_same<T, std::vector<char>>::value ||
-        std::is_same<T, std::vector<unsigned char>>::value, MDBX_val>::type
+    typename std::enable_if<is_key_byte_vector<T>::value, MDBX_val>::type
     serialize_key(const T& key, SerializeScratch& sc) {
         (void)SafeIntegerKey;
         (void)sc;
@@ -993,21 +988,7 @@ namespace mdbxc {
     /// \brief Deserializes a vector of bytes.
     /// \tparam T Vector type containing bytes.
     template<typename T>
-    typename std::enable_if<
-        std::is_same<T, std::vector<uint8_t>>::value ||
-        std::is_same<T, std::vector<char>>::value ||
-        std::is_same<T, std::vector<unsigned char>>::value, T>::type
-    deserialize_value(const MDBX_val& val) {
-        if (val.iov_len == 0) {
-            return T();
-        }
-        const uint8_t* ptr = static_cast<const uint8_t*>(val.iov_base);
-        return T(ptr, ptr + val.iov_len);
-    }
-
-#       if __cplusplus >= 201703L
-    template<typename T>
-    typename std::enable_if<std::is_same<T, std::vector<std::byte>>::value, T>::type
+    typename std::enable_if<is_key_byte_vector<T>::value, T>::type
     deserialize_value(const MDBX_val& val) {
         T out(val.iov_len);
         if (val.iov_len != 0u) {
@@ -1015,7 +996,6 @@ namespace mdbxc {
         }
         return out;
     }
-#       endif
 
     /// \brief Deserializes a deque of bytes.
     /// \tparam T Byte deque type.
@@ -1080,13 +1060,7 @@ namespace mdbxc {
         has_value_type<T>::value &&
         std::is_same<T, std::vector<typename T::value_type>>::value &&
         std::is_trivially_copyable<typename T::value_type>::value &&
-        !std::is_same<T, std::vector<uint8_t>>::value &&
-        !std::is_same<T, std::vector<char>>::value &&
-        !std::is_same<T, std::vector<unsigned char>>::value
-#       if __cplusplus >= 201703L
-        && !std::is_same<T, std::vector<std::byte>>::value
-#       endif
-        , T>::type
+        !is_key_byte_vector<T>::value, T>::type
     deserialize_value(const MDBX_val& val) {
         typedef typename T::value_type Elem;
         if (val.iov_len % sizeof(Elem) != 0)
@@ -1280,13 +1254,7 @@ namespace mdbxc {
     }
 
     template<typename T>
-    typename std::enable_if<
-#       if __cplusplus >= 201703L
-        std::is_same<T, std::vector<std::byte>>::value ||
-#       endif
-        std::is_same<T, std::vector<uint8_t>>::value ||
-        std::is_same<T, std::vector<char>>::value ||
-        std::is_same<T, std::vector<unsigned char>>::value, T>::type
+    typename std::enable_if<is_key_byte_vector<T>::value, T>::type
     deserialize_key(const MDBX_val& val) {
         return deserialize_value<T>(val);
     }

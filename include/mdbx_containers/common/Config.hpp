@@ -11,7 +11,7 @@ namespace mdbxc {
 
     /// Experimental MXCT v1 admission. Initialization is explicit and
     /// consumes one named DBI. Checked access currently requires exclusive
-    /// ownership, supported single-value maps and no sync engine.
+    /// ownership, supported maps or singletons and no sync engine.
     enum class StorageMode { Unchecked, Checked, InitializeEmpty };
 
     /// Explicit operator attestation for a private, backed-up v1.0.1 copy.

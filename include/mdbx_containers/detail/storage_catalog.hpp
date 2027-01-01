@@ -7,7 +7,7 @@
 
 namespace mdbxc {
 
-    /// \brief Application-owned codec for pre-encoded string-to-string maps.
+    /// \brief Application-owned codec for maps of pre-encoded octet strings or byte vectors.
     /// \tparam High Upper half of the nonzero ID for the entire byte contract, including order.
     /// \tparam Low Lower half of that ID.
     /// \tparam Revision Nonzero revision; change it for any incompatible encoding change.
@@ -114,8 +114,8 @@ namespace storage_v1 {
         static constexpr bool requires_checked = true;
         template<class K, class V>
         static bool describe(MapFormat& out) noexcept {
-            if (!(High || Low) || !Revision || !std::is_same<K, std::string>::value ||
-                !std::is_same<V, std::string>::value || !make<K, V>(out.physical)) return false;
+            if (!(High || Low) || !Revision || !make<K, V>(out.physical) ||
+                out.physical[Key + Codec] != Octets || out.physical[Value + Codec] != Octets) return false;
             std::memcpy(out.codec.data(), "MXC\1", 4);
             write_be(out.codec.data() + 4, High, 8);
             write_be(out.codec.data() + 12, Low, 8);
@@ -127,6 +127,13 @@ namespace storage_v1 {
     // Both constructors and strict factories must recognize decltype(constexpr_options).
     template<class Options>
     using MapExpectation = MapExpectationImpl<typename std::remove_cv<Options>::type>;
+
+    template<class V>
+    inline bool describe_singleton(MapFormat& out) noexcept {
+        if (!make<std::uint32_t, V>(out.physical)) return false;
+        out.physical[Kind] = SingletonKind;
+        return true;
+    }
 
     inline MapFormat decode_revision(MappedBytes bytes, const std::string& name) {
         require(bytes.data && bytes.size >= 24 && bytes.size - 24 >= name.size() &&

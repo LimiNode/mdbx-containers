@@ -106,10 +106,16 @@ void canonical_domain() {
                 std::copy(k.begin(), k.end(), row.begin() + 8);
                 std::copy(v.begin(), v.end(), row.begin() + 14);
                 legal.insert(row);
+                // A singleton stores only key zero of the uint32_t domain.
+                // Both native orders and both possible key widths are distinct.
+                if (k[0] == 1 && k[2] == 32) {
+                    row[5] = 2;
+                    legal.insert(row);
+                }
             }
         }
     }
-    MDBXC_TEST_ASSERT(legal.size() == 409);
+    MDBXC_TEST_ASSERT(legal.size() == 409 + 2 * 2 * 11);
     for (const auto& row : legal) {
         MDBXC_TEST_ASSERT(format::valid(view(row)));
         for (std::size_t i = 0; i != row.size(); ++i) {
@@ -238,7 +244,7 @@ void outside_scope() {
     enum class Category : int { One = 1 };
     unsupported<Category, int>();
     unsupported<long double, int>();
-    unsupported<std::vector<unsigned char>, int>();
+    unsupported<std::vector<signed char>, int>();
     unsupported<float, bool>();
     unsupported<bool, char>();
     unsupported<std::string, std::vector<int>>();
@@ -254,11 +260,52 @@ void outside_scope() {
     MDBXC_TEST_ASSERT(table.at("key") == data);
 }
 
+template<class Octet>
+void octet_roundtrip() {
+    using Vector = std::vector<Octet>;
+    const unsigned char bytes[] = {0, 0x7f, 0x80, 0xff};
+    for (std::size_t n = 0; n <= sizeof(bytes); ++n) {
+        Vector payload(n);
+        if (n) std::memcpy(payload.data(), bytes, n);
+        mdbxc::SerializeScratch a, b, c;
+        const auto key = mdbxc::serialize_key<true>(payload, a);
+        const auto fast = mdbxc::serialize_key<false>(payload, b);
+        const auto value = mdbxc::serialize_value(payload, c);
+        for (const auto& encoded : {key, fast, value}) {
+            MDBXC_TEST_ASSERT(encoded.iov_len == n);
+            MDBXC_TEST_ASSERT(!n || std::memcmp(encoded.iov_base, bytes, n) == 0);
+            MDBXC_TEST_ASSERT(mdbxc::deserialize_key<Vector>(encoded) == payload);
+            MDBXC_TEST_ASSERT(mdbxc::deserialize_value<Vector>(encoded) == payload);
+        }
+    }
+}
+
+void octet_profiles() {
+    using Bytes = std::vector<std::uint8_t>;
+    octet_roundtrip<char>();
+    octet_roundtrip<unsigned char>();
+    octet_roundtrip<std::uint8_t>();
+    const auto octets = describe<std::string, std::string>();
+    MDBXC_TEST_ASSERT((describe<Bytes, Bytes>() == octets));
+    MDBXC_TEST_ASSERT((describe<std::vector<char>, std::vector<unsigned char>>() == octets));
+#if __cplusplus >= 201703L
+    octet_roundtrip<std::byte>();
+    MDBXC_TEST_ASSERT((describe<std::vector<std::byte>, std::vector<std::byte>>() == octets));
+#endif
+    format::MapFormat singleton;
+    MDBXC_TEST_ASSERT(format::describe_singleton<Bytes>(singleton));
+    auto physical = describe<std::uint32_t, Bytes>();
+    MDBXC_TEST_ASSERT(format::compare(view(physical), view(singleton.physical)) == Comparison::Different);
+    physical[5] = 2;
+    MDBXC_TEST_ASSERT(physical == singleton.physical);
+}
+
 } // namespace
 
 int main() {
     try {
         examples();
+        octet_profiles();
         canonical_domain();
         malformed();
         actual_codecs();
