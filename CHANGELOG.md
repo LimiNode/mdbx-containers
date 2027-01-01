@@ -4,6 +4,24 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+- Correctness fixes in the development stack: recheck missing map-proxy
+  keys inside the writer and reject partial hashed updates after failure.
+  Roll back borrowed writers on error. Validate configuration, native names
+  and effective durability on open; do not infer power-loss behavior from
+  successful flag checks.
+- Checked storage: add byte vectors and a distinct zero-key singleton
+  profile. A generic map cannot substitute for a singleton. Older readers
+  reject that new kind. A custom payload still needs an application codec
+  agreement; there is no automatic conversion from a legacy database.
+- Experimental Sync: retain evidence of pruned positions, recheck import
+  targets on publication and account for both operation and byte limits.
+  `StopWorker` also stops on a non-retryable `BatchTooLarge`; default backoff
+  remains unchanged. Align endpoint bounds before retrying an atomic batch.
+- Experimental MXVO/1: separate verified progress from read lag during
+  ingest. Use an independent witness and externally fenced ownership. This
+  does not add automatic promotion or fork detection to ordinary raw Sync.
+  Include `sync/adapters.hpp` explicitly when using unrelated adapters
+  alongside `sync/verified.hpp`.
 - Storage (experimental): [checked maps](guides/table-api-guide.md#checked-map-setup)
   require an exclusive, marked store. Unchecked opens do not validate
   unmarked legacy data. Rebuild consumers; assignment through `BaseTable&`
@@ -57,12 +75,16 @@ All notable changes to this project will be documented in this file.
   Complete snapshots fail closed when a source has persistent logical-sync
   state: schema markers, ordered-delivery frontiers, replay markers or pruning
   watermarks, and durable outbox state require a separate logical snapshot
-  protocol. Persisted importer resume remains deferred.
+  protocol. With durable staging enabled, a complete raw import can resume
+  after a receiver-only restart while the source session remains live.
+  This does not extend to an exporter restart or to a logical snapshot.
 - Sync: add opt-in `SyncWorker` fallback for `SnapshotRequired`. It starts a
   new empty-cursor `CompleteUserDatabase` source session and drains the bounded
   fresh-replica importer through its final atomic commit. `ManifestOnly` remains
-  a manual physical replacement mode; existing partial replicas and persisted
-  importer resume remain unsupported.
+  a manual physical replacement mode. On a dedicated fresh replica,
+  `bootstrap_raw_source` explicitly starts with a complete baseline even
+  without a journal gap. `raw_cut_confirmed` does not prove continuity or
+  authorize reads. See [recovery](docs/sync-recovery.md).
 - Sync: document the authoritative-baseline and multi-origin conflict
   boundary for ordered schema-v2. Baseline import and concurrent multi-writer
   resolution remain design-only and are not exposed as partial APIs.
@@ -246,7 +268,7 @@ All notable changes to this project will be documented in this file.
   frame, adapter preflight/apply, then capture. Deferred logical tables still
   require single-writer or application-serialized conflicting writes until a
   causal conflict model exists.
-- Breaking transport-wire change: `TransportMessageCodec` is now version 4.
+- Earlier unreleased wire change (v4, superseded by v5 above):
   Response DTOs include `SyncResponseErrorCode` plus `error_retryable` after
   the human-readable error string, and pull request DTOs include
   `max_single_batch_bytes` after the full-snapshot flag.
@@ -277,8 +299,8 @@ All notable changes to this project will be documented in this file.
   rejected before sync codec decode.
 - Breaking API cleanup: removed the historical
   `SyncEngine::pull_full_snapshot()` compatibility wrapper. Use
-  `SyncEngine::pull_changelog_page()` for retained changelog replay; true full
-  snapshot export/import remains unsupported.
+  `SyncEngine::pull_changelog_page()` for retained changelog replay.
+  Full snapshots use the separate session and import APIs above.
 - Breaking storage-format change: signed integral keys stored with
   `MDBX_INTEGERKEY` now use an order-preserving unsigned rank representation
   instead of raw signed bytes. Existing DBIs created with older signed integer
