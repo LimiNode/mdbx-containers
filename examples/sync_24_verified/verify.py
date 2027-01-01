@@ -318,6 +318,67 @@ def limits(s):
     print('PASS HTTP encoded 4095 and 4096 bytes; refused 4097/4096 and 6 MiB/4 MiB')
 
 
+def handover(s):
+    """External, quiescent handover of a known ASCII application, not an election."""
+    source = s.config(1, 2)
+    s.run(source, 'provision')
+    s.run(source, 'create')
+    for args in (('put', 'k', 'a'), ('append', 't', 'x'), ('append', 't', 'x'),
+                 ('put', 'gone', 'v'), ('remove', 'gone')):
+        s.run(source, *args)
+    expected = ['ROW 6b:61', 'EVENT 74:78', 'EVENT 74:78', 'READ through=5']
+    with s.serve(s.config(2, fresh_ms=60000)) as (server, port):
+        sender = s.config(1, 2, barrier='published')
+        with s.child(sender, 'dispatch', port) as publisher:
+            publisher.kill_at('published')
+        check(server.read(5) == expected, 'confirmed view lost after source exit')
+        check(server.read(6)[-1].startswith('REFUSED '), 'invented a later cut')
+
+        # Another session commits locally but dies before any transfer. The
+        # retained data is not a fresh read, and a tail entry is not an ACK.
+        with s.child(s.config(1, 2, barrier='local'), 'put', 'k', 'b') as proc:
+            proc.kill_at('local')
+        check('through=5' in server.state(), 'unexpected receiver advance')
+        check(server.read(5)[-1].startswith('REFUSED '), 'stale cut not retired')
+        s.run(source, 'inspect', contains='through=6 ack=5')
+        print('PASS HTTP source exit: confirmed cut=5, then local=6 ack=5; '
+              'one commit at risk, refusing stale read and handover')
+
+        # Here the old source is recoverable. Otherwise stop and reconcile
+        # externally: never invent the missing suffix or reset progress.
+        s.run(source, 'dispatch', port, contains='status=complete')
+        expected[0], expected[-1] = 'ROW 6b:62', 'READ through=6'
+        cut = server.read(6)
+        check(cut == expected, cut)
+    s.run(source, 'inspect', contains='through=6 ack=6')
+    # A single external supervisor stops all participants and durably
+    # fences the first authority BEFORE appointing the new one.
+    s.run(source, 'revoke')
+    s.run(source, 'put', 'k', 'old', rc=2, contains='status=fenced')
+    s.run(s.config(2), 'read', rc=2, contains='status=fenced')
+    term = dict(writer=2, epoch=2, incarnation=5, witness=s.root / 'proof-2')
+    new = s.config(2, 1, path=s.root / 'new-2', **term)
+    s.run(new, 'provision')
+    # Rebuild in isolation from the application view, not from either
+    # node's internal DBIs. No routes or clients until complete readback.
+    s.run(new, 'create')
+    for item in cut[:-1]:
+        kind, payload = item.split()
+        key, value = (bytes.fromhex(part).decode('ascii') for part in payload.split(':'))
+        s.run(new, {'ROW': 'put', 'EVENT': 'append'}[kind], key, value)
+    rebuilt = cut[:-1] + ['READ through=3']
+    output = s.run(new, 'read', 3).splitlines()
+    records = [line for line in output if line.startswith(('ROW ', 'EVENT ', 'READ ', 'REFUSED '))]
+    check(records == rebuilt, ('new writer baseline', output))
+    s.run(new, 'append', 't', 'y')
+    # The former owner returns on a fresh path, as a follower only.
+    with s.serve(s.config(1, path=s.root / 'new-1', **term)) as (server, port):
+        s.run(new, 'dispatch', port, contains='status=complete')
+        check(server.read(4) == cut[:-1] + ['EVENT 74:79', 'READ through=4'], 'new replica')
+        s.run(source, 'put', 'k', 'old', rc=2, contains='status=fenced')
+    print('PASS HTTP revoked writer fenced; new term rebuilt, former writer returns as follower')
+
+
 def crashes(s):
     source, target = s.config(1, 2), s.config(2)
     s.run(source, 'provision')
@@ -359,6 +420,6 @@ if __name__ == '__main__':
         with tempfile.TemporaryDirectory(prefix='mxvo-', dir=Path.cwd()) as temp:
             fanout(Site(args.binary.resolve(strict=True), Path(temp)), count)
     for test in (smoke, baseline, baseline_and_empty, interrupted_import, routes_and_losses,
-                 backups, limits, crashes):
+                 backups, limits, crashes, handover):
         with tempfile.TemporaryDirectory(prefix='mxvo-', dir=Path.cwd()) as temp:
             test(Site(args.binary.resolve(strict=True), Path(temp)))

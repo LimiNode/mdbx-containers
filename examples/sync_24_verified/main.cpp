@@ -386,8 +386,15 @@ int run(int argc, char** argv) {
         check(writer && argc >= 4 && argc <= 5, "dispatch PORT [page-limit]");
         const auto port = static_cast<unsigned short>(number(argv[3], 65535));
         check(port != 0, "missing port");
-        return dispatch(endpoint, cfg, port,
-                        argc == 5 ? static_cast<std::size_t>(number(argv[4], 10000000)) : 0u);
+        const auto limit = argc == 5 ? static_cast<std::size_t>(number(argv[4], 10000000)) : 0u;
+        const int result = dispatch(endpoint, cfg, port, limit);
+        // Test the loss of the source after a confirmed Finish, outside
+        // the endpoint and authority locks.
+        if (!result && cfg.barrier == "published") {
+            std::cout << "BARRIER published" << std::endl;
+            std::raise(SIGSTOP);
+        }
+        return result;
     }
     if (command == "backup") {
         check(argc == 4 || (argc == 5 && std::string(argv[4]) == "compact"), "backup PATH [compact]");
