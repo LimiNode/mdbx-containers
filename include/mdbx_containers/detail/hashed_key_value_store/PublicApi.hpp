@@ -10,6 +10,54 @@
 namespace mdbxc {
 namespace detail {
 
+    // Some supported libmdbx versions treat zero flags as "use existing".
+    // Never let a successful open silently change the record or index layout.
+    inline void require_hashed_flags(unsigned actual, MDBX_db_flags_t requested) {
+        if (actual != static_cast<unsigned>(requested & ~MDBX_CREATE))
+            throw MdbxException("Incompatible hashed key-value table flags", MDBX_INCOMPATIBLE);
+    }
+
+    // Even an unsuccessful native open with conflicting flags may invalidate
+    // another wrapper's live DBI handle. Inspect without binding first.
+    inline void check_hashed_dbi(MDBX_txn* txn, const std::string& name, MDBX_db_flags_t requested) {
+        const auto info = dbi_detail::lookup_named_dbi(txn, name);
+        if (info.found) require_hashed_flags(info.flags, requested);
+    }
+
+    // Arm only once a native change has succeeded. A later exception
+    // must not let even a caller-owned raw writer commit half a change.
+    // Leave the handle and its locks with the caller for rollback.
+    class HashedWriteGuard {
+    public:
+        explicit HashedWriteGuard(MDBX_txn* changed = nullptr) noexcept : m_changed(changed) {}
+        HashedWriteGuard(const HashedWriteGuard&) = delete;
+        HashedWriteGuard& operator=(const HashedWriteGuard&) = delete;
+        void changed(MDBX_txn* txn) noexcept { m_changed = txn; }
+        void finish() noexcept { m_changed = nullptr; }
+        ~HashedWriteGuard() noexcept {
+            if (!m_changed) return;
+            const int rc = mdbx_txn_break(m_changed);
+            assert(rc == MDBX_SUCCESS && "Expected the active local MDBX writer");
+            (void)rc;
+        }
+
+    private:
+        MDBX_txn* m_changed;
+    };
+
+    // Both layouts encode [u64 key length | key | value]. Validate
+    // without overflowing size_t and before allocating a packed copy.
+    inline std::size_t hashed_payload_size(
+            const MDBX_env* env, MDBX_db_flags_t flags, std::size_t key, std::size_t value) {
+        const std::size_t prefix = sizeof(std::uint64_t);
+        const int limit = mdbx_env_get_maxvalsize_ex(env, flags);
+        if (limit <= 0 || static_cast<std::size_t>(limit) < prefix ||
+            key > static_cast<std::size_t>(limit) - prefix ||
+            value > static_cast<std::size_t>(limit) - prefix - key)
+            throw std::length_error("Packed hashed value exceeds the native MDBX limit");
+        return prefix + key + value;
+    }
+
     template<class Derived, class KeyT, class ValueT>
     class HashedKeyValueStorePublicApi {
     public:
@@ -319,6 +367,16 @@ namespace detail {
         }
 
     protected:
+        template<class ContainerT>
+        void db_append(const ContainerT& container, MDBX_txn* txn) {
+            HashedWriteGuard guard;
+            for (const auto& entry : container) {
+                derived().db_insert_or_assign(entry.first, entry.second, txn);
+                guard.changed(txn);
+            }
+            guard.finish();
+        }
+
         Derived& derived() {
             return static_cast<Derived&>(*this);
         }
