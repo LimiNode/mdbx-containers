@@ -120,6 +120,21 @@ before those objects are destroyed.
 
 ## Retry Policy
 
+Agree on the page, nested snapshot and complete message limits at both
+endpoints. A successful engine response may still exceed a transport bound.
+For raw and logical snapshots, a failed first HTTP or WebSocket encoding
+releases only that start; retry with compatible bounds. A first page without
+a continuation needs no retained slot. If encoding a continuation fails,
+retry the same session and token. It is not a new start.
+
+Handing bytes to the binding does not prove receipt. After a lost first
+reply the receiver may have no token. Back off on retryable
+`SnapshotSessionBusy`; the next request reclaims expired slots after
+`FullSnapshotExportOptions::session_idle_timeout` (default 300 seconds).
+Choose a positive timeout allowing normal page intervals. An expired
+continuation requires a new baseline. Transport cancellation does not
+revoke an already issued session or acknowledge an import.
+
 HTTP and WebSocket adapters expose retry classification helpers, but they do
 not own a global retry scheduler. The core worker backoff loop remains the
 portable fallback for failed rounds.

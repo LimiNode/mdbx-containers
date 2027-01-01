@@ -293,13 +293,14 @@ namespace sync {
         /// failures. Sync-level failures such as db_id mismatch are encoded
         /// inside the binary PullResponse/PushResponse with status 200.
         HttpSyncResponse handle(const HttpSyncRequest& request) const {
+            detail::SnapshotReply reply(m_engine);
             HttpSyncResponse response;
             if (request.method != HttpSyncRoutes::method_post()) {
                 response = make_error(405, "method not allowed");
             } else if (request.content_type != HttpSyncRoutes::content_type()) {
                 response = make_error(415, "unsupported content type");
             } else if (request.target == HttpSyncRoutes::pull_target()) {
-                response = handle_pull(request.body);
+                response = handle_pull(request.body, reply);
             } else if (request.target == HttpSyncRoutes::push_target()) {
                 response = handle_push(request.body);
             } else if (request.target ==
@@ -310,18 +311,19 @@ namespace sync {
                 response = handle_logical_delivery(request.body);
             } else if (request.target ==
                        HttpSyncRoutes::logical_recovery_target()) {
-                response = handle_logical_recovery(request.body);
+                response = handle_logical_recovery(request.body, reply);
             } else {
                 response = make_error(404, "unknown sync route");
             }
             http_copy_sync_correlation_headers(
                 request.headers, response.headers);
+            if (response.status_code == 200) reply.issued();
             return response;
         }
 
     private:
         HttpSyncResponse handle_pull(
-                const std::vector<std::uint8_t>& body) const {
+                const std::vector<std::uint8_t>& body, detail::SnapshotReply& reply) const {
             PullRequest decoded;
             try {
                 decoded = TransportMessageCodec::decode_pull_request(
@@ -333,7 +335,7 @@ namespace sync {
             }
 
             try {
-                const PullResponse response = m_engine.handle_pull(decoded);
+                const PullResponse response = reply.pull(decoded);
                 return make_binary(
                     TransportMessageCodec::encode_server_pull_response(
                         response, &m_bounds));
@@ -412,7 +414,7 @@ namespace sync {
         }
 
         HttpSyncResponse handle_logical_recovery(
-                const std::vector<std::uint8_t>& body) const {
+                const std::vector<std::uint8_t>& body, detail::SnapshotReply& reply) const {
             LogicalRecoveryRequest decoded;
             try {
                 decoded = LogicalRecoveryProtocolCodec::decode_request(
@@ -425,7 +427,7 @@ namespace sync {
 
             try {
                 return make_binary(LogicalRecoveryProtocolCodec::encode_response(
-                    m_engine.handle_logical_recovery(decoded), &m_bounds));
+                    reply.recover(decoded), &m_bounds));
             } catch (const std::exception& e) {
                 return make_error(500, e.what());
             }
