@@ -33,8 +33,8 @@ namespace sync {
     /// bootstraps global raw-sync progress. \c CompleteUserDatabase replaces
     /// every named user DBI and is the only scope that may bootstrap the
     /// per-origin applied cursor for subsequent incremental replication. The
-    /// current complete scope is raw-only and rejects sources with persistent
-    /// logical-sync state until a separate logical snapshot protocol exists.
+    /// raw export rejects sources with persistent logical state. Logical-aware
+    /// recovery reuses this scope with its own immutable final baseline.
     enum class FullSnapshotScope : std::uint8_t {
         ManifestOnly = 0u,
         CompleteUserDatabase = 1u
@@ -143,25 +143,7 @@ namespace sync {
             const std::vector<std::uint8_t> nested =
                 ChangeBatchCodec::encode(chunk.batch, bounds);
             std::vector<std::uint8_t> out;
-            append_bytes(out, magic(), magic_size());
-            detail::append_u16_le(out, codec_version());
-            append_bytes(out, chunk.source_node_id.data(),
-                         chunk.source_node_id.size());
-            append_bytes(out, chunk.source_db_uuid.data(),
-                         chunk.source_db_uuid.size());
-            append_string(out, chunk.snapshot_id);
-            append_cursor(out, chunk.source_tail, bounds);
-            detail::append_u64_le(out, chunk.chunk_index);
-            out.push_back(chunk.has_more ? 1u : 0u);
-            append_scope(out, chunk.replacement_scope);
-            append_string(out, chunk.continuation);
-            detail::append_u32_le(out, chunk.manifest_version);
-            detail::append_u32_le(
-                out, static_cast<std::uint32_t>(chunk.manifest.size()));
-            for (std::size_t i = 0u; i < chunk.manifest.size(); ++i) {
-                append_string(out, chunk.manifest[i].dbi_name);
-                detail::append_u32_le(out, chunk.manifest[i].dbi_flags);
-            }
+            append_header(out, chunk, bounds);
             if (nested.size() > (std::numeric_limits<std::uint32_t>::max)()) {
                 throw std::length_error("full snapshot nested batch exceeds u32");
             }
@@ -295,6 +277,7 @@ namespace sync {
                 throw std::invalid_argument(
                     "Full snapshot chunk must contain at least one operation");
             }
+            ChangeBatchCodec::validate_bounds(chunk.batch, *bounds);
             for (std::size_t i = 0u; i < chunk.batch.ops.size(); ++i) {
                 const ChangeOp& op = chunk.batch.ops[i];
                 validate_snapshot_operation(op);
@@ -317,6 +300,50 @@ namespace sync {
         }
 
     private:
+        friend class SyncEngine;
+
+        static void append_header(std::vector<std::uint8_t>& out,
+                                  const FullSnapshotChunk& chunk,
+                                  const CodecBounds* bounds) {
+            append_bytes(out, magic(), magic_size());
+            detail::append_u16_le(out, codec_version());
+            append_bytes(out, chunk.source_node_id.data(),
+                         chunk.source_node_id.size());
+            append_bytes(out, chunk.source_db_uuid.data(),
+                         chunk.source_db_uuid.size());
+            append_string(out, chunk.snapshot_id);
+            append_cursor(out, chunk.source_tail, bounds);
+            detail::append_u64_le(out, chunk.chunk_index);
+            out.push_back(chunk.has_more ? 1u : 0u);
+            append_scope(out, chunk.replacement_scope);
+            append_string(out, chunk.continuation);
+            detail::append_u32_le(out, chunk.manifest_version);
+            detail::append_u32_le(
+                out, static_cast<std::uint32_t>(chunk.manifest.size()));
+            for (std::size_t i = 0u; i < chunk.manifest.size(); ++i) {
+                append_string(out, chunk.manifest[i].dbi_name);
+                detail::append_u32_le(out, chunk.manifest[i].dbi_flags);
+            }
+        }
+
+        // The size prefix is always present, even on a final page without
+        // a token. The nested ChangeBatch header is accounted for separately.
+        static std::uint64_t header_bytes(const FullSnapshotChunk& chunk,
+                                          const CodecBounds& bounds) {
+            std::vector<std::uint8_t> header;
+            append_header(header, chunk, &bounds);
+            return static_cast<std::uint64_t>(header.size()) + 4u;
+        }
+
+        // Physical operations have no identity/revision metadata: v1 stores
+        // a type byte, two u32 flags and three u32 lengths. The page builder
+        // checks its final estimate against the real encoder before delivery.
+        static std::uint64_t operation_bytes(const ChangeOp& op) {
+            validate_snapshot_operation(op);
+            return 1ULL + 5ULL * 4ULL + op.dbi_name.size() +
+                op.storage_key.size() + op.value.size();
+        }
+
         struct Cursor {
             const std::uint8_t* data;
             std::size_t size;
@@ -362,13 +389,14 @@ namespace sync {
                 const std::vector<FullSnapshotManifestEntry>& manifest,
                 const std::string& name,
                 std::uint32_t& flags) {
-            for (std::size_t i = 0u; i < manifest.size(); ++i) {
-                if (manifest[i].dbi_name == name) {
-                    flags = manifest[i].dbi_flags;
-                    return true;
-                }
-            }
-            return false;
+            const auto entry = std::lower_bound(
+                manifest.begin(), manifest.end(), name,
+                [](const FullSnapshotManifestEntry& item, const std::string& key) {
+                    return item.dbi_name < key;
+                });
+            if (entry == manifest.end() || entry->dbi_name != name) return false;
+            flags = entry->dbi_flags;
+            return true;
         }
 
         static void validate_scope(FullSnapshotScope scope) {

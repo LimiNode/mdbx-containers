@@ -226,6 +226,37 @@ namespace sync {
         }
 
     private:
+        friend class HttpSyncServer;
+        friend class WebSocketSyncServer;
+
+        // The journal can retain an atomic commit larger than this endpoint's
+        // wire profile. Do not retry it as a generic transport failure, or
+        // return an encodable prefix of a failed page. Keep the public codec
+        // strict and leave snapshot delivery to its own session lifecycle.
+        static std::vector<std::uint8_t> encode_server_pull_response(
+                const PullResponse& response, const CodecBounds* bounds) {
+            try {
+                return encode_pull_response(response, bounds);
+            } catch (const std::length_error& error) {
+                if (!response.ok || response.is_full_snapshot) throw;
+                PullResponse failure;
+                failure.ok = false;
+                failure.error_code = SyncResponseErrorCode::BatchTooLarge;
+                failure.error = error.what();
+                if (response.batches.size() == 1u) {
+                    failure.error += " (seq=" + std::to_string(response.batches.front().seq) + ")";
+                }
+                const auto max_length = effective_bounds(bounds)->max_error_len;
+                if (failure.error.size() > max_length) failure.error.resize(max_length);
+                try {
+                    return encode_pull_response(failure, bounds);
+                } catch (const std::length_error&) {
+                    failure.error.clear();
+                    return encode_pull_response(failure, bounds);
+                }
+            }
+        }
+
         struct Cursor {
             const std::uint8_t* data;
             std::size_t size;

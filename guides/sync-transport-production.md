@@ -181,6 +181,15 @@ encoded retained batch. A batch above that value returns
 `SyncResponseErrorCode::BatchTooLarge` and no page data; the caller must raise
 the limit, reduce writer-side batch size, or use an out-of-band snapshot path.
 
+Agree on `CodecBounds` before connecting. The server may retain a local
+commit that exceeds the wire limits for operation count, field length,
+encoded batch, or complete message. HTTP and WebSocket servers return an
+empty, non-retryable `BatchTooLarge` incremental response instead of a partial
+page when encoding exceeds a bound and the error envelope fits. If not even
+that fits, the transport still fails. Check the decoded result even on
+HTTP 200. Try `max_batches=1` to distinguish a page limit from an indivisible
+commit. Match client and server limits; the request does not negotiate them.
+
 Concrete `ISyncPeer` implementations that can classify transport failures
 should publish the most recent hint through `ISyncPeer::last_retry_hint()`.
 The default hint is unavailable, which means the peer did not provide advice
