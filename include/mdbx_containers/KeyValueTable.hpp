@@ -9,6 +9,7 @@
 /// overloads and bulk synchronization helpers.
 
 #include "common.hpp"
+#include "detail/MapProxyAccess.hpp"
 #include "detail/result_containers.hpp"
 #include <initializer_list>
 #include <map>
@@ -40,6 +41,7 @@ namespace mdbxc {
     ///          mutating behavior of \c std::map::operator[].
     template<class KeyT, class ValueT, class Options = DefaultTableOptions>
     class KeyValueTable final : public BaseTable {
+        friend struct detail::MapProxyAccess;
         static_assert(!std::is_reference<Options>::value,
                       "KeyValueTable Options must not be a reference");
     public:
@@ -250,21 +252,11 @@ namespace mdbxc {
                 return *this;
             }
 
-            /// \brief Implicit conversion to the value type.
-            /// If the key does not exist, a default-constructed value is inserted.
-            /// \warning Reading a missing key through this conversion mutates
-            ///          the table by persisting a default-constructed value.
+            /// \brief Read the current value or insert a default if still absent in the writer.
+            /// \return Existing value (including a concurrent insertion) or the new default.
+            /// \warning A miss needs write access. A borrowed reader is never upgraded.
             operator ValueT() const {
-#               if __cplusplus >= 201703L
-                auto val = m_db.find(m_key);
-                if (val) return *val;
-#               else
-                std::pair<bool, ValueT> val = m_db.find(m_key);
-                if (val.first) return val.second;
-#               endif
-                ValueT def{}; // default construct if missing
-                m_db.insert_or_assign(m_key, def); // persist the default value
-                return def;
+                return detail::MapProxyAccess::read_or_insert_default(m_db, m_key);
             }
 
         private:

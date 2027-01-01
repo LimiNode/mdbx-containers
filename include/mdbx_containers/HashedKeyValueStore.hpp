@@ -6,6 +6,7 @@
 /// \brief Hash-indexed key-value store for string and byte-vector keys.
 
 #include "common.hpp"
+#include "detail/MapProxyAccess.hpp"
 #include "detail/result_containers.hpp"
 #include "detail/hashed_key_value_store/PublicApi.hpp"
 
@@ -113,6 +114,7 @@ namespace mdbxc {
         ~HashedKeyValueStore() override = default;
 
     private:
+        friend struct detail::MapProxyAccess;
         using BaseTable::with_transaction;
 
         MDBX_dbi m_index_dbi;
@@ -698,6 +700,7 @@ namespace mdbxc {
         ~HashedKeyValueStore() override = default;
 
     private:
+        friend struct detail::MapProxyAccess;
         using BaseTable::with_transaction;
 
         Hasher m_hasher;

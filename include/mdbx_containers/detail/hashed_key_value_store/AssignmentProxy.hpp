@@ -25,17 +25,11 @@ namespace detail {
             return *this;
         }
 
+        /// \brief Read the current value or insert a default if still absent in the writer.
+        /// \return Existing value (including a concurrent insertion) or the new default.
+        /// \warning A miss needs write access. A borrowed reader is never upgraded.
         operator ValueT() const {
-#if __cplusplus >= 201703L
-            std::optional<ValueT> found = m_store.find(m_key);
-            if (found) return *found;
-#else
-            std::pair<bool, ValueT> found = m_store.find_compat(m_key);
-            if (found.first) return found.second;
-#endif
-            ValueT value{};
-            m_store.insert_or_assign(m_key, value);
-            return value;
+            return MapProxyAccess::read_or_insert_default(m_store, m_key);
         }
 
     private:
