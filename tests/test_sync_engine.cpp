@@ -2931,6 +2931,20 @@ void test_engine_exports_stable_full_snapshot_pages() {
     request.max_bytes = 1u;
     request.max_single_batch_bytes = 8192u;
 
+    // At capacity one even a single leaked reservation would block the retry.
+    sync::PullRequest too_small = request;
+    too_small.max_single_batch_bytes = 1u;
+    for (unsigned attempt = 0u; attempt < 2u; ++attempt) {
+        const auto rejected = engine.handle_pull(too_small);
+        if (rejected.ok || rejected.is_full_snapshot || rejected.has_more ||
+            rejected.error_code != sync::SyncResponseErrorCode::BatchTooLarge ||
+            !rejected.snapshot_chunk.snapshot_id.empty() ||
+            !rejected.snapshot_chunk.continuation.empty()) {
+            throw std::runtime_error(
+                "rejected first page exposed or retained a session: " + rejected.error);
+        }
+    }
+
     sync::PullResponse response = engine.handle_pull(request);
     if (!response.ok || !response.is_full_snapshot ||
         !response.batches.empty() || !response.has_more) {
@@ -2997,6 +3011,17 @@ void test_engine_exports_stable_full_snapshot_pages() {
     }
     if (clear_count != 1u || put_count != 3u) {
         throw std::runtime_error("full snapshot materialization has wrong content");
+    }
+
+    // A rejected continuation must not discard an already issued session.
+    too_small = request;
+    too_small.max_single_batch_bytes = 1u;
+    const auto rejected = engine.handle_pull(too_small);
+    const auto replay = engine.handle_pull(request);
+    if (rejected.ok || rejected.error_code != sync::SyncResponseErrorCode::BatchTooLarge ||
+        !replay.ok || sync::FullSnapshotCodec::encode(replay.snapshot_chunk) !=
+            sync::FullSnapshotCodec::encode(response.snapshot_chunk)) {
+        throw std::runtime_error("rejected continuation lost the last snapshot page");
     }
 
     request.full_snapshot_continuation = "foreign-token";
@@ -4294,6 +4319,7 @@ void test_engine_recovers_logical_baseline_atomically() {
     options.replacement_scope = sync::FullSnapshotScope::CompleteUserDatabase;
     options.max_materialized_operations = 32u;
     options.max_materialized_bytes = 8192u;
+    options.max_active_sessions = 1u;
 
     std::shared_ptr<Connection> source_conn = open_env(source_path);
     std::shared_ptr<Connection> replica_conn = open_env(replica_path);
@@ -4361,6 +4387,14 @@ void test_engine_recovers_logical_baseline_atomically() {
             "logical recovery did not reject a mismatched db_id");
     }
     request.db_id = db_id;
+    sync::LogicalRecoveryRequest too_small = request;
+    too_small.max_single_batch_bytes = 1u;
+    const auto rejected_page = source.handle_logical_recovery(too_small);
+    if (rejected_page.ok || rejected_page.has_baseline ||
+        !rejected_page.snapshot_chunk.snapshot_id.empty() ||
+        rejected_page.error_code != sync::SyncResponseErrorCode::BatchTooLarge) {
+        throw std::runtime_error("rejected logical page exposed a snapshot or baseline");
+    }
     const sync::LogicalRecoveryResponse response =
         source.handle_logical_recovery(request);
     if (!response.ok || response.has_more || !response.has_baseline) {

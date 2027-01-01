@@ -510,7 +510,7 @@ namespace sync {
                 request.max_single_batch_bytes;
 
             LogicalRecoveryBaseline baseline;
-            const PullResponse snapshot_response = handle_full_snapshot_pull(
+            PullResponse snapshot_response = handle_full_snapshot_pull(
                 snapshot_request, true, &baseline, cancel_token);
             LogicalRecoveryResponse out;
             out.ok = snapshot_response.ok;
@@ -519,10 +519,10 @@ namespace sync {
             out.error_code = snapshot_response.error_code;
             out.error_retryable = snapshot_response.error_retryable;
             if (snapshot_response.ok) {
-                out.snapshot_chunk = snapshot_response.snapshot_chunk;
+                out.snapshot_chunk = std::move(snapshot_response.snapshot_chunk);
                 out.has_baseline = !snapshot_response.has_more;
                 if (out.has_baseline) {
-                    out.baseline = baseline;
+                    out.baseline = std::move(baseline);
                 }
             }
             return out;
@@ -3020,7 +3020,6 @@ namespace sync {
             session->snapshot_id = snapshot_id;
             session->replacement_scope = options.replacement_scope;
             session->logical_recovery = logical_recovery;
-            session->last_access = std::chrono::steady_clock::now();
 
             auto txn = m_conn->transaction(TransactionMode::READ_ONLY);
             throw_if_cancelled(cancel_token);
@@ -3153,7 +3152,8 @@ namespace sync {
                 FullSnapshotSession& session,
                 const PullRequest& request,
                 std::size_t start_operation,
-                std::uint64_t chunk_index) {
+                std::uint64_t chunk_index,
+                LogicalRecoveryBaseline* final_baseline) {
             if (request.max_single_batch_bytes == 0u) {
                 throw std::length_error(
                     "full snapshot max_single_batch_bytes must be non-zero");
@@ -3213,6 +3213,9 @@ namespace sync {
             out.has_more = last_chunk.has_more;
             out.remote_tail = session.source_tail;
             out.remote_tail_known = true;
+            if (session.logical_recovery && !out.has_more && final_baseline != nullptr) {
+                *final_baseline = session.logical_recovery_baseline;
+            }
             return out;
         }
 
@@ -3245,10 +3248,9 @@ namespace sync {
             }
 
             std::shared_ptr<FullSnapshotSession> session;
-            std::size_t start_operation = 0u;
-            std::uint64_t chunk_index = 0u;
             if (request.full_snapshot_id.empty()) {
                 FullSnapshotExportOptions options;
+                PullResponse first_page;
                 {
                     std::lock_guard<std::mutex> lock(m_full_snapshot_mutex);
                     prune_expired_full_snapshot_sessions_locked();
@@ -3283,6 +3285,11 @@ namespace sync {
                     session = materialize_full_snapshot(
                         options, request.requester, logical_recovery, make_full_snapshot_id(),
                         cancel_token);
+                    throw_if_cancelled(cancel_token);
+                    // Keep the reservation until page zero is ready. A rejected
+                    // start returns no ID with which to resume this session.
+                    first_page = make_full_snapshot_page(
+                        *session, request, 0u, 0u, final_baseline);
                     throw_if_cancelled(cancel_token);
                 } catch (const mdbxc::detail::OsRandomError& e) {
                     std::lock_guard<std::mutex> lock(m_full_snapshot_mutex);
@@ -3328,6 +3335,7 @@ namespace sync {
                     std::lock_guard<std::mutex> lock(m_full_snapshot_mutex);
                     --m_full_snapshot_creating;
                     prune_expired_full_snapshot_sessions_locked();
+                    session->last_access = std::chrono::steady_clock::now();
                     if (!m_full_snapshot_sessions.emplace(session->snapshot_id, session).second) {
                         out.ok = false;
                         out.error = "full snapshot session id collided with an active session";
@@ -3336,7 +3344,10 @@ namespace sync {
                         return out;
                     }
                 }
-            } else {
+                return first_page;
+            }
+
+            {
                 std::lock_guard<std::mutex> lock(m_full_snapshot_mutex);
                 prune_expired_full_snapshot_sessions_locked();
                 std::map<std::string,
@@ -3364,17 +3375,13 @@ namespace sync {
                 out.error_code = SyncResponseErrorCode::SnapshotSessionInvalid;
                 return out;
             }
-            if (!request.full_snapshot_id.empty()) {
-                std::map<std::string, FullSnapshotContinuation>::const_iterator it =
-                    session->continuations.find(request.full_snapshot_continuation);
-                if (it == session->continuations.end()) {
-                    out.ok = false;
-                    out.error = "full snapshot continuation is invalid";
-                    out.error_code = SyncResponseErrorCode::SnapshotSessionInvalid;
-                    return out;
-                }
-                start_operation = it->second.next_operation;
-                chunk_index = it->second.chunk_index;
+            const auto continuation =
+                session->continuations.find(request.full_snapshot_continuation);
+            if (continuation == session->continuations.end()) {
+                out.ok = false;
+                out.error = "full snapshot continuation is invalid";
+                out.error_code = SyncResponseErrorCode::SnapshotSessionInvalid;
+                return out;
             }
             {
                 std::lock_guard<std::mutex> sessions_lock(
@@ -3392,13 +3399,9 @@ namespace sync {
                 session->last_access = std::chrono::steady_clock::now();
             }
             try {
-                PullResponse page = make_full_snapshot_page(
-                    *session, request, start_operation, chunk_index);
-                if (logical_recovery && page.ok && !page.has_more &&
-                    final_baseline != nullptr) {
-                    *final_baseline = session->logical_recovery_baseline;
-                }
-                return page;
+                return make_full_snapshot_page(
+                    *session, request, continuation->second.next_operation,
+                    continuation->second.chunk_index, final_baseline);
             } catch (const std::length_error& e) {
                 out.ok = false;
                 out.error = e.what();
