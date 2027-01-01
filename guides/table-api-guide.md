@@ -474,8 +474,14 @@ Read/meta methods:
 
 Restrictions and common mistakes:
 
-- Reading a missing key through `operator[]` inserts and persists a
-  default-constructed value.
+- Converting `operator[]` to a value first tries a read. After a miss,
+  the writer reads again and only inserts a default if still absent.
+  A competing insert is returned, not overwritten or captured again.
+  A borrowed writer controls commit or rollback; a borrowed reader can
+  read a hit but cannot create a missing row. Assignment is still an
+  upsert. Use `find` for a lookup that never creates. This also applies
+  to both hashed layouts, which remain outside raw Sync capture.
+  See `map_atomicity_test` and its no-sync variant.
 - Vector bulk input can contain duplicate keys; later writes overwrite earlier
   writes for the same key.
 - Retrieval into unique-key containers follows the container's own insertion

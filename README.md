@@ -358,6 +358,13 @@ int main() {
 }
 ```
 
+For `KeyValueTable` and both `HashedKeyValueStore` layouts, converting
+`table[key]` to a value reads an existing row without opening a writer.
+After a miss, the writer rechecks the key: a concurrent insertion wins,
+otherwise the default is inserted. An active transaction is reused; a
+reader cannot create a missing key. Assignment still replaces the value.
+Use `find` for a non-mutating lookup.
+
 ### Range scans
 
 `range()` follows the same container style as `retrieve_all()` and `operator()()`:
