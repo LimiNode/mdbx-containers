@@ -30,7 +30,7 @@ namespace sync {
         explicit FullSnapshotImportStore(
                 MDBX_env* env,
                 const std::string& dbi_name = "_mdbxc_snapshot_import")
-            : m_env(env), m_dbi_name(dbi_name), m_dbi(0u), m_open(false) {
+            : m_env(env), m_dbi_name(dbi_detail::checked_name(dbi_name)), m_dbi(0u), m_open(false) {
         }
 
         void append(MDBX_txn* txn, const FullSnapshotChunk& chunk) {

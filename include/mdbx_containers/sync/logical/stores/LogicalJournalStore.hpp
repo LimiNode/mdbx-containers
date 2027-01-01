@@ -28,7 +28,7 @@ namespace sync {
                 MDBX_env* env,
                 const std::string& dbi_name = "_mdbxc_logical_journal")
             : m_env(env),
-              m_dbi_name(dbi_name),
+              m_dbi_name(dbi_detail::checked_name(dbi_name)),
               m_dbi(0) {}
 
         void open(MDBX_txn* txn) {

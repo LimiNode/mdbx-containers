@@ -39,8 +39,8 @@ namespace sync {
                 const std::string& dbis_dbi_name =
                     "_mdbxc_selective_scope_dbis")
             : m_env(env),
-              m_scopes_dbi_name(scopes_dbi_name),
-              m_dbis_dbi_name(dbis_dbi_name),
+              m_scopes_dbi_name(dbi_detail::checked_name(scopes_dbi_name)),
+              m_dbis_dbi_name(dbi_detail::checked_name(dbis_dbi_name)),
               m_scopes_dbi(0),
               m_dbis_dbi(0),
               m_open(false) {}
@@ -462,7 +462,7 @@ namespace sync {
         ScopedChangeLogStore(
                 MDBX_env* env,
                 const std::string& dbi_name = "_mdbxc_selective_changelog")
-            : m_env(env), m_dbi_name(dbi_name), m_dbi(0), m_open(false) {}
+            : m_env(env), m_dbi_name(dbi_detail::checked_name(dbi_name)), m_dbi(0), m_open(false) {}
 
         void open(MDBX_txn* txn) {
             txn = checked_txn(txn, "ScopedChangeLogStore::open");
@@ -568,7 +568,7 @@ namespace sync {
         ScopedProgressStore(
                 MDBX_env* env,
                 const std::string& dbi_name = "_mdbxc_selective_progress")
-            : m_env(env), m_dbi_name(dbi_name), m_dbi(0), m_open(false) {}
+            : m_env(env), m_dbi_name(dbi_detail::checked_name(dbi_name)), m_dbi(0), m_open(false) {}
 
         void open(MDBX_txn* txn) {
             txn = checked_txn(txn, "ScopedProgressStore::open");

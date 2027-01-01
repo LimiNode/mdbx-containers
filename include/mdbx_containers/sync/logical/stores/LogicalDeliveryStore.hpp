@@ -52,7 +52,7 @@ namespace sync {
                 MDBX_env* env,
                 const std::string& dbi_name = "_mdbxc_logical_delivery")
             : m_env(env),
-              m_dbi_name(dbi_name),
+              m_dbi_name(dbi_detail::checked_name(dbi_name)),
               m_watermark_dbi_name(dbi_name + "_watermarks"),
               m_dbi(0),
               m_watermark_dbi(0),
