@@ -30,6 +30,9 @@ namespace mdbxc {
     ///       unchanged. \c reconcile() currently clears the table and appends the
     ///       source keys, so it should be treated as replacement rather than an
     ///       incremental set diff.
+    /// \thread_safety Use per-thread wrappers unless the exact specialization
+    /// and operation are qualified in the table API guide. Use a thread-owned
+    /// transaction and never mutate the cursor's data from a range callback.
     template<class KeyT, class Options = DefaultTableOptions>
     class KeyTable final : public BaseTable {
     public:
@@ -161,6 +164,8 @@ namespace mdbxc {
         // --- Streaming and range helpers ---
 
         /// \brief Calls a callback for every key in an inclusive range.
+        /// \tparam CallbackT Callable returning whether to continue. References are
+        /// borrowed only during each invocation.
         /// \param from_key Start key in MDBX key order.
         /// \param to_key End key in MDBX key order.
         /// \param callback Invoked as \c callback(const KeyT&). Return \c true to continue.
@@ -178,6 +183,8 @@ namespace mdbxc {
         }
 
         /// \brief Calls a callback for every key in an inclusive range.
+        /// \tparam CallbackT Callable returning whether to continue. References are
+        /// borrowed only during each invocation.
         /// \param from_key Start key in MDBX key order.
         /// \param to_key End key in MDBX key order.
         /// \param callback Invoked as \c callback(const KeyT&). Return \c true to continue.
@@ -192,11 +199,13 @@ namespace mdbxc {
 
         /// \brief Collects keys matching a predicate within an inclusive range.
         /// \tparam ContainerT Container type storing keys (default \c std::vector).
+        /// \tparam PredicateT Synchronous predicate; do not retain its arguments.
         /// \param from_key Start key in MDBX key order.
         /// \param to_key End key in MDBX key order.
         /// \param pred Predicate invoked as \c pred(const KeyT&). Return \c true to collect.
         /// \param txn Optional transaction handle.
-        /// \return Container with matching keys in MDBX order.
+        /// \return Matching keys in MDBX order for the default vector.
+        /// Other containers may reorder or deduplicate them.
         /// \throws MdbxException if a database error occurs.
         template<template<class...> class ContainerT = std::vector, typename PredicateT>
         ContainerT<KeyT> filter_range(const KeyT& from_key, const KeyT& to_key,
@@ -213,11 +222,13 @@ namespace mdbxc {
 
         /// \brief Collects keys matching a predicate within an inclusive range.
         /// \tparam ContainerT Container type storing keys (default \c std::vector).
+        /// \tparam PredicateT Synchronous predicate; do not retain its arguments.
         /// \param from_key Start key in MDBX key order.
         /// \param to_key End key in MDBX key order.
         /// \param pred Predicate invoked as \c pred(const KeyT&). Return \c true to collect.
         /// \param txn Active transaction wrapper.
-        /// \return Container with matching keys in MDBX order.
+        /// \return Matching keys in MDBX order for the default vector.
+        /// Other containers may reorder or deduplicate them.
         /// \throws MdbxException if a database error occurs.
         template<template<class...> class ContainerT = std::vector, typename PredicateT>
         ContainerT<KeyT> filter_range(const KeyT& from_key, const KeyT& to_key,

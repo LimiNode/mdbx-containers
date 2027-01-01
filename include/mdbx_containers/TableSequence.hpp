@@ -28,11 +28,14 @@ namespace mdbxc {
     /// or replicas. It allocates one local sequence for one MDBX DBI.
     /// Recreate the sequence from a fresh table after reconnect. Construction
     /// from a stale table and use of a retired sequence throw std::invalid_argument.
+    /// \thread_safety Keep each transaction on its calling thread. Use one
+    /// allocator per worker and keep the binding stable while allocating.
     class TableSequence {
     public:
         /// \brief Binds the allocator to an existing table's DBI.
         /// \param table Existing table wrapper. Its connection lifecycle must
         /// remain active while this allocator is used.
+        /// \throws MdbxException If the connection uses checked storage.
         explicit TableSequence(const BaseTable& table)
             : m_connection(table.connection())
             , m_generation(table.m_generation)
@@ -53,18 +56,25 @@ namespace mdbxc {
         }
 
         /// \brief Returns the current sequence value in a managed transaction.
+        /// \param txn Borrowed active reader or writer on the bound connection.
+        /// \return Last allocation visible in this snapshot, or zero before the first.
         std::uint64_t current(const Transaction& txn) const {
             return current(BaseTable::checked_managed_txn(
                 *m_connection, txn, TransactionMode::READ_ONLY));
         }
 
         /// \brief Allocates one positive identifier in a writable transaction.
+        /// \param txn Borrowed writer on the bound environment.
         /// \return The allocated identifier.
+        /// \throws std::overflow_error If no further identifier fits.
         std::uint64_t next(MDBX_txn* txn) const {
             return reserve(1u, txn);
         }
 
         /// \brief Allocates one positive identifier in a managed writable transaction.
+        /// \param txn Borrowed active writer on the bound connection.
+        /// \return Assigned identifier. Publish it only after committing the writer.
+        /// \throws std::overflow_error If no further identifier fits.
         std::uint64_t next(const Transaction& txn) const {
             return next(BaseTable::checked_managed_txn(
                 *m_connection, txn, TransactionMode::WRITABLE));
@@ -105,6 +115,11 @@ namespace mdbxc {
         }
 
         /// \brief Reserves a contiguous range in a managed writable transaction.
+        /// \param count Number of identifiers to allocate.
+        /// \param txn Borrowed active writer on the bound connection.
+        /// \return First identifier in the range, provisional until commit.
+        /// \throws std::invalid_argument For zero count or an invalid writer.
+        /// \throws std::overflow_error If the range exceeds uint64_t.
         std::uint64_t reserve(std::uint64_t count, const Transaction& txn) const {
             return reserve(count, BaseTable::checked_managed_txn(
                 *m_connection, txn, TransactionMode::WRITABLE));

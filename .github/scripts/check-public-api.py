@@ -7,6 +7,9 @@ import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[2]
 INPUTS = (
+    "AnyValueTable.hpp", "KeyTable.hpp", "KeyMultiValueTable.hpp",
+    "KeyOrderedMultiValueTable.hpp", "MetadataTable.hpp", "SequenceTable.hpp",
+    "TableSequence.hpp", "ValueTable.hpp", "detail/BaseTable.hpp",
     "KeyValueTable.hpp", "detail/KeyValueAccess.ipp", "HashedKeyValueStore.hpp",
     "detail/hashed_key_value_store/PublicApi.hpp",
     "detail/hashed_key_value_store/AssignmentProxy.hpp",
@@ -15,6 +18,16 @@ INPUTS = (
 # Every public overload on these owners must have a brief. Minimums guard
 # against empty/partial extraction; additional overloads are checked too.
 OWNERS = {
+    "mdbxc::AnyValueTable": 22,
+    "mdbxc::AnyValueTypeTag": 1,
+    "mdbxc::KeyMultiValueTable": 80,
+    "mdbxc::KeyOrderedMultiValueTable": 41,
+    "mdbxc::KeyTable": 53,
+    "mdbxc::MetadataTable": 47,
+    "mdbxc::SequenceTable": 41,
+    "mdbxc::TableSequence": 7,
+    "mdbxc::ValueTable": 29,
+    "mdbxc::BaseTable": 12,
     "mdbxc::KeyValueTable": 100,
     "mdbxc::KeyValueTable::AssignmentProxy": 3,
     "mdbxc::HashedKeyValueStore": 0,  # Primary template; the two layouts implement it.
@@ -56,7 +69,8 @@ ALIASES = "thread_safety=@par Thread safety" "complexity=@par Complexity"
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if result.returncode:
         raise SystemExit(result.stdout)
-    for path in (directory / "xml").glob("class*.xml"):
+    xml = directory / "xml"
+    for path in (*xml.glob("class*.xml"), *xml.glob("struct*.xml")):
         owner = ET.parse(path).find("compounddef")
         name = text(owner.find("compoundname")).replace(" ", "")
         if name in OWNERS:
@@ -109,8 +123,11 @@ def audit(standard):
     for name, floor in OWNERS.items():
         count = counts.get(name, 0)
         print(f"C++{standard} {name}: {count} public methods")
-        if standard == 11 and name == "mdbxc::KeyValueTable":
+        if standard == 11 and name in ("mdbxc::KeyTable", "mdbxc::KeyValueTable",
+                                       "mdbxc::KeyMultiValueTable"):
             floor += 12  # Additional compatibility overloads before C++17.
+        if standard == 17 and name == "mdbxc::SequenceTable":
+            floor += 6  # Optional-returning overloads are C++17-only.
         if name not in counts or count < floor:
             errors.append(f"{name}: found {count} public methods, expected at least {floor}")
     return errors

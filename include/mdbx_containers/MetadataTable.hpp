@@ -26,6 +26,10 @@ namespace mdbxc {
     /// The get_*_or() family returns its fallback only for an absent key; it
     /// does not hide a type mismatch or malformed stored value. All operations
     /// accept either an optional raw transaction handle or a Transaction wrapper.
+    /// \note An explicit transaction is borrowed. Use one reader to observe a
+    /// consistent group of keys and one writer to change several atomically.
+    /// A missing required key throws std::out_of_range.
+    /// \thread_safety Use separate wrappers and transaction guards per worker.
     class MetadataTable final : public BaseTable {
     public:
         /// \brief Constructs metadata storage using an existing connection.
