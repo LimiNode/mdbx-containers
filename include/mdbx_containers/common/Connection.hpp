@@ -112,11 +112,16 @@ namespace mdbxc {
     class Connection : private TransactionTracker {
 #   if MDBXC_SYNC_ENABLED
     public:
+        /// \brief Flush captured changes into the managed writer before native commit.
+        /// \param txn Borrowed active writer on its owning thread.
+        /// \throws std::logic_error If capture has failed. A flush error also prevents commit.
+        /// \note Internal transaction callback; applications call commit() instead.
         void on_pre_commit(MDBX_txn* txn) override;
         /// \brief Clears capture state using \p txn only as an identity token.
         /// \details The MDBX transaction may already be terminated after a
         /// native commit error. This method and the attached sink must not
         /// dereference \p txn or pass it to MDBX.
+        /// \param txn Opaque identity of the discarded activation, not a usable handle.
         void on_discard(MDBX_txn* txn) noexcept override;
 #   endif
     private:
@@ -148,7 +153,10 @@ namespace mdbxc {
         /// path-based pool. Reuse an existing connection to the same database.
         static std::shared_ptr<Connection> create(const Config& config);
 
-        /// Qualify a backed-up, offline copy. Requires StorageMode::Checked.
+        /// \brief Qualify a backed-up, offline copy. Requires StorageMode::Checked.
+        /// \param config Writable Checked configuration for the isolated copy.
+        /// \param inventory Trusted description of every supported legacy table.
+        /// \details Only explicitly compatible layouts can be adopted; rebuild changed codecs instead.
         /// A successful call closes its private exclusive connection. Exact
         /// retries verify the recorded claim; they never replace the lineage.
         static void adopt_v101_copy(const Config& config, const V101Inventory& inventory);
@@ -194,6 +202,8 @@ namespace mdbxc {
         void shutdown();
 
         /// \brief Requests shutdown and waits up to \p timeout before disconnecting.
+        /// \tparam Rep Representation of the wait duration.
+        /// \tparam Period Tick period of the wait duration.
         /// \param timeout Maximum time to wait for open transaction handles.
         /// \return true if the environment was disconnected, false on timeout.
         /// \throws std::logic_error if the calling thread owns a transaction handle.
@@ -222,7 +232,8 @@ namespace mdbxc {
         /// \return true if the current configuration opens MDBX with MDBX_RDONLY.
         bool is_read_only() const;
 
-        /// True only after successful checked initialization/open.
+        /// \brief Query the effective admission mode.
+        /// \return True only after successful Checked initialization or open.
         bool checked_storage() const noexcept { return m_checked_open.load(std::memory_order_acquire); }
 
         /// \brief Creates a RAII transaction object.
@@ -235,12 +246,14 @@ namespace mdbxc {
 
         /// \brief Check guard ownership, active state and calling thread without opening a transaction.
         /// \details Does not pin a guard. For a cached binding also compare its activation ID.
+        /// \param txn Stable guard to inspect on the calling thread.
+        /// \return True for an active guard on this connection and thread.
         bool owns_active_transaction(const Transaction& txn) const;
         
         /// \brief Begins a manual transaction (must be committed or rolled back later).
         /// \param mode The transaction mode (default: WRITABLE).
-        /// \throws MdbxException if the transaction is already started or if beginning fails.
-        /// \throws std::logic_error
+        /// \throws MdbxException If native transaction startup fails.
+        /// \throws std::logic_error If disconnected, shutting down or already active on this thread.
         /// \warning Manual transactions are bound to the calling thread.
         void begin(TransactionMode mode = TransactionMode::WRITABLE);
         
@@ -253,11 +266,13 @@ namespace mdbxc {
         void rollback();
         
         /// \brief Returns the transaction associated with the current thread.
-        /// \return Shared pointer to the active Transaction or nullptr.
+        /// \return The active manual guard or nullptr. A separate RAII guard is not returned.
         std::shared_ptr<Transaction> current_txn() const;
 
         /// \brief Returns the environment handle.
-        /// \return MDBX environment pointer.
+        /// \return Borrowed native environment, or nullptr when disconnected.
+        /// \warning Native transactions opened directly on this pointer are not tracked
+        /// by coordinated shutdown. Stop and release them before closing the environment.
         MDBX_env* env_handle() noexcept;
 
         /// \brief Returns the configured proactive DUPSORT duplicate value limit.
@@ -266,10 +281,14 @@ namespace mdbxc {
 
         /// \brief Physical limits, geometry, effective flags and catalog size.
         /// Uses the supplied active guard only. No table enumeration.
+        /// \param txn Active local guard on the calling thread.
+        /// \return Geometry, limits, catalog statistics and actual environment and transaction flags.
         EnvironmentInfo inspect_environment(const Transaction& txn) const;
 
         /// \brief Count persisted named tables, not client rows or open handle slots.
         /// Explicitly scans the catalog. For a conservative O(1) bound use catalog_entries.
+        /// \param txn Active local guard on the calling thread.
+        /// \return Number of named DBIs visible in this snapshot, including internal ones.
         std::uint64_t named_table_count(const Transaction& txn) const;
 
         /// \brief Count maps, including singletons, and internal named DBIs in a Checked profile.
@@ -295,8 +314,12 @@ namespace mdbxc {
         TableInfo inspect_table(const std::string& name, const Transaction& txn,
                                 MDBX_db_flags_t expected = MDBX_DB_DEFAULTS) const;
 
-        /// Same flags-only inspection without native constants. A match does
-        /// not establish the integer width or comparator identity.
+        /// \brief Check persistent flags implied by a key type.
+        /// \details Matching flags do not prove integer width, codec or comparator identity.
+        /// \tparam KeyT Key type used to select the expected flags.
+        /// \param name Application DBI name as for inspect_table().
+        /// \param txn Active local guard on the calling thread.
+        /// \return Status, flags and statistics as for inspect_table().
         template<class KeyT>
         TableInfo inspect_table_for(const std::string& name, const Transaction& txn) const {
             return inspect_table(name, txn, get_mdbx_flags<KeyT>());
@@ -309,6 +332,7 @@ namespace mdbxc {
         /// which it is attached.
         /// \warning Lifecycle-only. Do not call concurrently with table
         ///          operations or active transactions.
+        /// \param sink Borrowed capture sink or nullptr to detach.
         void attach_sync_capture(sync::ISyncCaptureSink* sink);
 
         /// \brief Detaches the currently attached \c ISyncCaptureSink.
@@ -318,12 +342,16 @@ namespace mdbxc {
         void detach_sync_capture();
 
         /// \brief Returns the currently attached \c ISyncCaptureSink or \c nullptr.
+        /// \return Borrowed pointer valid only while its owner keeps it attached and alive.
         sync::ISyncCaptureSink* sync_capture() const;
 
         /// \brief Rejects legacy typed logical sessions for a durably automatic-bound DBI.
         /// \details This preserves the binding's single authoritative local
         /// capture route. It is a validation operation and does not enable
         /// capture suppression or mutation.
+        /// \param txn Borrowed active transaction for this environment.
+        /// \param dbi_name Exact DBI whose automatic registration must be absent.
+        /// \throws std::logic_error For a DBI already using automatic logical capture.
         void ensure_logical_dbi_capture_session_supported(
             MDBX_txn* txn, const std::string& dbi_name) const;
 
@@ -357,6 +385,7 @@ namespace mdbxc {
         /// \c SyncEngine::handle_push() commit that applied at least one
         /// incoming batch. Table/view wrappers with RAM caches may compare a
         /// stored generation with this value and rebuild when it changes.
+        /// \return Local cache invalidation generation, not a durable replication cursor.
         std::uint64_t sync_apply_generation() const;
 
         /// \brief Registers a non-owning sync apply observer.
@@ -365,6 +394,7 @@ namespace mdbxc {
         /// observer must outlive the registration. Observer callbacks run
         /// after the connection apply/write barrier is released, and observer
         /// exceptions are swallowed.
+        /// \param observer Borrowed observer; keep it alive through removal and any active callback.
         /// \return Token that can be passed to
         /// \c remove_sync_apply_observer().
         /// \throws std::invalid_argument if \p observer is null.
@@ -376,6 +406,8 @@ namespace mdbxc {
         /// changed at least one name in \p dbi_names. Names are copied when
         /// registered. This filters callback delivery only; it does not filter
         /// capture, delivery, or remote apply.
+        /// \param observer Borrowed observer; keep it alive through removal and any active callback.
+        /// \param dbi_names Nonempty list of DBI names to match.
         /// \return Token that can be passed to
         /// \c remove_sync_apply_observer().
         /// \throws std::invalid_argument if \p observer is null or
@@ -389,6 +421,7 @@ namespace mdbxc {
         /// still running or will start later. If this is called from that
         /// observer's own callback, it waits for other in-flight callbacks for
         /// the same token but not for the current callback.
+        /// \param token Value returned by the registration call on this connection.
         /// \return true when a matching registration was removed.
         bool remove_sync_apply_observer(std::uint64_t token);
 #       endif

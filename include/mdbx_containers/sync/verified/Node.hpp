@@ -29,6 +29,7 @@ namespace verified {
         using Op = Message::Op;
 
     public:
+        /// \brief Create a fresh endpoint or verify an existing one against the authority.
         enum class Open { Create, Existing };
 
         /// \brief Creates an isolated endpoint or audits an existing one.
@@ -177,6 +178,9 @@ namespace verified {
         }
 
         /// \brief Copies an offline recovery fixture, never a proof of freshness.
+        /// \param path New destination for the entire environment, not the external witness.
+        /// \param options Native copy policy passed to Connection::backup_to().
+        /// \note Restoring the file alone does not grant authority to write or serve reads.
         void backup(const std::string& path, const BackupOptions& options = BackupOptions()) {
             auto term = fence();
             m_conn->backup_to(path, options);

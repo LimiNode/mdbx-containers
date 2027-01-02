@@ -65,30 +65,36 @@ namespace mdbxc {
         int64_t size_upper  = -1;               ///< Upper bound for database size.
         int64_t growth_step = 16 * 1024 * 1024; ///< Step size for database growth.
         int64_t shrink_threshold = 16 * 1024 * 1024; ///< Threshold for database shrinking.
-        /// Page size for a new database: 0 requests the MDBX minimum, not its
+
+        /// \brief Page size for a new database: 0 requests the MDBX minimum, not its
         /// automatic default. Explicit sizes are powers of two from 256 to 65536.
         /// An existing database retains its page size.
         int64_t page_size   = 0;
         int64_t max_readers = 0;                ///< Maximum reader slots; use 0 for the default (twice the CPU count).
         int64_t max_dbs = 10;                   ///< Maximum number of named databases (DBI) in the environment.
         int64_t max_dupsort_value_size = -1;        ///< Proactive MDBX_DUPSORT duplicate value size limit; <= 0 disables it.
-        /// Open the environment with MDBX_RDONLY.
+
+        /// \brief Open the environment with MDBX_RDONLY.
         /// Table wrappers open existing DBIs only in this mode, and missing
         /// directories are not created.
         bool read_only = false;
         bool readahead = true;                  ///< Whether to enable OS readahead for sequential access.
         bool no_subdir = true;                  ///< Whether to store the database in a single file instead of a directory.
-        /// Require a non-relaxed native mode when opening for writes. False
+
+        /// \brief Require a non-relaxed native mode when opening for writes. False
         /// allows joining a relaxed writer; it does not request weaker writes.
         bool sync_durable = true;
         bool writemap_mode = false;             ///< Whether to map the database with MDBX_WRITEMAP for direct modification.
         bool relative_to_exe = false;           ///< Whether to resolve a relative path relative to the executable directory.
-        /// Record built-in comparator provenance when ordinary wrappers or managed
+
+        /// \brief Record built-in comparator provenance when ordinary wrappers or managed
         /// sync first bind tables. Strict typed initialization records its own proof.
         /// This is not a DBI lifetime policy. Enable before ordinary first-open
         /// if the DBI will later need a strict typed wrapper. Native binding
         /// changes are not supported while sharing this Connection.
         bool track_table_bindings = false;
+
+        /// \brief Storage admission policy. Unchecked cannot establish legacy compatibility.
         StorageMode storage_mode = StorageMode::Unchecked;
         
         /// \brief Check the same static preconditions used before a native open.

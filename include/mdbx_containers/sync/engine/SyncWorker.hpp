@@ -293,7 +293,7 @@ namespace sync {
     /// thread that executes the sync round.
     ///
     /// The implementation never keeps a local MDBX transaction open while
-        /// waiting in a remote peer call, idle sleep, or backoff sleep. Pulled
+    /// waiting in a remote peer call, idle sleep, or backoff sleep. Pulled
     /// batches are applied through \c SyncEngine::handle_push(), which opens
     /// and commits a short local write transaction for each pulled page. With
     /// opt-in full snapshot fallback, the worker accepts only a
@@ -418,7 +418,8 @@ namespace sync {
         }
 
         /// \brief Runs one pull/apply round on the calling thread.
-        /// \return Round result with page and batch counts.
+        /// \return Round counts and status; earlier committed pages survive a later refusal.
+        /// \throws std::logic_error If the background thread is joinable or the worker is busy.
         SyncWorkerRoundResult run_once() {
             {
                 std::lock_guard<std::mutex> lock(m_mutex);
@@ -452,6 +453,7 @@ namespace sync {
         }
 
         /// \brief Returns the current worker state.
+        /// \return A point-in-time state, not a guarantee of continued execution.
         SyncWorkerState state() const {
             std::lock_guard<std::mutex> lock(m_mutex);
             return m_state;
@@ -461,6 +463,7 @@ namespace sync {
         /// \details Observer callback exceptions are reported separately via
         /// \c last_observer_error() so they do not overwrite pull, apply,
         /// cancellation, or lifecycle errors.
+        /// \return Copy of the recorded failure, or an empty string if none is recorded.
         std::string last_error() const {
             std::lock_guard<std::mutex> lock(m_mutex);
             return m_last_error;
@@ -472,12 +475,14 @@ namespace sync {
         /// background mode, a non-empty value may describe an earlier round;
         /// it is cleared when \c start() begins a new background session or
         /// when foreground \c run_once() begins a new round.
+        /// \return Copy of the observer diagnostic, empty after reset until a callback fails.
         std::string last_observer_error() const {
             std::lock_guard<std::mutex> lock(m_mutex);
             return m_last_observer_error;
         }
 
         /// \brief Returns a thread-safe snapshot of worker status.
+        /// \return Counters, state and diagnostics copied under one lock; not a new peer query.
         SyncWorkerStatus status() const {
             std::lock_guard<std::mutex> lock(m_mutex);
             SyncWorkerStatus snapshot = m_status;

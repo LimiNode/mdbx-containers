@@ -43,6 +43,12 @@ namespace sync {
     /// cancellation in addition to the request token.
     class SelectiveSyncWorker {
     public:
+        /// \brief Bind one local receiver to a scope without starting a thread.
+        /// \param engine Borrowed local engine; must outlive the worker.
+        /// \param peer Borrowed selective source; must outlive the worker.
+        /// \param scope_id Nonempty scope identifier copied for every round.
+        /// \param options Copied limits and page-draining policy.
+        /// \throws std::invalid_argument For an empty ID or any zero page bound.
         SelectiveSyncWorker(SyncEngine& engine, ISyncPeer& peer,
                             const std::string& scope_id,
                             const SelectiveSyncWorkerOptions& options =
@@ -77,6 +83,8 @@ namespace sync {
         }
 
         /// \brief Runs one bounded pull/apply round on the calling thread.
+        /// \return Progress and error status. A later page failure does not undo prior commits.
+        /// \thread_safety Serialize rounds. Only request_stop() may race with a round.
         SelectiveSyncWorkerRoundResult run_once() {
             SelectiveSyncWorkerRoundResult result;
             if (!m_peer.supports_selective_replication()) {

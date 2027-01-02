@@ -39,9 +39,13 @@ namespace sync {
     /// helper does not own the worker, peer, engine, sink, or observer objects;
     /// those objects must outlive the session. Destruction stops the worker
     /// first, then removes the observer registration, then detaches capture.
+    /// \thread_safety Not thread-safe. Serialize session access and quiesce application
+    /// writers before attaching or detaching capture. Stop from outside the worker.
     class SyncNodeSession {
     public:
         /// \brief Creates a session and starts \p worker immediately.
+        /// \param worker Borrowed worker, stopped and ready to start.
+        /// \param options Capture and observer pairs. Connections are shared; hooks are borrowed.
         /// \throws std::invalid_argument when only one side of an optional
         /// capture or observer pair is provided.
         explicit SyncNodeSession(SyncWorker& worker,
@@ -95,22 +99,26 @@ namespace sync {
             detach_capture();
         }
 
-        /// \brief Returns whether the worker session is still active.
+        /// \brief Check whether this session still owns the worker guard.
+        /// \return True until its guard is stopped; inspect SyncWorker::status() for actual progress.
         bool active() const {
             return m_worker_guard && m_worker_guard->active();
         }
 
         /// \brief Returns whether a capture scope is still attached.
+        /// \return True while the session retains an active capture scope.
         bool capture_active() const {
             return m_capture_scope && m_capture_scope->active();
         }
 
         /// \brief Returns whether an apply observer is still registered.
+        /// \return Whether this session holds an observer registration.
         bool apply_observer_registered() const {
             return m_apply_observer_registered;
         }
 
         /// \brief Returns the observer token, or zero when none was registered.
+        /// \return Registration token, reset to zero on removal.
         std::uint64_t apply_observer_token() const {
             return m_apply_observer_token;
         }

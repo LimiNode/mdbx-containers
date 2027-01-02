@@ -50,9 +50,11 @@ namespace mdbxc {
         std::vector<VectorMatch> search(const Embedding& query, std::size_t top_k) const;
 
         /// \brief Returns the number of indexed vectors.
+        /// \return Number of IDs held in RAM.
         std::size_t size() const noexcept;
 
         /// \brief Returns the active index dimension, or zero when empty.
+        /// \return Components per vector, or zero before insertion or after the last removal.
         uint32_t dim() const noexcept;
 
     private:

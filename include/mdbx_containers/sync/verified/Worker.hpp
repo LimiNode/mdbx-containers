@@ -15,6 +15,7 @@ namespace verified {
     /// before destroying the endpoint, worker or transport.
     class Worker {
     public:
+        /// \brief Configure one externally scheduled route without starting a thread.
         /// \param source Borrowed writer; must outlive the worker.
         /// \param target Expected receiver identity, never the source.
         /// \param peer Borrowed bounded transport; must outlive the worker.
