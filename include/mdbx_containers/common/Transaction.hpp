@@ -94,23 +94,29 @@ namespace mdbxc {
         MDBX_txn *handle() const noexcept;
 
         /// \brief Local identity of this uninterrupted activation, not a snapshot or sync ID.
+        /// \return The current activation ID, or Inactive after completion or reset.
         TransactionActivationId activation_id() const noexcept { return m_activation; }
 
         /// \brief Test a saved ID on the owning thread. Move transfers the active ID.
+        /// \param expected Activation previously saved from this guard or its move source.
+        /// \return True only for the same non-inactive ID; this does not check native usability.
         bool is_active(TransactionActivationId expected) const noexcept {
             return expected != TransactionActivationId::Inactive && expected == m_activation;
         }
 
         /// \brief Configured access mode, also retained across reset. Not proof of activity.
+        /// \return The configured read-only or writable mode.
         TransactionMode mode() const noexcept { return m_mode; }
 
         /// \brief True for an active, usable guard registered on the calling thread.
         /// No native access on a different thread. Requires a stable guard and tracker;
         /// does not synchronize concurrent use or permit cross-thread transfer.
+        /// \return False for an inactive, unusable or foreign-thread transaction.
         bool is_active_on_this_thread() const;
 
         /// \brief Native snapshot (or write transaction) number, zero if unusable here.
         /// Different activations can observe the same snapshot.
+        /// \return The native transaction ID when usable on the caller's thread, otherwise zero.
         std::uint64_t snapshot_id() const;
         
         /// \brief Constructs a new transaction object.

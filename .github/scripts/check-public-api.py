@@ -13,7 +13,14 @@ INPUTS = (
     "KeyValueTable.hpp", "detail/KeyValueAccess.ipp", "HashedKeyValueStore.hpp",
     "detail/hashed_key_value_store/PublicApi.hpp",
     "detail/hashed_key_value_store/AssignmentProxy.hpp",
-    "sync/engine/SyncEngine.hpp",
+    "common/Config.hpp", "common/Connection.hpp", "common/Transaction.hpp",
+    "vector/FlatVectorIndex.hpp", "vector/VectorCollection.hpp",
+    "vector/VectorExactScan.hpp", "vector/VectorStore.hpp",
+    "sync/engine/DirectSyncPeer.hpp", "sync/engine/SelectiveSyncWorker.hpp",
+    "sync/engine/SyncEngine.hpp", "sync/engine/SyncNodeSession.hpp",
+    "sync/engine/SyncWorker.hpp", "sync/engine/SyncWorkerGuard.hpp",
+    "sync/transport/HttpTransport.hpp", "sync/transport/WebSocketTransport.hpp",
+    "sync/verified/Node.hpp", "sync/verified/Worker.hpp",
 )
 # Every public overload on these owners must have a brief. Minimums guard
 # against empty/partial extraction; additional overloads are checked too.
@@ -33,7 +40,25 @@ OWNERS = {
     "mdbxc::HashedKeyValueStore": 0,  # Primary template; the two layouts implement it.
     "mdbxc::detail::HashedKeyValueStoreAssignmentProxy": 3,
     "mdbxc::detail::HashedKeyValueStorePublicApi": 44,
+    "mdbxc::Config": 2,
+    "mdbxc::Connection": 39,
+    "mdbxc::Transaction": 14,
+    "mdbxc::FlatVectorIndex": 7,
+    "mdbxc::VectorCollection": 8,
+    "mdbxc::VectorExactScan": 7,
+    "mdbxc::VectorStore": 9,
+    "mdbxc::sync::DirectSyncPeer": 17,
+    "mdbxc::sync::SelectiveSyncWorker": 3,
     "mdbxc::sync::SyncEngine": 61,
+    "mdbxc::sync::SyncNodeSession": 9,
+    "mdbxc::sync::SyncWorker": 12,
+    "mdbxc::sync::SyncWorkerGuard": 5,
+    "mdbxc::sync::HttpSyncPeer": 15,
+    "mdbxc::sync::HttpSyncServer": 2,
+    "mdbxc::sync::WebSocketSyncPeer": 15,
+    "mdbxc::sync::WebSocketSyncServer": 2,
+    "mdbxc::sync::verified::Node": 7,
+    "mdbxc::sync::verified::Worker": 2,
     **{f"mdbxc::HashedKeyValueStore<KeyT,ValueT,Hasher,HashedStoreLayout::{kind}>": 3
        for kind in ("LargeValues", "SmallValues")},
 }
@@ -108,7 +133,10 @@ def audit(standard):
         for name, owner in extract(Path(work), standard):
             if not text(owner.find("briefdescription")):
                 errors.append(f"{name}: missing class brief")
-            members = owner.findall("./sectiondef/memberdef[@prot='public']")
+            # Deleted copy/move operations are not callable overloads. They
+            # must not satisfy the floor when a real method disappears.
+            members = [member for member in owner.findall("./sectiondef/memberdef[@prot='public']")
+                       if not text(member.find("argsstring")).replace(" ", "").endswith("=delete")]
             counts[name] = sum(member.get("kind") == "function" for member in members)
             for member in members:
                 if member.get("kind") == "friend":

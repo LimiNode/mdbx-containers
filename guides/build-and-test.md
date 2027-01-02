@@ -281,10 +281,13 @@ sync_tick_hub_benchmark \
   public class and member briefs, method parameter and template parameter
   names, and non-void results in both C++ branches of the table wrappers,
   including `BaseTable`, `AnyValueTypeTag`, `KeyValueAccess.ipp`, both hashed
-  layouts, their shared API, map proxies and `sync::SyncEngine`. The owners and
-  minimum counts define the checked surface, not a census of all library
-  symbols. Add inputs and owners when extending coverage; review semantics
-  and lifetime by hand.
+  layouts, their shared API and map proxies. It also checks `Config`,
+  `Connection`, `Transaction`, the vector collection, store and search types,
+  `sync::SyncEngine`, worker and session types, direct, HTTP and WebSocket
+  adapters, and the verified node and worker. Deleted operations do not
+  count as callable overloads. The owners and minimum counts define the
+  checked surface, not a census of all library symbols. Add inputs and owners
+  when extending coverage; review semantics and lifetime by hand.
 - A separate Linux C++17 smoke job builds and runs `sync_tick_hub_benchmark`
   with `MDBXC_BUILD_BENCHMARKS=ON`.
 - The separate `Archcheck` workflow runs `archcheck --diff` as an advisory

@@ -91,9 +91,11 @@ namespace sync {
         void rebuild_index();
 
         /// \brief Returns the number of persisted embeddings.
+        /// \return Embedding row count, not the number of matches in RAM.
         std::size_t count() const;
 
         /// \brief Returns the validated collection name.
+        /// \return Borrowed name valid for the lifetime of the store.
         const std::string& collection() const noexcept;
 
     private:

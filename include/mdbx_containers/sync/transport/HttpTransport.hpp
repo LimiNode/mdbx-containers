@@ -284,6 +284,9 @@ namespace sync {
     /// \brief Server-side dispatcher from HTTP-shaped requests to SyncEngine.
     class HttpSyncServer {
     public:
+        /// \brief Bind a dispatcher without starting a listener.
+        /// \param engine Borrowed engine; quiesce requests before destroying either object.
+        /// \param bounds Copied request and response codec limits.
         explicit HttpSyncServer(SyncEngine& engine,
                                 const CodecBounds& bounds = CodecBounds())
             : m_engine(engine), m_bounds(bounds) {}
@@ -292,6 +295,8 @@ namespace sync {
         /// \details Returns HTTP-style status codes for transport/framing
         /// failures. Sync-level failures such as db_id mismatch are encoded
         /// inside the binary PullResponse/PushResponse with status 200.
+        /// \param request One parsed request; the binding owns routing security and authentication.
+        /// \return Owned response. The caller still has to transmit it to the client.
         HttpSyncResponse handle(const HttpSyncRequest& request) const {
             detail::SnapshotReply reply(m_engine);
             HttpSyncResponse response;
@@ -457,12 +462,22 @@ namespace sync {
     };
 
     /// \brief \c ISyncPeer implementation over an abstract HTTP client.
+    /// \details Non-200 status, unexpected media type, client and codec failures can throw.
+    /// A lost reply does not establish whether the destination committed.
+    /// \thread_safety Serialize exchanges when associating retry hints with requests.
+    /// The client must allow concurrent cancellation.
     class HttpSyncPeer : public ISyncPeer {
     public:
+        /// \brief Configure the peer without issuing a request.
+        /// \param client Borrowed client; keep it alive until the peer and its calls are finished.
+        /// \param bounds Default request and response codec limits, copied by value.
         explicit HttpSyncPeer(IHttpSyncClient& client,
                               const CodecBounds& bounds = CodecBounds())
             : m_client(client), m_bounds(bounds) {}
 
+        /// \brief Fetch one raw page or snapshot chunk.
+        /// \param request Cursor or continuation and local cancellation token.
+        /// \return Decoded response; a completed exchange may still contain a Sync error.
         PullResponse pull(const PullRequest& request) override {
             clear_last_retry_hint();
             const std::vector<std::uint8_t> body =
@@ -478,6 +493,9 @@ namespace sync {
                 response.body, &m_bounds);
         }
 
+        /// \brief Submit raw changes to the destination.
+        /// \param request Batches and local cancellation token.
+        /// \return Decoded response; check application status before using the cursor.
         PushResponse push(const PushRequest& request) override {
             clear_last_retry_hint();
             const std::vector<std::uint8_t> body =
@@ -493,19 +511,30 @@ namespace sync {
                 response.body, &m_bounds);
         }
 
+        /// \brief Query adapter support for logical delivery.
+        /// \return True; use discovery to check the remote endpoint.
         bool supports_logical_delivery() const override {
             return true;
         }
 
+        /// \brief Query adapter support for logical recovery.
+        /// \return True, not a guarantee of snapshot availability.
         bool supports_logical_recovery() const override {
             return true;
         }
 
+        /// \brief Fetch one logical-aware snapshot page without a caller token.
+        /// \param request Initial request or continuation.
+        /// \return Decoded source page or recovery failure.
         LogicalRecoveryResponse logical_recovery(
                 const LogicalRecoveryRequest& request) override {
             return logical_recovery_with_cancel(request, nullptr);
         }
 
+        /// \brief Exchange one logical recovery request.
+        /// \param request Initial request or continuation.
+        /// \param cancel_token Optional local cancellation signal; not sent to the source.
+        /// \return Decoded source page or recovery failure.
         LogicalRecoveryResponse logical_recovery_with_cancel(
                 const LogicalRecoveryRequest& request,
                 const CancellationToken* cancel_token = nullptr) override {
@@ -523,10 +552,15 @@ namespace sync {
                 response.body, &m_bounds);
         }
 
+        /// \brief Discover the receiver without a caller token.
+        /// \return Remote identity and logical delivery capabilities.
         LogicalDeliveryHello logical_delivery_hello() override {
             return logical_delivery_hello_with_cancel(nullptr);
         }
 
+        /// \brief Discover the receiver with cooperative cancellation.
+        /// \param cancel_token Optional local signal for this exchange.
+        /// \return Remote identity and logical delivery capabilities.
         LogicalDeliveryHello logical_delivery_hello_with_cancel(
                 const CancellationToken* cancel_token = nullptr) override {
             clear_last_retry_hint();
@@ -543,6 +577,11 @@ namespace sync {
                 response.body, &m_bounds);
         }
 
+        /// \brief Send an envelope without a receiver binding to a compatible legacy endpoint.
+        /// \param envelope Original ordered frame.
+        /// \param bounds Optional request encoding limits; peer limits still govern the reply.
+        /// \return Decoded acknowledgement if supported by the endpoint.
+        /// \warning The standard server rejects this form. Use deliver_ordered_logical_request().
         LogicalDeliveryAcknowledgement deliver_ordered_logical_delivery(
                 const LogicalDeliveryEnvelope& envelope,
                 const CodecBounds* bounds = nullptr) override {
@@ -550,6 +589,11 @@ namespace sync {
                 envelope, bounds, nullptr);
         }
 
+        /// \brief Send a legacy envelope; the standard server requires a bound request instead.
+        /// \param envelope Original ordered frame.
+        /// \param bounds Optional request encoding limits.
+        /// \param cancel_token Optional local cancellation signal.
+        /// \return Decoded acknowledgement if the endpoint accepts this form.
         LogicalDeliveryAcknowledgement
         deliver_ordered_logical_delivery_with_cancel(
                 const LogicalDeliveryEnvelope& envelope,
@@ -561,6 +605,10 @@ namespace sync {
                 cancel_token);
         }
 
+        /// \brief Send a receiver-bound logical delivery.
+        /// \param request Expected receiver, envelope and sender capabilities.
+        /// \param bounds Optional request encoding limits; peer limits still govern the reply.
+        /// \return Decoded acknowledgement. Validate its identity and frontier before cleanup.
         LogicalDeliveryAcknowledgement deliver_ordered_logical_request(
                 const LogicalDeliveryRequest& request,
                 const CodecBounds* bounds = nullptr) override {
@@ -568,6 +616,11 @@ namespace sync {
                 request, bounds, nullptr);
         }
 
+        /// \brief Exchange a receiver-bound request with cooperative cancellation.
+        /// \param request Expected receiver, envelope and sender capabilities.
+        /// \param bounds Optional request encoding limits.
+        /// \param cancel_token Optional local signal; interruption cannot undo a remote commit.
+        /// \return Decoded acknowledgement or refusal.
         LogicalDeliveryAcknowledgement
         deliver_ordered_logical_request_with_cancel(
                 const LogicalDeliveryRequest& request,
@@ -579,10 +632,13 @@ namespace sync {
                 cancel_token);
         }
 
+        /// \brief Ask the client to interrupt an outstanding POST, without waiting for completion.
         void request_cancel() override {
             m_client.request_cancel();
         }
 
+        /// \brief Read the most recent HTTP status advice under the retry lock.
+        /// \return A peer-wide hint, not a classification of a Sync error in an HTTP 200 body.
         SyncTransportRetryHint last_retry_hint() const override {
             std::lock_guard<std::mutex> lock(m_retry_mutex);
             return m_last_retry_hint;

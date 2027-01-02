@@ -14,9 +14,11 @@ namespace sync {
     /// \details This helper does not own the worker. It only owns one
     /// background run session and is intended for examples and application
     /// scopes where forgetting a matching \c stop() would be easy.
+    /// \thread_safety Not thread-safe. Serialize access and stop outside the worker thread.
     class SyncWorkerGuard {
     public:
         /// \brief Starts \p worker immediately.
+        /// \param worker Borrowed worker that must outlive the guard and its background run.
         explicit SyncWorkerGuard(SyncWorker& worker)
             : m_worker(&worker), m_active(false) {
             m_worker->start();
@@ -42,12 +44,14 @@ namespace sync {
             }
         }
 
-        /// \brief Returns whether this guard still owns a running session.
+        /// \brief Check whether this guard still owes a stop.
+        /// \return True until the guard stops the session, even if the worker has failed.
         bool active() const noexcept {
             return m_active;
         }
 
         /// \brief Returns the guarded worker.
+        /// \return Original borrowed worker, also available after stop().
         SyncWorker& worker() const {
             return *m_worker;
         }
